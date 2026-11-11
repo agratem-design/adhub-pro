@@ -801,11 +801,13 @@ function PausedBillboardCardImpl({
         contractEndDate={(raw as any).original_end_date || ''}
         pauseDate={pauseDate}
         pausedBillboardName={name}
+        pausedBillboard={bb}
+        existingReplacement={replacement}
         remainingAmount={
-          effectiveRefund > 0
-            ? effectiveRefund
-            : Number(replacement?.allocated_amount) > 0
-              ? Number(replacement.allocated_amount)
+          Number(replacement?.allocated_amount) > 0
+            ? Number(replacement.allocated_amount)
+            : effectiveRefund > 0
+              ? effectiveRefund
               : Number(raw.manual_refund ?? raw.refund_amount ?? previewRefundAuto ?? 0)
         }
         onSaved={() => { loadReplacement(); onChanged?.(); }}

@@ -239,6 +239,17 @@ export function reconcileContractReplacements(
     }
 
     const amount = Number(r.allocated_amount) || 0;
+    const pausedRecord: any = (input.pausedRows || []).find((p: any) => String(p?.id || '') === pauseId);
+    const pausedFull = Number(pausedRecord?.full_price ?? 0);
+    const pausedRefund = Number(pausedRecord?.refund_amount ?? NaN);
+    const pausedConsumed = Number(pausedRecord?.consumed_amount ?? 0);
+    const includesConsumed =
+      pausedFull > 0.01 &&
+      pausedConsumed > 0.01 &&
+      Number.isFinite(pausedRefund) &&
+      amount >= pausedFull - 0.01 &&
+      amount > pausedRefund + 0.01;
+
     const idx = prices.findIndex((p: any) => getPriceRowBoardId(p) === currentReplId);
     const defaultEntry: any = {
       billboardId: currentReplId,
@@ -251,6 +262,13 @@ export function reconcileContractReplacements(
       printCost: 0,
       installationCost: 0,
       totalBillboardPrice: amount,
+      ...(includesConsumed
+        ? {
+            remainingRental: pausedRefund,
+            consumedCarryover: pausedConsumed,
+            ...(pausedRecord?.billboard_id ? { carriedFromBillboardId: pausedRecord.billboard_id } : {}),
+          }
+        : {}),
       ...(r.start_date ? { startDate: r.start_date } : {}),
       ...(r.end_date ? { endDate: r.end_date } : {}),
       isContractualAllocation: true,

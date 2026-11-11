@@ -43,6 +43,24 @@ export interface BillboardRowData {
   isPaused?: boolean;
   /** Date when the billboard was paused */
   pauseDate?: string;
+  /** Real print size */
+  print_size?: string;
+  /** Pre-rendered size HTML */
+  sizeHtml?: string;
+  /** Design images */
+  design_face_a?: string;
+  design_face_b?: string;
+  design_image?: string;
+  /** Installed images */
+  installed_image_face_a?: string;
+  installed_image_face_b?: string;
+  installed_image?: string;
+  /** Installation date */
+  installation_date?: string;
+  /** QR Code data URL */
+  qrCodeDataUrl?: string;
+  /** Previous ad */
+  previous_ad?: string;
 }
 
 
@@ -194,8 +212,46 @@ function getCellContent(
       return row.district || '';
     case 'name':
       return row.landmark || '';
-    case 'size':
-      return row.size || '';
+    case 'size': {
+      const sizeStr = row.sizeHtml || row.size || '';
+      const printSizeStr = row.print_size?.trim() || '';
+      if (!printSizeStr) return sizeStr;
+      return `
+        <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; line-height:1.1;">
+          <span>${sizeStr}</span>
+          <span style="font-size:0.75em; font-weight:700; color:#444; white-space:nowrap;">طباعة: <bdi dir="ltr">${printSizeStr}</bdi></span>
+        </div>
+      `;
+    }
+    case 'designs':
+    case 'design':
+    case 'design_images': {
+      const dA = row.design_face_a || row.design_image;
+      const dB = row.design_face_b;
+      if (!dA && !dB) return '-';
+      return `
+        <div style="display:flex; gap:3px; justify-content:center; align-items:center; height:100%; max-height:${imgHeightPx}px;">
+          ${dA ? `<img src="${dA}" alt="تصميم" onerror="this.style.display='none'" style="max-height:${imgHeightPx}px; max-width:${dB ? '48%' : '95%'}; object-fit:contain; border-radius:3px; display:block;" />` : ''}
+          ${dB ? `<img src="${dB}" alt="تصميم خلفي" onerror="this.style.display='none'" style="max-height:${imgHeightPx}px; max-width:48%; object-fit:contain; border-radius:3px; display:block;" />` : ''}
+        </div>
+      `;
+    }
+    case 'installed_images':
+    case 'installed': {
+      const iA = row.installed_image_face_a || row.installed_image;
+      const iB = row.installed_image_face_b;
+      if (!iA && !iB) return '-';
+      return `
+        <div style="display:flex; gap:3px; justify-content:center; align-items:center; height:100%; max-height:${imgHeightPx}px;">
+          ${iA ? `<img src="${iA}" alt="تركيب" onerror="this.style.display='none'" style="max-height:${imgHeightPx}px; max-width:${iB ? '48%' : '95%'}; object-fit:contain; border-radius:3px; display:block;" />` : ''}
+          ${iB ? `<img src="${iB}" alt="تركيب خلفي" onerror="this.style.display='none'" style="max-height:${imgHeightPx}px; max-width:48%; object-fit:contain; border-radius:3px; display:block;" />` : ''}
+        </div>
+      `;
+    }
+    case 'installation_date':
+      return row.installation_date || '';
+    case 'previous_ad':
+      return row.previous_ad || '';
     case 'faces': {
       const value = row.faces ?? '';
       const str = String(value);
@@ -227,15 +283,18 @@ function getCellContent(
         return `<div style="white-space:normal; text-align:center;">${escaped}</div>`;
       }
       return row.status || '';
-    case 'location':
-      if (!row.mapLink) return '';
+    case 'location': {
+      if (!row.mapLink && !row.qrCodeDataUrl) return '';
       const qrFg = (tblSettings.qrForegroundColor || '#000000').replace('#', '');
       const qrBg = (tblSettings.qrBackgroundColor || '#ffffff').replace('#', '');
-      return `<a href="${row.mapLink}" target="_blank" rel="noopener" style="display:block;">
-        <img src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(row.mapLink)}&color=${qrFg}&bgcolor=${qrBg}" 
+      const qrSrc = row.qrCodeDataUrl || (row.mapLink ? `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(row.mapLink)}&color=${qrFg}&bgcolor=${qrBg}` : '');
+      if (!qrSrc) return '';
+      return `<a href="${row.mapLink || '#'}" target="_blank" rel="noopener" style="display:block;">
+        <img src="${qrSrc}" 
           alt="QR Code" 
-          style="width:${qrSizePx}px; height:${qrSizePx}px; object-fit:contain; display:block; margin:0 auto;" />
+          style="width:${qrSizePx}px; height:${qrSizePx}px; aspect-ratio:1/1; object-fit:contain; display:block; margin:0 auto;" />
       </a>`;
+    }
     default:
       return '';
   }
@@ -628,12 +687,12 @@ function filterColumnsBasedOnData(
   columns: PageSectionSettings['tableSettings']['columns'],
   billboards: BillboardRowData[]
 ): PageSectionSettings['tableSettings']['columns'] {
-  // فقط السعر والمدة تخفى تلقائياً - الباقي يبقى كما اختاره المستخدم
-  const autoHideColumns = ['price', 'durationDays'];
+  // الأعمدة الاختيارية تخفى تلقائياً إذا كانت فارغة في كل السطور
+  const autoHideColumns = ['price', 'durationDays', 'design', 'designs', 'design_images', 'installed_images', 'installed', 'previous_ad', 'installation_date'];
   
   return columns.map(col => {
     if (!autoHideColumns.includes(col.key)) {
-      return col; // العمود يبقى كما هو (بما في ذلك endDate, adType, status)
+      return col;
     }
     
     // التحقق من وجود بيانات في هذا العمود
@@ -643,12 +702,22 @@ function filterColumnsBasedOnData(
           return b.price && b.price.trim() !== '';
         case 'durationDays':
           return b.duration_days && b.duration_days.trim() !== '';
+        case 'design':
+        case 'designs':
+        case 'design_images':
+          return Boolean(b.design_face_a || b.design_face_b || b.design_image);
+        case 'installed_images':
+        case 'installed':
+          return Boolean(b.installed_image_face_a || b.installed_image_face_b || b.installed_image);
+        case 'previous_ad':
+          return Boolean(b.previous_ad && b.previous_ad.trim() !== '');
+        case 'installation_date':
+          return Boolean(b.installation_date && b.installation_date.trim() !== '');
         default:
           return false;
       }
     });
     
-    // إذا لم توجد بيانات، نخفي العمود
     return { ...col, visible: col.visible && hasData };
   });
 }

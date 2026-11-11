@@ -148,6 +148,18 @@ const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&a
 const nums = (html: string) => html.replace(/[0-9\u0660-\u0669]+(?:[.,/:\-][0-9\u0660-\u0669]+)*/g, m => `<x-n>${m}</x-n>`);
 const abs = (url: string | null | undefined, origin: string) => !url ? '' : /^(https?:|data:|blob:)/.test(url) ? url : `${origin}${url.startsWith('/') ? '' : '/'}${url}`;
 
+/** مولّد عشوائي ثابت البذرة (نفس النص ⇒ نفس السلسلة) */
+function seededRandom(seed: string): () => number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) h = Math.imul(h ^ seed.charCodeAt(i), 16777619);
+  return () => {
+    h = Math.imul(h ^ (h >>> 15), 2246822507);
+    h = Math.imul(h ^ (h >>> 13), 3266489909);
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  };
+}
+
 /* ---------- تلوين القالب بلون الشركة ---------- */
 type HSL = [number, number, number];
 function rgbToHsl(r: number, g: number, b: number): HSL {
@@ -171,15 +183,30 @@ function hexToRgb(hex: string): [number, number, number] | null {
 const TEMPLATE_GOLD = rgbToHsl(0.834, 0.703, 0.206);
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 const recolorCache = new Map<string, string>();
+/* أيقونات التذييل (الهاتف/البريد/العنوان) تُفصل عن القالب لتظهر فقط عند وجود بياناتها */
+const FOOTER_ICON_START = { phone: 'M 385.859 789.429', email: 'M 384.937 810.066', address: 'M 269.113 802.984' } as const;
+type FooterIcon = keyof typeof FOOTER_ICON_START;
+/** حدود كل أيقونة في القالب الأصلي (x0, x1, y0, y1 بالنقطة) */
+const FOOTER_ICON_BOX: Record<FooterIcon, [number, number, number, number]> = { phone: [378.6, 392.5, 771.7, 791.6], email: [376.8, 394.3, 801.6, 814.9], address: [259.5, 279, 779.3, 805] };
+const FOOTER_ICONS = {} as Record<FooterIcon, string>;
+const frameBase = (Object.keys(FOOTER_ICON_START) as FooterIcon[]).reduce((svg, k) => {
+  const at = svg.indexOf(` d="${FOOTER_ICON_START[k]}`);
+  const start = at < 0 ? -1 : svg.lastIndexOf('<path', at);
+  const end = start < 0 ? -1 : svg.indexOf('/>', at);
+  if (start < 0 || end < 0) { FOOTER_ICONS[k] = ''; return svg; }
+  FOOTER_ICONS[k] = svg.slice(start, end + 2);
+  return svg.slice(0, start) + svg.slice(end + 2);
+}, frameSvg);
+
 /** يستبدل درجات الذهبي في القالب بدرجات لون الشركة مع الحفاظ على التدرّج */
-function recolorFrame(brand: string): string {
+function recolorFrame(brand: string, src: string = frameBase): string {
   const rgb = hexToRgb(brand);
-  if (!rgb) return frameSvg;
-  const key = brand.toLowerCase();
+  if (!rgb) return src;
+  const key = brand.toLowerCase() + (src === frameBase ? '' : `|${src}`);
   if (recolorCache.has(key)) return recolorCache.get(key)!;
   const [bh, bs, bl] = rgbToHsl(...rgb);
   const [gh, gs, gl] = TEMPLATE_GOLD;
-  const out = frameSvg.replace(/rgb\(([\d.]+)%,\s*([\d.]+)%,\s*([\d.]+)%\)/g, (all, r, g, b) => {
+  const out = src.replace(/rgb\(([\d.]+)%,\s*([\d.]+)%,\s*([\d.]+)%\)/g, (all, r, g, b) => {
     const [h, s, l] = rgbToHsl(+r / 100, +g / 100, +b / 100);
     if (s < 0.2) return all; // رمادي/أبيض/أسود يبقى كما هو
     const w = clamp01(s / gs);
@@ -480,6 +507,30 @@ export function renderMarkup(text: string, origin = ''): string {
   return out.join('\n');
 }
 
+/** تذييل الترويسة: كل حقل (عنوان/هاتف/بريد) يظهر مع أيقونته فقط إن وُجد، سطراً لكل قيمة،
+ *  والحقول الموجودة توزَّع بالتساوي على عرض التذييل (من اليمين: العنوان ثم الهاتف ثم البريد) */
+const FOOTER_BOX = { left: 37, right: 557, top: 765, bottom: 821 };
+function footerContact(color: string, phones: string[], email: string, addresses: string[]): string {
+  const groups = [
+    { k: 'address' as const, lines: addresses, ltr: false },
+    { k: 'phone' as const, lines: phones, ltr: true },
+    { k: 'email' as const, lines: email ? [email] : [], ltr: true },
+  ].filter(g => g.lines.length);
+  if (!groups.length) return '';
+  const maxLines = Math.max(...groups.map(g => g.lines.length));
+  const avail = FOOTER_BOX.bottom - FOOTER_BOX.top - 2;
+  const fs = maxLines <= 2 ? 10.5 : maxLines === 3 ? 9.75 : 9;
+  const lh = Math.min(fs * 1.5, avail / maxLines);
+  const icon = (k: FooterIcon) => {
+    const [x0, x1, y0, y1] = FOOTER_ICON_BOX[k];
+    const s = Math.min(1, (lh * Math.max(1, Math.min(2, maxLines))) / (y1 - y0), 18 / (y1 - y0));
+    return FOOTER_ICONS[k]
+      ? `<svg class="fi" xmlns="http://www.w3.org/2000/svg" viewBox="${x0} ${y0} ${x1 - x0} ${y1 - y0}" style="width:${((x1 - x0) * s).toFixed(2)}pt;height:${((y1 - y0) * s).toFixed(2)}pt">${recolorFrame(color, FOOTER_ICONS[k])}</svg>` : '';
+  };
+  const cells = groups.map(g => `<div class="fcell">${icon(g.k)}<div class="ftxt${g.ltr ? ' ltr' : ''}">${g.lines.map(t => `<div>${g.ltr ? esc(t) : nums(esc(t))}</div>`).join('')}</div></div>`).join('');
+  return `<div class="foot" style="left:${FOOTER_BOX.left}pt;width:${FOOTER_BOX.right - FOOTER_BOX.left}pt;top:${FOOTER_BOX.top}pt;height:${FOOTER_BOX.bottom - FOOTER_BOX.top}pt;font-size:${fs}pt;line-height:${lh.toFixed(2)}pt">${cells}</div>`;
+}
+
 /** صفحة المراسلة A4 على قالب الترويسة الرسمي — مصدر واحد للمعاينة والطباعة */
 export function renderLetterHtml(company: LetterheadCompany, letter: Letter, origin: string, opts: RenderOptions = {}): string {
   const mode = opts.mode || 'full';
@@ -503,9 +554,19 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   const withStamp = letter.with_stamp !== false && !!stamp;
   const withSig = letter.with_signature !== false && !!sigImg;
   const hasSign = !!(signer || signerTitle || withStamp || withSig);
+  // ميل عشوائي للختم والتوقيع — ثابت لنفس المراسلة (المعاينة = الطباعة) ويختلف بين المراسلات
+  const rnd = seededRandom(`${letter.id || ''}|${letter.reference_number || ''}|${letter.letter_date || ''}`);
+  const stampRot = (rnd() * 2 - 1) * 16;        // ±16°
+  const stampDx = (rnd() * 2 - 1) * 5;          // ±5pt (يبقى متداخلاً قليلاً مع التوقيع)
+  const stampDy = (rnd() * 2 - 1) * 5;          // ±5pt
+  const sigRot = (rnd() * 2 - 1) * 4;           // ±4°
+  const sigDx = (rnd() * 2 - 1) * 10;           // ±10pt
+  const sigDy = (rnd() * 2 - 1) * 2;            // ±2pt
+  const signVars = `--stamp-rot:${stampRot.toFixed(1)}deg;--stamp-dx:${stampDx.toFixed(1)}pt;--stamp-dy:${stampDy.toFixed(1)}pt;--sig-rot:${sigRot.toFixed(1)}deg;--sig-dx:${sigDx.toFixed(1)}pt;--sig-dy:${sigDy.toFixed(1)}pt`;
   const bodyBottom = hasSign ? BODY.bottomWithSign : BODY.bottomPlain;
-  const phones = (company.phones || []).filter(Boolean);
-  const addresses = (company.addresses || []).filter(Boolean).slice(0, 2);
+  const phones = (company.phones || []).map(p => String(p ?? '').trim()).filter(Boolean);
+  const addresses = (company.addresses || []).map(a => String(a ?? '').trim()).filter(Boolean);
+  const email = String(company.email ?? '').trim();
   const doranFace = [font, numFont].includes('Doran')
     ? `<style>${[['Light', 300], ['Regular', 400], ['Medium', 500], ['Bold', 700], ['ExtraBold', 800]].map(([n, w]) => `@font-face{font-family:'Doran';src:url('${origin}/Doran-${n}.otf') format('opentype');font-weight:${w};font-display:block}`).join('')}</style>`
     : '';
@@ -516,9 +577,7 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   <div class="layer">${recolorFrame(color)}</div>
   ${customLogo ? `<img class="logo-img" src="${esc(customLogo)}" alt="${esc(company.name)}"/>` : `<div class="logo-svg">${logoSvg}</div>`}
   ${company.commercial_register ? `<div class="abs meta-bg" style="${box(370, 481, 104.5)}">${esc(company.commercial_register)}</div>` : ''}
-  ${phones.length ? `<div class="abs contact" style="left:404pt;top:774pt;height:15pt;line-height:15pt">${esc(phones.join('  -  '))}</div>` : ''}
-  ${company.email ? `<div class="abs contact" style="left:404pt;top:801pt;height:15pt;line-height:15pt">${esc(company.email)}</div>` : ''}
-  ${addresses.length ? `<div class="abs addr" style="right:${PAGE_W - 252}pt;top:${addresses.length > 1 ? 779 : 786}pt">${addresses.map(a => `<div>${nums(esc(a))}</div>`).join('')}</div>` : ''}`;
+  ${footerContact(color, phones, email, addresses)}`;
 
   const meta = !showText ? '' : `
   <div class="abs meta" style="${box(478, 527, 58)}">${opts.yearOnlyDate ? '' : esc(d || '')}</div>
@@ -537,12 +596,11 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
     <div ${ids ? 'id="flow" ' : ''}class="flow">${inner}</div>
   </div>`;
 
-  const sign = !showText || !hasSign ? '' : `<div class="sign-wrap">
+  const sign = !showText || !hasSign ? '' : `<div class="sign-wrap" style="${signVars}">
   <div class="sign">
     ${signer ? `<div class="sn">${esc(signer)}</div>` : ''}
     ${signerTitle ? `<div class="st">${esc(signerTitle)}</div>` : ''}
-    ${withSig ? `<div class="sig-area"><img src="${esc(sigImg)}" alt=""/></div>` : ''}
-    ${opts.hideSign ? '' : '<div class="dots">……………………………………</div>'}
+    ${withSig || !opts.hideSign ? `<div class="sig-line">${withSig ? `<img src="${esc(sigImg)}" alt=""/>` : ''}${opts.hideSign ? '' : '<div class="dots">……………………………………</div>'}</div>` : ''}
   </div>
   ${withStamp ? `<img class="stamp" src="${esc(stamp)}" alt=""/>` : ''}
 </div>`;
@@ -695,6 +753,11 @@ ${fontLink}${doranFace}
   .meta-bg { font-weight: 500; font-size: 10pt; letter-spacing: .3pt; text-align: right; }
   .contact { direction: ltr; text-align: left; font-size: 9.5pt; letter-spacing: .7pt; max-width: 182pt; }
   .addr { text-align: right; font-size: 9pt; line-height: 13.5pt; white-space: nowrap; max-width: 210pt; overflow: hidden; }
+  .foot { position: absolute; display: flex; direction: rtl; align-items: center; font-family: '${font}', 'Tajawal', sans-serif; font-weight: 500; color: #2a2728; }
+  .foot .fcell { flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 7pt; }
+  .foot .fi { flex: none; display: block; }
+  .foot .ftxt { white-space: nowrap; overflow: hidden; text-align: right; }
+  .foot .ftxt.ltr { direction: ltr; text-align: left; font-family: '${numFont}', '${font}', sans-serif; letter-spacing: .4pt; }
   .content { position: absolute; overflow: hidden; font-size: ${paginate ? 12.5 : 14}pt; line-height: ${paginate ? 1.68 : 1.72}; }
   .letter-body > .flow { display: flow-root; }
   .letter-body { text-align: right; }
@@ -720,14 +783,19 @@ ${fontLink}${doranFace}
   .sign-wrap { position: absolute; inset: 0; pointer-events: none; }
   .sign { position: absolute; left: 30pt; width: 175pt; top: 657pt; height: 100pt; text-align: center; font-size: 13pt; line-height: 1.45; overflow: hidden; }
   .sign .sn, .sign .st { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .sign .sig-area { height: 28pt; display: flex; align-items: center; justify-content: center; }
-  .sign .sig-area img { max-height: 40pt; max-width: 150pt; object-fit: contain; mix-blend-mode: multiply; margin-top: -6pt; }
-  .sign .dots { letter-spacing: 1px; color: #555; font-size: 11pt; }
-  .stamp { position: absolute; left: 150pt; top: 640pt; width: 110pt; height: 110pt; object-fit: contain; mix-blend-mode: multiply; opacity: .92; transform: rotate(-8deg); }
+  .sign { z-index: 2; }
+  /* التوقيع يجلس على سطر النقاط مباشرة */
+  .sign .sig-line { position: relative; height: 46pt; }
+  .sign .sig-line img { position: absolute; left: 50%; bottom: -3pt; transform: translate(calc(-50% + var(--sig-dx, 0pt)), var(--sig-dy, 0pt)) rotate(var(--sig-rot, 0deg)); transform-origin: center bottom; max-height: 50pt; max-width: 160pt; object-fit: contain; mix-blend-mode: multiply; filter: contrast(1.5) saturate(1.2); z-index: 1; }
+  .sign .dots { position: absolute; left: 0; right: 0; bottom: 0; line-height: 1; letter-spacing: 1px; color: #555; font-size: 11pt; }
+  /* الختم بجانب التوقيع لا فوقه */
+  .stamp { position: absolute; left: 142pt; top: 672pt; width: 92pt; height: 92pt; object-fit: contain; mix-blend-mode: multiply; opacity: .92; transform: translate(var(--stamp-dx, 0pt), var(--stamp-dy, 0pt)) rotate(var(--stamp-rot, -8deg)); z-index: 1; }
   .short-letter .sign-wrap { inset: auto; top: var(--letter-sign-top); left: 30pt; width: 175pt; display: flex; flex-direction: column; align-items: center; }
-  .short-letter .sign { position: static; width: 100%; height: auto; overflow: visible; }
-  .short-letter .stamp { position: absolute; left: 50%; top: ${(signer ? 13 * 1.45 : 0) + (signerTitle ? 13 * 1.45 : 0)}pt; width: 90pt; height: 90pt; margin: 0; transform: translateX(-50%) rotate(-8deg); }
+  .short-letter .sign { position: relative; left: 0; top: 0; width: 100%; height: auto; overflow: visible; }
+  .short-letter .stamp { position: absolute; left: 120pt; top: ${(signer ? 13 * 1.45 : 0) + (signerTitle ? 13 * 1.45 : 0) + 12}pt; width: 90pt; height: 90pt; margin: 0; }
   .pno { position: absolute; left: 0; right: 0; top: 750pt; text-align: center; font-size: 8pt; color: #777; }
+  /* طباعة الترويسة فقط (بدون نصوص): لا عدّاد صفحات */
+  [data-mode="background"] .pno { display: none; }
   @media screen { body { background: #e9e9e9; padding: 8mm 0; } .paper { box-shadow: 0 2px 18px rgba(0,0,0,.18); } .paper + .paper { margin-top: 8mm; } }
 </style></head><body>
 ${pagesHtml}

@@ -146,7 +146,13 @@ export function usePausedBillboardsPricing(
       if (version !== fetchVersion.current) return;
       if (replacements.error) throw replacements.error;
       if (contractPrices.error) throw contractPrices.error;
-      setConsumedInReplacement(pauseIdsWithConsumedInReplacement((contractPrices.data as any)?.billboard_prices));
+      setConsumedInReplacement(
+        pauseIdsWithConsumedInReplacement(
+          (contractPrices.data as any)?.billboard_prices,
+          pausedRows as any,
+          (replacements.data || []) as any,
+        ),
+      );
       const replMap: Record<string, { allocated: number; replacementId: number; replacementName?: string }> = {};
       for (const r of (replacements.data || []) as any[]) {
         replMap[String(r.paused_billboard_id)] = {

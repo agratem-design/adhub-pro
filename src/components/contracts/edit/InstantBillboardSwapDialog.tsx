@@ -32,6 +32,7 @@ import { BillboardImage } from '@/components/BillboardImage';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import type { PendingBillboardSwap } from '@/lib/pendingBillboardSwaps';
+import { ReplacementBillboardCatalogSelector } from './ReplacementBillboardCatalogSelector';
 
 interface Props {
   open: boolean;
@@ -360,305 +361,182 @@ export function InstantBillboardSwapDialog({
     <>
       <Dialog open={open} onOpenChange={(v) => !isExecuting && onOpenChange(v)}>
         <DialogContent
-          className="max-w-4xl max-h-[92vh] flex flex-col p-0 overflow-hidden bg-background border-border shadow-md"
+          className={cn(
+            'bg-background border-border shadow-md',
+            !isConfirmStep
+              ? 'max-w-[98vw] w-[98vw] h-[95vh] overflow-y-auto p-3 md:p-6'
+              : 'max-w-4xl max-h-[92vh] flex flex-col p-0 overflow-hidden',
+          )}
           dir="rtl"
           data-draft-operation={deferred ? '' : undefined}
         >
-          {/* Header */}
-          <DialogHeader className="p-4 bg-muted/40 border-b border-border/80">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="p-2.5 rounded-xl bg-primary/10 text-primary border border-primary/20 shadow-sm">
-                  <Repeat2 className="w-5 h-5" />
-                </div>
-                <div>
-                  <DialogTitle className="text-base sm:text-lg font-bold text-foreground flex items-center gap-2">
-                    <span>التبديل الفوري للوحة</span>
-                    <Badge variant="outline" className="border-primary/40 text-primary bg-primary/5 text-xs">
-                      1:1 مباشر
-                    </Badge>
-                  </DialogTitle>
-                  <DialogDescription className="text-xs text-muted-foreground mt-0.5">
-                    {deferred
-                      ? 'اختر البديلة؛ لا يتغير شيء حتى تضغط «حفظ العقد»'
-                      : 'استبدال اللوحة الحالية بلوحة بديلة متاحة داخل نفس العقد مع الحفاظ التام على السعر'}
-                  </DialogDescription>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <Badge variant="outline" className="border-border text-muted-foreground bg-background text-xs">
-                  عقد #{contractNumber}
-                </Badge>
-              </div>
-            </div>
-          </DialogHeader>
-
-          {/* Current Billboard Snapshot & Financial Invariant Bar */}
-          <div className="px-4 py-3 bg-card border-b border-border grid grid-cols-1 md:grid-cols-12 gap-3 text-xs items-center">
-            {/* Old Billboard Preview */}
-            <div className="md:col-span-7 flex items-center gap-3">
-              <div
-                className="w-14 h-14 rounded-lg bg-muted overflow-hidden shrink-0 border border-border relative group cursor-pointer"
-                onClick={() => setPreviewImageBillboard(originalBillboard)}
-                title="تكبير الصورة"
-              >
-                <BillboardImage
-                  billboard={originalBillboard}
-                  className="w-full h-full object-cover transition-transform group-hover:scale-105"
-                />
-                <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
-                  <Eye className="w-4 h-4 text-white" />
-                </div>
-              </div>
-
-              <div className="space-y-1 min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[11px] text-muted-foreground">اللوحة الحالية:</span>
-                  <strong className="text-foreground text-xs truncate">
-                    {originalBillboard?.Billboard_Name || `#${originalBillboard?.ID}`}
-                  </strong>
-                  <span className="text-[10px] text-muted-foreground font-mono">#{originalBillboard?.ID}</span>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                  <span className="flex items-center gap-1">
-                    <Ruler className="w-3.5 h-3.5 text-primary" />
-                    {originalBillboard?.Size || '—'}
-                  </span>
-                  <span>•</span>
-                  <span className="flex items-center gap-1">
-                    <MapPin className="w-3.5 h-3.5 text-primary" />
-                    {originalBillboard?.City || '—'}
-                    {originalBillboard?.Municipality ? ` (${originalBillboard.Municipality})` : ''}
-                  </span>
-                  {originalBillboard?.Level && (
-                    <>
-                      <span>•</span>
-                      <span className="flex items-center gap-1">
-                        <Layers className="w-3.5 h-3.5 text-primary" />
-                        فئة {originalBillboard.Level}
-                      </span>
-                    </>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Financial Invariant Message */}
-            <div className="md:col-span-5 p-2.5 rounded-xl bg-primary/10 border border-primary/25 flex items-center gap-2.5">
-              <ShieldCheck className="w-5 h-5 text-primary shrink-0" />
-              <div className="space-y-0.5">
-                <div className="font-bold text-foreground text-xs flex items-center gap-1">
-                  <span>سعر الموضع التعاقدي:</span>
-                  <span className="text-primary font-mono">{effectiveContractedPrice.toLocaleString('ar-LY')} د.ل</span>
-                </div>
-                <p className="text-[10px] text-muted-foreground leading-tight">
-                  إجمالي العقد ثابت تماماً (فرق العقد: 0.00 د.ل)
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Body Content */}
           {!isConfirmStep ? (
-            <div className="flex-1 overflow-hidden flex flex-col p-4 gap-3 min-h-0">
-              {/* Filters & Search Toolbar */}
-              <div className="flex flex-wrap items-center justify-between gap-2.5 bg-muted/20 p-2.5 rounded-xl border border-border">
-                {/* Quick Filters */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    size="sm"
-                    variant={filterSameSizeOnly ? 'default' : 'outline'}
-                    onClick={() => setFilterSameSizeOnly(!filterSameSizeOnly)}
-                    className="h-7 text-xs px-2.5 cursor-pointer rounded-lg transition-all"
-                  >
-                    <Ruler className="w-3.5 h-3.5 ml-1" />
-                    نفس المقاس ({originalBillboard?.Size || '—'})
-                  </Button>
-
-                  <Button
-                    size="sm"
-                    variant={filterSameCityOnly ? 'default' : 'outline'}
-                    onClick={() => setFilterSameCityOnly(!filterSameCityOnly)}
-                    className="h-7 text-xs px-2.5 cursor-pointer rounded-lg transition-all"
-                  >
-                    <MapPin className="w-3.5 h-3.5 ml-1" />
-                    نفس المدينة / البلدية
-                  </Button>
-
-                  {originalBillboard?.Level && (
+            <>
+              <DialogTitle className="sr-only">تبديل اللوحة في العقد #{contractNumber}</DialogTitle>
+              <DialogDescription className="sr-only">
+                اختر اللوحة البديلة من القائمة أو الخريطة مع الحفاظ على إجمالي العقد ثابتاً دون أي فرق مالي للزبون
+              </DialogDescription>
+              <ReplacementBillboardCatalogSelector
+                billboards={availableBillboards.filter(
+                  (bb: any) =>
+                    String(bb.ID) !== String(originalBillboard?.ID) && !excludedSet.has(String(bb.ID)),
+                )}
+                loading={loadingBillboards}
+                selectedBillboardId={selectedCandidate ? String(selectedCandidate.ID) : null}
+                onSelectBillboard={(bb) => setSelectedCandidate(bb)}
+                originalBillboard={originalBillboard}
+                defaultSizeFilter={originalBillboard?.Size || originalBillboard?.size || undefined}
+                headerTitle={
+                  <span className="flex items-center gap-2">
+                    <Repeat2 className="w-5 h-5 text-primary" />
+                    <span>تبديل اللوحة في العقد #{contractNumber}</span>
+                    <Badge variant="outline" className="border-primary/40 text-primary bg-primary/5 text-xs">
+                      1:1 مباشر (فرق 0.00 د.ل)
+                    </Badge>
+                  </span>
+                }
+                headerActions={
+                  <div className="flex items-center gap-2">
                     <Button
-                      size="sm"
-                      variant={filterSameLevelOnly ? 'default' : 'outline'}
-                      onClick={() => setFilterSameLevelOnly(!filterSameLevelOnly)}
-                      className="h-7 text-xs px-2.5 cursor-pointer rounded-lg transition-all"
+                      type="button"
+                      variant="outline"
+                      onClick={() => onOpenChange(false)}
+                      disabled={isExecuting}
+                      className="h-9"
                     >
-                      <Layers className="w-3.5 h-3.5 ml-1" />
-                      فئة ({originalBillboard.Level})
+                      إلغاء
                     </Button>
-                  )}
-
-                  <Badge variant="secondary" className="text-[11px] h-7 px-2 font-normal text-muted-foreground bg-muted">
-                    اللوحات المتاحة ({rankedCandidates.length})
-                  </Badge>
-                </div>
-
-                {/* Search */}
-                <div className="relative w-full sm:w-64">
-                  <Search className="w-3.5 h-3.5 absolute right-2.5 top-2.5 text-muted-foreground" />
-                  <Input
-                    placeholder="بحث بالاسم، الكود، المنطقة..."
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    className="h-8 text-xs pr-8 bg-background rounded-lg border-border"
-                  />
-                  {search && (
-                    <button
-                      onClick={() => setSearch('')}
-                      className="absolute left-2.5 top-2 text-muted-foreground hover:text-foreground cursor-pointer"
+                    <Button
+                      type="button"
+                      disabled={!selectedCandidate || isExecuting}
+                      onClick={() => setIsConfirmStep(true)}
+                      className="h-9 gap-1.5 font-bold"
                     >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Candidates Grid / List */}
-              <div className="flex-1 overflow-hidden min-h-[300px]">
-                {loadingBillboards ? (
-                  <div className="h-64 flex flex-col items-center justify-center gap-3 text-muted-foreground">
-                    <Loader2 className="w-7 h-7 animate-spin text-primary" />
-                    <span className="text-xs font-medium">جاري فحص وترتيب أفضل اللوحات البديلة المتاحة...</span>
+                      <span>
+                        {selectedCandidate
+                          ? `متابعة الاستبدال باللوحة #${selectedCandidate.ID}`
+                          : 'اختر لوحة بديلة للمتابعة'}
+                      </span>
+                      <ChevronRight className="w-4 h-4" />
+                    </Button>
                   </div>
-                ) : rankedCandidates.length === 0 ? (
-                  <div className="h-64 flex flex-col items-center justify-center gap-2.5 text-muted-foreground p-6 text-center">
-                    <AlertCircle className="w-8 h-8 text-muted-foreground/60" />
-                    <span className="text-sm font-semibold text-foreground">لا توجد لوحات بديلة مطابقة للفلاتر</span>
-                    <p className="text-xs max-w-sm">
-                      جرب إلغاء تفعيل بعض الفلاتر أعلاه (مثل فلتر نفس المقاس أو المدينة) لعرض خيارات إضافية متاحة.
-                    </p>
-                  </div>
-                ) : (
-                  <ScrollArea className="h-[46vh] pr-2">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pb-3">
-                      {rankedCandidates.map((cand) => {
-                        const isPicked = selectedCandidate?.ID === cand.ID;
+                }
+                bannerContent={
+                  <div className="px-3 py-2.5 rounded-xl bg-card border border-border grid grid-cols-1 md:grid-cols-12 gap-3 text-xs items-center">
+                    <div className="md:col-span-4 flex items-center gap-2.5">
+                      <div
+                        className="w-12 h-12 rounded-lg bg-muted overflow-hidden shrink-0 border border-border relative group cursor-pointer"
+                        onClick={() => setPreviewImageBillboard(originalBillboard)}
+                        title="تكبير الصورة"
+                      >
+                        <BillboardImage
+                          billboard={originalBillboard}
+                          className="w-full h-full object-cover transition-transform group-hover:scale-105"
+                        />
+                      </div>
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] text-muted-foreground">اللوحة الحالية:</span>
+                          <strong className="text-foreground text-xs truncate">
+                            {originalBillboard?.Billboard_Name || `#${originalBillboard?.ID}`}
+                          </strong>
+                          <span className="text-[10px] text-muted-foreground font-mono">
+                            #{originalBillboard?.ID}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                          <span className="flex items-center gap-1">
+                            <Ruler className="w-3.5 h-3.5 text-primary" />
+                            {originalBillboard?.Size || '—'}
+                          </span>
+                          <span>•</span>
+                          <span className="flex items-center gap-1">
+                            <MapPin className="w-3.5 h-3.5 text-primary" />
+                            {originalBillboard?.City || '—'}
+                            {originalBillboard?.Municipality ? ` (${originalBillboard.Municipality})` : ''}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
 
-                        return (
-                          <div
-                            key={cand.ID}
-                            onClick={() => setSelectedCandidate(cand)}
-                            className={cn(
-                              'p-3 rounded-xl border transition-all duration-200 cursor-pointer flex flex-col justify-between gap-2.5 relative group',
-                              isPicked
-                                ? 'border-primary bg-primary/5 shadow-md ring-2 ring-primary'
-                                : 'border-border/80 bg-card hover:border-primary/50 hover:bg-muted/30'
-                            )}
-                          >
-                            <div className="flex items-start justify-between gap-2.5">
-                              {/* Image Thumbnail with Preview Trigger */}
-                              <div
-                                className="w-16 h-16 rounded-lg bg-muted overflow-hidden shrink-0 border border-border relative group/img cursor-pointer"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setPreviewImageBillboard(cand);
-                                }}
-                                title="معاينة الصورة بالحجم الكامل"
-                              >
-                                <BillboardImage
-                                  billboard={cand}
-                                  className="w-full h-full object-cover transition-transform group-hover/img:scale-105"
-                                />
-                                <div className="absolute inset-0 bg-black/30 opacity-0 group-hover/img:opacity-100 flex items-center justify-center transition-opacity">
-                                  <Eye className="w-4 h-4 text-white" />
-                                </div>
-                              </div>
-
-                              {/* Billboard Details */}
-                              <div className="flex-1 min-w-0 space-y-1">
-                                <div className="flex items-center gap-1.5 justify-between">
-                                  <strong className="text-xs text-foreground truncate block">
-                                    {cand.Billboard_Name || `لوحة #${cand.ID}`}
-                                  </strong>
-                                  <span className="text-[10px] text-muted-foreground font-mono shrink-0">
-                                    #{cand.ID}
-                                  </span>
-                                </div>
-
-                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                                  <Badge
-                                    variant="outline"
-                                    className="text-[10px] h-5 px-1.5 font-normal border-primary/30 text-primary bg-primary/5"
-                                  >
-                                    <Ruler className="w-3 h-3 ml-1" />
-                                    {cand.Size || '—'}
-                                  </Badge>
-
-                                  <span className="truncate">
-                                    {cand.City} {cand.Municipality ? `• ${cand.Municipality}` : ''}
-                                  </span>
-                                </div>
-
-                                {cand.Nearest_Landmark && (
-                                  <div className="flex items-center gap-1 text-[10px] text-muted-foreground/80 truncate">
-                                    <MapPin className="w-3 h-3 shrink-0 text-muted-foreground/60" />
-                                    <span className="truncate">{cand.Nearest_Landmark}</span>
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-
-                            {/* Card Footer: Match Tag & Selection Indicator */}
-                            <div className="flex items-center justify-between pt-2 border-t border-border/60 text-xs">
-                              <Badge
-                                variant="secondary"
-                                className={cn(
-                                  'text-[10px] font-normal px-2 py-0.5',
-                                  cand.matchScore >= 70
-                                    ? 'bg-emerald-500/10 text-emerald-600 border border-emerald-500/30'
-                                    : cand.matchScore >= 50
-                                    ? 'bg-primary/10 text-primary border border-primary/30'
-                                    : 'bg-muted text-muted-foreground'
-                                )}
-                              >
-                                {cand.matchLabel}
-                              </Badge>
-
-                              <div className="flex items-center gap-2">
-                                <span className="text-[11px] text-muted-foreground font-mono">
-                                  0.00 د.ل فرق
-                                </span>
-
-                                <Button
-                                  size="sm"
-                                  variant={isPicked ? 'default' : 'outline'}
-                                  className={cn(
-                                    'h-6 text-[11px] px-2.5 rounded-lg cursor-pointer transition-all',
-                                    isPicked && 'bg-primary text-primary-foreground font-bold shadow-sm'
-                                  )}
-                                >
-                                  {isPicked ? (
-                                    <>
-                                      <Check className="w-3.5 h-3.5 ml-1" />
-                                      محددة
-                                    </>
-                                  ) : (
-                                    'اختيار'
-                                  )}
-                                </Button>
-                              </div>
+                    <div className="md:col-span-4 flex items-center gap-2.5">
+                      {selectedCandidate ? (
+                        <>
+                          <div className="w-12 h-12 rounded-lg bg-muted overflow-hidden shrink-0 border border-primary/40">
+                            <BillboardImage
+                              billboard={selectedCandidate}
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-[11px] text-primary font-semibold">اللوحة البديلة المختارة:</div>
+                            <strong className="text-foreground text-xs truncate block">
+                              {selectedCandidate.Billboard_Name || `#${selectedCandidate.ID}`} (#{selectedCandidate.ID})
+                            </strong>
+                            <div className="text-[11px] text-muted-foreground truncate">
+                              {selectedCandidate.Size} • {selectedCandidate.City}
                             </div>
                           </div>
-                        );
-                      })}
+                        </>
+                      ) : (
+                        <div className="text-muted-foreground text-xs">
+                          لم يتم تحديد اللوحة البديلة بعد — اختر لوحة من القائمة أو الخريطة أدناه
+                        </div>
+                      )}
                     </div>
-                  </ScrollArea>
-                )}
-              </div>
-            </div>
+
+                    <div className="md:col-span-4 p-2.5 rounded-xl bg-primary/10 border border-primary/25 flex items-center gap-2.5">
+                      <ShieldCheck className="w-5 h-5 text-primary shrink-0" />
+                      <div className="space-y-0.5">
+                        <div className="font-bold text-foreground text-xs flex items-center gap-1">
+                          <span>سعر الموضع التعاقدي:</span>
+                          <span className="text-primary font-mono">
+                            {effectiveContractedPrice.toLocaleString('ar-LY')} د.ل
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-muted-foreground leading-tight">
+                          إجمالي العقد ثابت تماماً (فرق العقد للزبون: 0.00 د.ل)
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                }
+              />
+            </>
           ) : (
-            /* Confirmation Step */
-            <div className="p-6 flex flex-col gap-4 overflow-y-auto">
+            <>
+              {/* Header */}
+              <DialogHeader className="p-4 bg-muted/40 border-b border-border/80">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2.5 rounded-xl bg-primary/10 text-primary border border-primary/20 shadow-sm">
+                      <Repeat2 className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <DialogTitle className="text-base sm:text-lg font-bold text-foreground flex items-center gap-2">
+                        <span>التبديل الفوري للوحة</span>
+                        <Badge variant="outline" className="border-primary/40 text-primary bg-primary/5 text-xs">
+                          1:1 مباشر
+                        </Badge>
+                      </DialogTitle>
+                      <DialogDescription className="text-xs text-muted-foreground mt-0.5">
+                        {deferred
+                          ? 'اختر البديلة؛ لا يتغير شيء حتى تضغط «حفظ العقد»'
+                          : 'استبدال اللوحة الحالية بلوحة بديلة متاحة داخل نفس العقد مع الحفاظ التام على السعر'}
+                      </DialogDescription>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <Badge variant="outline" className="border-border text-muted-foreground bg-background text-xs">
+                      عقد #{contractNumber}
+                    </Badge>
+                  </div>
+                </div>
+              </DialogHeader>
+
+              {/* Confirmation Step */}
+              <div className="p-6 flex flex-col gap-4 overflow-y-auto">
               <div className="p-4 rounded-2xl bg-muted/30 border border-border space-y-4 shadow-sm">
                 <div className="flex items-center justify-between">
                   <h4 className="text-sm font-bold text-foreground flex items-center gap-2">
@@ -759,33 +637,9 @@ export function InstantBillboardSwapDialog({
                 </div>
               </div>
             </div>
-          )}
 
-          {/* Footer */}
-          <DialogFooter className="p-3 bg-muted/20 border-t border-border flex items-center justify-between">
-            {!isConfirmStep ? (
-              <>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => onOpenChange(false)}
-                  disabled={isExecuting}
-                  className="cursor-pointer"
-                >
-                  إلغاء
-                </Button>
-                <Button
-                  size="sm"
-                  disabled={!selectedCandidate || isExecuting}
-                  onClick={() => setIsConfirmStep(true)}
-                  className="gap-1.5 cursor-pointer bg-primary hover:bg-primary/90 text-primary-foreground font-semibold"
-                >
-                  <span>متابعة الاستبدال</span>
-                  <ChevronRight className="w-4 h-4" />
-                </Button>
-              </>
-            ) : (
-              <>
+              {/* Footer */}
+              <DialogFooter className="p-3 bg-muted/20 border-t border-border flex items-center justify-between">
                 <Button
                   variant="ghost"
                   size="sm"
@@ -793,7 +647,7 @@ export function InstantBillboardSwapDialog({
                   disabled={isExecuting}
                   className="cursor-pointer"
                 >
-                  رجوع
+                  رجوع لاختيار اللوحة
                 </Button>
                 <Button
                   size="sm"
@@ -813,9 +667,9 @@ export function InstantBillboardSwapDialog({
                     </>
                   )}
                 </Button>
-              </>
-            )}
-          </DialogFooter>
+              </DialogFooter>
+            </>
+          )}
         </DialogContent>
       </Dialog>
 

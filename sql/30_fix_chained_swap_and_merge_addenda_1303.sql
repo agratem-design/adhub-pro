@@ -92,6 +92,10 @@ BEGIN
   IF p_replacement_id IS NULL THEN
     -- Cancellation of replacement: restore contract total to total without replacement
     delta := -COALESCE(paused.refund_amount, old_repl.allocated_amount, 0);
+  ELSIF old_repl.id IS NOT NULL THEN
+    -- Changing an existing replacement billboard: preserve allocation so customer has 0.00 difference
+    p_amount := COALESCE(old_repl.allocated_amount, p_amount, 0);
+    delta := 0;
   ELSE
     delta := COALESCE(p_amount, 0) - COALESCE(old_repl.allocated_amount, 0);
   END IF;
@@ -122,7 +126,19 @@ BEGIN
       'endDate', p_end,
       'isContractualAllocation', true,
       '_replacement_of', p_pause_id
-    );
+    ) || CASE
+      WHEN COALESCE(paused.full_price, 0) > 0.01
+       AND COALESCE(paused.consumed_amount, 0) > 0.01
+       AND p_amount >= COALESCE(paused.full_price, 0) - 0.01
+       AND p_amount > COALESCE(paused.refund_amount, 0) + 0.01
+      THEN jsonb_build_object(
+        'remainingRental', COALESCE(paused.refund_amount, 0),
+        'consumedCarryover', round(COALESCE(paused.full_price, 0) - COALESCE(paused.refund_amount, 0), 2),
+        'carriedFromBillboardId', paused.billboard_id,
+        'pricingNote', 'السعر الكامل للوحة المستبدلة؛ الجزء المستهلك تكلفة إضافية'
+      )
+      ELSE '{}'::jsonb
+    END;
     prices:=prices||jsonb_build_array(entry);
 
     UPDATE public.billboards

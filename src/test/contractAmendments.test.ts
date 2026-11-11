@@ -49,5 +49,7 @@ it('paginates formal amendment details and escapes customer text', () => {
   expect(html).not.toContain('<script>');
   expect(html).toContain('&lt;script&gt;19');
   expect((html.match(/الطرف الأول: الشركة/g) || []).length).toBe(1);
+  expect(html).not.toContain('top:530px;bottom:150px;background:white');
+  expect(html).not.toContain('top:530px;bottom:150px;background:#fff');
   expect(buildFormalAmendmentPages([], '/bg.svg', 1294, 'د.ل')).toBe('');
 });

@@ -35,6 +35,7 @@ import { preparePrintWindow, writePrintWindow, openPrintDirectly } from '@/utils
 import { getBillboardDimensions } from '@/lib/billboardDimensions';
 import { usePricingDurations } from '@/hooks/usePricingDurations';
 import { getContractDurationName, replaceDurationVariable } from '@/utils/pricingDuration';
+import { extractCustomerStamp, renderCustomerStamp } from '@/lib/customerStamp';
 
 interface ContractPDFDialogProps {
   open: boolean;
@@ -615,14 +616,10 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
 
   // ✅ REFACTORED: Load customer data
   const loadCustomerData = async () => {
-    if (contract?._document_snapshot) {
-      const saved = contract._snapshot_customer || {};
-      setCustomerData({ name: saved.name || contract['Customer Name'] || '', company: saved.company || null, phone: saved.phone || null, stamp: saved.stamp });
-      return;
-    }
+    const saved = contract?._document_snapshot ? (contract._snapshot_customer || {}) : null;
     try {
-      const customerId = contract?.customer_id;
-      const customerName = contract?.customer_name || contract?.['Customer Name'] || '';
+      const customerId = contract?.customer_id || saved?.id;
+      const customerName = saved?.name || contract?.customer_name || contract?.['Customer Name'] || '';
 
       if (customerId) {
         // Try to get customer data by ID first
@@ -634,10 +631,10 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
 
         if (!error && data) {
           setCustomerData({
-            name: data.name || customerName,
-            company: data.company,
-            phone: data.phone,
-            stamp: data
+            name: (saved?.name || data.name || customerName),
+            company: saved?.company ?? data.company,
+            phone: saved?.phone ?? data.phone,
+            stamp: extractCustomerStamp(saved, data),
           });
           return;
         }
@@ -654,24 +651,34 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
 
         if (!error && data) {
           setCustomerData({
-            name: data.name || customerName,
-            company: data.company,
-            phone: data.phone,
-            stamp: data
+            name: (saved?.name || data.name || customerName),
+            company: saved?.company ?? data.company,
+            phone: saved?.phone ?? data.phone,
+            stamp: extractCustomerStamp(saved, data),
           });
           return;
         }
       }
 
-      // Final fallback: use contract data only
+      // Final fallback: use snapshot / contract data
       setCustomerData({
         name: customerName,
-        company: contract?.Company || null,
-        phone: contract?.Phone || null
+        company: saved?.company ?? contract?.Company ?? null,
+        phone: saved?.phone ?? contract?.Phone ?? null,
+        stamp: extractCustomerStamp(saved, null),
       });
 
     } catch (error) {
       console.error('Error loading customer data:', error);
+      if (saved) {
+        setCustomerData({
+          name: saved.name || contract?.['Customer Name'] || '',
+          company: saved.company || null,
+          phone: saved.phone || null,
+          stamp: extractCustomerStamp(saved, null),
+        });
+        return;
+      }
       // Use contract data as fallback
       setCustomerData({
         name: contract?.customer_name || contract?.['Customer Name'] || '',
@@ -2624,6 +2631,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
                <text x="${templateSettings.secondParty.x}" y="${templateSettings.secondParty.y}" font-family="Doran, sans-serif" font-weight="bold" font-size="${templateSettings.secondParty.fontSize + 4}" fill="#000" text-anchor="${templateSettings.secondParty.textAlign || 'end'}" dominant-baseline="middle" direction="rtl">الطرف الثاني، ${wrapSvgLTRRuns(contractData.customerCompany || contractData.customerName)}</text>
                <text x="${templateSettings.secondParty.x}" y="${templateSettings.secondParty.y + 50}" font-family="Doran, sans-serif" font-size="${templateSettings.secondParty.fontSize}" fill="#000" text-anchor="${templateSettings.secondParty.textAlign || 'end'}" dominant-baseline="middle" direction="rtl">يمثلها السيد ${wrapSvgLTRRuns(contractData.customerName)}${contractData.customerCompany ? ` (${wrapSvgLTRRuns(contractData.customerCompany)})` : ''} - هاتف: <tspan direction="ltr" unicode-bidi="embed">${contractData.customerPhone || 'غير محدد'}</tspan></text>
               ` : ''}
+              ${withCustomerStamp ? renderCustomerStamp(customerData?.stamp) : ''}
             </svg>
           </div>
 

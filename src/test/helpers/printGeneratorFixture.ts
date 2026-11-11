@@ -3,6 +3,8 @@ import ts from 'typescript';
 import { resolvePrintCardLayout, fitPrintCardText, isTemplateBackground } from '@/lib/printCardLayout';
 import { resolveInstallationFacesCount } from '@/lib/installationFaces';
 import { removalPrintImages } from '@/services/removalPrintImages';
+import { renderAllBillboardsTablePagesPreviewLike } from '@/lib/contractTableRenderer';
+import { DEFAULT_SECTION_SETTINGS, DEFAULT_TABLE_SETTINGS } from '@/hooks/useContractTemplateSettings';
 
 const source = readFileSync('src/components/shared/printing/UnifiedPrintAllDialog.tsx', 'utf8');
 const settingsSource = readFileSync('src/hooks/usePrintCustomization.ts', 'utf8');
@@ -52,6 +54,7 @@ export function createPrintGeneratorFixture(overrides: Record<string, any> = {})
     showTeamInContent: false, showTeamInHeader: false, showBillboardStatusOpt: false,
     showTeamFilter: true, selectedTeamIds: new Set(['team']), teams: { team: { team_name: 'الفريق التجريبي' } },
     printType: 'installation', printMode: 'cards', cardStyle: 'template', customBackgroundUrl: '/ipg.svg',
+    tableLayout: 'table', simpleCardsPerPage: 6, showPrintSize: false, sizePrintMap: {},
     dynamicDesignsMap: {}, previousAdsData: {}, installedImagesData: {}, sizeCutoutMap: {},
     maintenanceStatusesMap: { ready: { label: 'جاهزة', color: '#166534' } },
     sortBillboardsBySize: async (items: any[]) => items,
@@ -63,6 +66,8 @@ export function createPrintGeneratorFixture(overrides: Record<string, any> = {})
     getCleanDocumentTitle: () => 'اختبار الطباعة', getContextLabel: () => 'العقد',
     getTeamName: (id: any) => 'الفريق التجريبي',
     resolvePrintCardLayout, fitPrintCardText, isTemplateBackground, removalPrintImages,
+    renderAllBillboardsTablePagesPreviewLike, DEFAULT_SECTION_SETTINGS, DEFAULT_TABLE_SETTINGS,
+    backgroundType: 'preset', selectedBackground: '/bgc2.svg',
     ...overrides,
   };
   const keys = Object.keys(env).join(',');

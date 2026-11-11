@@ -1907,32 +1907,14 @@ export default function ContractEdit() {
     let cancelled = false;
     const fetchReplacements = async () => {
       try {
-        const [pauseRepls, swapLogsRes] = await Promise.all([
-          supabase
-            .from('paused_billboard_replacements' as any)
-            .select('replacement_billboard_id, allocated_amount')
-            .eq('contract_number', Number(contractNumber)),
-          supabase
-            .from('activity_log')
-            .select('*')
-            .eq('action', 'instant_billboard_swap')
-            .or(`contract_number.eq.${contractNumber},entity_id.eq.${contractNumber}`),
-        ]);
+        const pauseRepls = await supabase
+          .from('paused_billboard_replacements' as any)
+          .select('replacement_billboard_id, allocated_amount')
+          .eq('contract_number', Number(contractNumber));
         if (cancelled) return;
         const m = new Map<string, number>();
         (pauseRepls.data || []).forEach((r: any) => {
           m.set(String(r.replacement_billboard_id), Number(r.allocated_amount) || 0);
-        });
-        (swapLogsRes.data || []).forEach((log: any) => {
-          let details: any = {};
-          try {
-            details = typeof log.details === 'string' ? JSON.parse(log.details) : log.details || {};
-          } catch {
-            details = {};
-          }
-          if (details?.replacement_billboard_id) {
-            m.set(String(details.replacement_billboard_id), Number(details.preserved_contract_price) || 0);
-          }
         });
         setReplacementAllocationsMap(m);
       } catch (e) {
@@ -2023,8 +2005,19 @@ export default function ContractEdit() {
         const printRaw = saved?.printCost != null && (currentContract?.print_cost_enabled === true || currentContract?.print_cost_enabled === "true")
           ? Number(saved.printCost) * exchangeRate / sourceRate * (originalSingle ? 2 : 1)
           : (mergedPrintCostDetails.find((d) => d.billboardId === id)?.printCost || 0) * (nativeFaces === 1 ? 2 : 1);
-        const isReplacement = replacementAllocationsMap.has(id);
-        const replacementAllocation = isReplacement ? Number(replacementAllocationsMap.get(id) || 0) : 0;
+        const savedIsPauseReplacement = Boolean(
+          saved?._replacement_of || saved?.isContractualAllocation,
+        );
+        const isReplacement = replacementAllocationsMap.has(id) || savedIsPauseReplacement;
+        const replacementAllocation = isReplacement
+          ? Number(
+              replacementAllocationsMap.get(id) ??
+                saved?.finalPrice ??
+                saved?.priceAfterDiscount ??
+                saved?.contractPrice ??
+                0,
+            )
+          : 0;
         const indDiscount = individualDiscounts[id];
         const origFaces = Number((bb as any).Faces_Count ?? (bb as any).faces_count ?? (bb as any).faces ?? 2);
         const levelPct = Number(levelDiscounts[String((bb as any).Level || (bb as any).level || '')] || 0);
@@ -3284,6 +3277,7 @@ export default function ContractEdit() {
         }
         setPendingSwaps([]);
         toast.success(`تم اعتماد ${pendingSwaps.length} تبديل للوحات مع الحفظ`);
+        await refreshContractData();
       }
 
       let savedAsAmendment = amendmentStatus?.enabled;

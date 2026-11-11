@@ -62,18 +62,31 @@ export interface CreateReplacementPayload {
 async function preparePauseReplacementForAtomicRpc(pausedBillboardId: string): Promise<{
   contractNumber: number;
   removedBillboardIds: number[];
+  existingAllocatedAmount?: number;
+  contractTotalBefore?: number;
+  contractRentBefore?: number;
+  contractRemainingBefore?: string | null;
+  preservedPriceMetadata?: Record<string, any>;
 } | null> {
   if (!pausedBillboardId) return null;
   try {
-    const { data: oldRepl } = await supabase
-      .from('paused_billboard_replacements' as any)
-      .select('id, paused_billboard_id, contract_number, replacement_billboard_id')
-      .eq('paused_billboard_id', pausedBillboardId)
-      .maybeSingle();
-    if (!oldRepl) return null;
+    const [{ data: oldRepl }, { data: pausedRow }] = await Promise.all([
+      supabase
+        .from('paused_billboard_replacements' as any)
+        .select('id, paused_billboard_id, contract_number, replacement_billboard_id, allocated_amount')
+        .eq('paused_billboard_id', pausedBillboardId)
+        .maybeSingle(),
+      supabase
+        .from('paused_billboards' as any)
+        .select('id, contract_number, billboard_id, full_price, refund_amount, consumed_amount, deduct_from_contract')
+        .eq('id', pausedBillboardId)
+        .maybeSingle(),
+    ]);
 
-    const cn = Number((oldRepl as any).contract_number);
-    let targetBoardId = Number((oldRepl as any).replacement_billboard_id);
+    const cn = Number((oldRepl as any)?.contract_number ?? (pausedRow as any)?.contract_number ?? 0);
+    if (!cn) return null;
+
+    let targetBoardId = Number((oldRepl as any)?.replacement_billboard_id);
     const removedIds = new Set<number>();
     if (Number.isFinite(targetBoardId) && targetBoardId > 0) {
       removedIds.add(targetBoardId);
@@ -82,9 +95,14 @@ async function preparePauseReplacementForAtomicRpc(pausedBillboardId: string): P
     // Check if Contract.billboard_prices has another board linked via _replacement_of = pausedBillboardId
     const { data: contract } = await supabase
       .from('Contract')
-      .select('billboard_ids, billboard_prices')
+      .select('billboard_ids, billboard_prices, "Total", "Total Rent", "Remaining"')
       .eq('Contract_Number', cn)
       .maybeSingle();
+
+    let preservedPriceMetadata: Record<string, any> | undefined;
+    const contractTotalBefore = contract ? Number((contract as any).Total ?? 0) : undefined;
+    const contractRentBefore = contract ? Number((contract as any)['Total Rent'] ?? 0) : undefined;
+    const contractRemainingBefore = contract ? ((contract as any).Remaining ?? null) : undefined;
 
     if (contract) {
       let prices: any[] = [];
@@ -99,13 +117,39 @@ async function preparePauseReplacementForAtomicRpc(pausedBillboardId: string): P
       const extraBoardIds: number[] = [];
       for (const p of prices) {
         if (String(p?._replacement_of || '') === String(pausedBillboardId)) {
+          if (!preservedPriceMetadata) {
+            preservedPriceMetadata = {};
+            for (const k of ['remainingRental', 'consumedCarryover', 'carriedFromBillboardId', 'pricingNote']) {
+              if (p[k] !== undefined && p[k] !== null) preservedPriceMetadata[k] = p[k];
+            }
+          }
           const bId = Number(p?.billboardId ?? p?.billboard_id ?? p?.ID ?? p?.id);
           if (Number.isFinite(bId) && bId > 0) {
             removedIds.add(bId);
-            if (bId !== targetBoardId) {
+            if (Number.isFinite(targetBoardId) && targetBoardId > 0 && bId !== targetBoardId) {
               extraBoardIds.push(bId);
             }
           }
+        }
+      }
+
+      if (!preservedPriceMetadata && pausedRow) {
+        const fullPrice = Number((pausedRow as any).full_price ?? 0);
+        const refundAmount = Number((pausedRow as any).refund_amount ?? NaN);
+        const consumedAmount = Number((pausedRow as any).consumed_amount ?? 0);
+        const alloc = Number((oldRepl as any)?.allocated_amount ?? 0);
+        if (
+          fullPrice > 0.01 &&
+          consumedAmount > 0.01 &&
+          Number.isFinite(refundAmount) &&
+          alloc >= fullPrice - 0.01 &&
+          alloc > refundAmount + 0.01
+        ) {
+          preservedPriceMetadata = {
+            remainingRental: refundAmount,
+            consumedCarryover: consumedAmount,
+            ...((pausedRow as any).billboard_id ? { carriedFromBillboardId: (pausedRow as any).billboard_id } : {}),
+          };
         }
       }
 
@@ -161,7 +205,20 @@ async function preparePauseReplacementForAtomicRpc(pausedBillboardId: string): P
       }
     }
 
-    return { contractNumber: cn, removedBillboardIds: Array.from(removedIds) };
+    const existingAllocatedAmount =
+      oldRepl && Number((oldRepl as any).allocated_amount) > 0
+        ? Number((oldRepl as any).allocated_amount)
+        : undefined;
+
+    return {
+      contractNumber: cn,
+      removedBillboardIds: Array.from(removedIds),
+      existingAllocatedAmount,
+      contractTotalBefore,
+      contractRentBefore,
+      contractRemainingBefore,
+      preservedPriceMetadata,
+    };
   } catch (e) {
     console.warn('preparePauseReplacementForAtomicRpc warning:', e);
     return null;
@@ -192,14 +249,69 @@ async function cancelPendingTasksForRemovedBoards(contractNumber: number, billbo
 
 export async function createReplacement(payload: CreateReplacementPayload) {
   const prep = await preparePauseReplacementForAtomicRpc(payload.paused_billboard_id);
+  const effectiveAmount =
+    prep?.existingAllocatedAmount && prep.existingAllocatedAmount > 0
+      ? prep.existingAllocatedAmount
+      : payload.allocated_amount;
   const { data, error } = await (supabase as any).rpc('replace_paused_billboard_atomic', {
-    p_pause_id: payload.paused_billboard_id, p_replacement_id: payload.replacement_billboard_id,
-    p_start: payload.start_date, p_end: payload.end_date, p_amount: payload.allocated_amount,
+    p_pause_id: payload.paused_billboard_id,
+    p_replacement_id: payload.replacement_billboard_id,
+    p_start: payload.start_date,
+    p_end: payload.end_date,
+    p_amount: effectiveAmount,
   });
   if (error) throw error;
-  if (prep && prep.removedBillboardIds.length > 0) {
-    const oldOnly = prep.removedBillboardIds.filter((id) => id !== Number(payload.replacement_billboard_id));
-    await cancelPendingTasksForRemovedBoards(prep.contractNumber, oldOnly);
+  if (prep) {
+    if (prep.removedBillboardIds.length > 0) {
+      const oldOnly = prep.removedBillboardIds.filter((id) => id !== Number(payload.replacement_billboard_id));
+      await cancelPendingTasksForRemovedBoards(prep.contractNumber, oldOnly);
+    }
+    if (prep.preservedPriceMetadata && Object.keys(prep.preservedPriceMetadata).length > 0) {
+      try {
+        const { data: contract } = await supabase
+          .from('Contract')
+          .select('billboard_prices')
+          .eq('Contract_Number', prep.contractNumber)
+          .maybeSingle();
+        if (contract) {
+          let prices: any[] = [];
+          try {
+            const raw = (contract as any).billboard_prices;
+            if (raw) prices = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            if (!Array.isArray(prices)) prices = [];
+          } catch {
+            prices = [];
+          }
+          let modified = false;
+          const nextPrices = prices.map((p: any) => {
+            if (
+              String(p?._replacement_of || '') === String(payload.paused_billboard_id) ||
+              String(p?.billboardId ?? p?.id ?? '') === String(payload.replacement_billboard_id)
+            ) {
+              modified = true;
+              return { ...p, ...prep.preservedPriceMetadata, _replacement_of: payload.paused_billboard_id };
+            }
+            return p;
+          });
+          if (modified) {
+            const patch: Record<string, any> = {
+              billboard_prices: JSON.stringify(nextPrices),
+            };
+            if (prep.existingAllocatedAmount !== undefined && prep.contractTotalBefore !== undefined) {
+              patch.Total = prep.contractTotalBefore;
+              if (prep.contractRentBefore !== undefined) patch['Total Rent'] = prep.contractRentBefore;
+              if (prep.contractRemainingBefore !== undefined) patch.Remaining = prep.contractRemainingBefore;
+            }
+            await supabase
+              .from('Contract')
+              .update(patch as any)
+              .eq('Contract_Number', prep.contractNumber);
+          }
+        }
+      } catch (e) {
+        console.warn('Failed to preserve replacement price metadata:', e);
+      }
+    }
   }
   window.dispatchEvent(new CustomEvent('paused-billboards-changed', { detail: { ...data, contractNumber: payload.contract_number, action: 'replacement-added' } }));
   return data as PausedBillboardReplacement;

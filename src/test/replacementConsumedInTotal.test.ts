@@ -43,4 +43,31 @@ describe('consumed part of a replaced installed board stays in the contract tota
     expect(replacementPriceIncludesConsumed({ remainingRental: 0 })).toBe(true);
     expect(replacementPriceIncludesConsumed({ remainingRental: '' })).toBe(false);
   });
+
+  it('detects when a changed replacement row has full_price allocated even if remainingRental was omitted by RPC', () => {
+    const pausedRows = [
+      {
+        id: pauseId,
+        full_price: fullPrice,
+        consumed_amount: 15400,
+        refund_amount: refund,
+        deduct_from_contract: false,
+      },
+    ];
+    const replacements = [
+      {
+        paused_billboard_id: pauseId,
+        replacement_billboard_id: 951,
+        allocated_amount: fullPrice,
+      },
+    ];
+    const priceRows = [
+      {
+        billboardId: '951',
+        finalPrice: fullPrice,
+        _replacement_of: pauseId,
+      },
+    ];
+    expect(pauseIdsWithConsumedInReplacement(priceRows, pausedRows, replacements).has(pauseId)).toBe(true);
+  });
 });

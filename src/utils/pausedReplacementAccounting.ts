@@ -11,25 +11,83 @@ export function purePauseContribution(fullPrice: number, refund: number): number
  * المستهلك (remainingRental موجود، مثل تصحيح العقد #1320)، فلا يُحسب مرتين.
  * consumedCarryover وحده معلومة وصفية ولا يعني أن السعر يشمله.
  */
-export function replacementPriceIncludesConsumed(row: Record<string, unknown> | null | undefined): boolean {
+export function replacementPriceIncludesConsumed(
+  row: Record<string, unknown> | null | undefined,
+  pausedRow?: Record<string, unknown> | null,
+): boolean {
   if (!row) return false;
   const remaining = row.remainingRental;
-  return remaining !== undefined && remaining !== null && remaining !== '' && Number.isFinite(Number(remaining));
+  if (remaining !== undefined && remaining !== null && remaining !== '' && Number.isFinite(Number(remaining))) {
+    return true;
+  }
+  if (pausedRow && typeof pausedRow === 'object') {
+    const finalPrice = Number(
+      row.finalPrice ?? row.priceAfterDiscount ?? row.contractPrice ?? row.allocated_amount ?? 0,
+    );
+    const fullPrice = Number(pausedRow.full_price ?? pausedRow.fullPrice ?? 0);
+    const refundAmount = Number(pausedRow.refund_amount ?? pausedRow.refund ?? NaN);
+    const consumedAmount = Number(pausedRow.consumed_amount ?? pausedRow.consumed ?? 0);
+    if (
+      fullPrice > 0.01 &&
+      consumedAmount > 0.01 &&
+      Number.isFinite(refundAmount) &&
+      finalPrice >= fullPrice - 0.01 &&
+      finalPrice > refundAmount + 0.01
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** معرّفات الإيقافات التي يشمل سعر بديلتها الجزء المستهلك */
-export function pauseIdsWithConsumedInReplacement(priceRows: unknown): Set<string> {
+export function pauseIdsWithConsumedInReplacement(
+  priceRows: unknown,
+  pausedRows?: Array<Record<string, unknown>> | null,
+  replacements?: Array<Record<string, unknown>> | null,
+): Set<string> {
   let rows: unknown = priceRows;
   try {
     while (typeof rows === 'string') rows = rows.trim() ? JSON.parse(rows) : [];
   } catch {
     rows = [];
   }
+  const pausedById = new Map<string, Record<string, unknown>>();
+  if (Array.isArray(pausedRows)) {
+    for (const p of pausedRows) {
+      if (p?.id != null) pausedById.set(String(p.id), p);
+    }
+  }
   const ids = new Set<string>();
-  if (!Array.isArray(rows)) return ids;
-  for (const row of rows as Record<string, unknown>[]) {
+  const parsedRows = Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
+  for (const row of parsedRows) {
     const pauseId = row?._replacement_of;
-    if (pauseId != null && pauseId !== '' && replacementPriceIncludesConsumed(row)) ids.add(String(pauseId));
+    if (
+      pauseId != null &&
+      pauseId !== '' &&
+      replacementPriceIncludesConsumed(row, pausedById.get(String(pauseId)))
+    ) {
+      ids.add(String(pauseId));
+    }
+  }
+  if (Array.isArray(replacements)) {
+    for (const repl of replacements) {
+      const pauseId = repl?.paused_billboard_id;
+      if (pauseId == null || pauseId === '' || ids.has(String(pauseId))) continue;
+      const paused = pausedById.get(String(pauseId));
+      const replBoardId = String(repl.replacement_billboard_id ?? '');
+      const matchingPriceRow = parsedRows.find(
+        (r) =>
+          String(r?._replacement_of ?? '') === String(pauseId) ||
+          (replBoardId !== '' && String(r?.billboardId ?? r?.id ?? '') === replBoardId),
+      );
+      if (
+        replacementPriceIncludesConsumed(matchingPriceRow || repl, paused) ||
+        replacementPriceIncludesConsumed(repl, paused)
+      ) {
+        ids.add(String(pauseId));
+      }
+    }
   }
   return ids;
 }

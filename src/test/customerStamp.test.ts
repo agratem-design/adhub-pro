@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { companyStampPosition } from '@/lib/companyStamp';
-import { renderCustomerStamp } from '@/lib/customerStamp';
+import { extractCustomerStamp, renderCustomerStamp } from '@/lib/customerStamp';
 
 const stamp = { stamp_enabled: true, stamp_image: 'data:image/png;base64,YQ==' };
 describe('customer contract stamp', () => {
@@ -16,6 +16,16 @@ describe('customer contract stamp', () => {
   });
   it('uses the second party box even for legacy custom coordinates', () => {
     expect(renderCustomerStamp({ ...stamp, stamp_x: 9999, stamp_y: -10, stamp_width: 500 })).toContain('x="360" y="3060" width="300"');
+  });
+  it('extracts customer stamp from flat snapshot customer rows or live customer fallback on addendum print', () => {
+    const flatSnapshotCustomer = {
+      id: 'cust-1',
+      name: 'سيراميك وزيوت',
+      stamp_image: stamp.stamp_image,
+      stamp_enabled: true,
+    };
+    expect(renderCustomerStamp(extractCustomerStamp(flatSnapshotCustomer, null))).toContain(stamp.stamp_image);
+    expect(renderCustomerStamp(extractCustomerStamp({ name: 'سيراميك وزيوت' }, flatSnapshotCustomer))).toContain(stamp.stamp_image);
   });
 });
 

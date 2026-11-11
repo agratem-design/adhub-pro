@@ -41,7 +41,8 @@ import {
   Activity,
   Ruler,
   Camera,
-  Sparkles
+  Sparkles,
+  ChevronRight
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import browserPdf from '@/lib/browserPdf';
@@ -52,10 +53,12 @@ import { usePrintCustomization } from '@/hooks/usePrintCustomization';
 import { useTablePrintSettings } from '@/hooks/useTablePrintSettings';
 import { TablePrintSettingsDialog } from '@/components/tasks/TablePrintSettingsDialog';
 import { createPinSvgUrl, getBillboardStatus } from '@/hooks/useMapMarkers';
-import { formatFacesCountArabic } from '@/lib/utils';
+import { formatFacesCountArabic, cn } from '@/lib/utils';
 import { preparePrintWindow, writePrintWindow } from '@/utils/printWindowHelper';
 import { resolveInstallationFacesCount } from '@/lib/installationFaces';
 import { resolvePrintCardLayout, fitPrintCardText, isTemplateBackground } from '@/lib/printCardLayout';
+import { renderAllBillboardsTablePagesPreviewLike, BillboardRowData, PageSectionSettings, TableColumnSettings, DEFAULT_SECTION_SETTINGS, DEFAULT_TABLE_SETTINGS } from '@/lib/contractTableRenderer';
+import { ScrollArea } from '@/components/ui/scroll-area';
 
 export type PrintContextType = 'installation' | 'removal' | 'contract' | 'offer';
 
@@ -367,6 +370,30 @@ export function UnifiedPrintAllDialog({
     setCardStyle(v);
     try { localStorage.setItem('unified-print-card-style', v); } catch { /* تجاهل */ }
   };
+  // شكل طباعة الجدول: جدول تفصيلي أو بطاقات مبسطة (عدة لوحات في الصفحة)
+  const [tableLayout, setTableLayout] = useState<'table' | 'simple'>(() => {
+    try { return localStorage.getItem('unified-print-table-layout') === 'simple' ? 'simple' : 'table'; } catch { return 'table'; }
+  });
+  const changeTableLayout = (v: 'table' | 'simple') => {
+    setTableLayout(v);
+    try { localStorage.setItem('unified-print-table-layout', v); } catch { /* تجاهل */ }
+  };
+  const [simpleCardsPerPage, setSimpleCardsPerPage] = useState<number>(() => {
+    try { const v = Number(localStorage.getItem('unified-print-simple-per-page')); return [4, 6, 8].includes(v) ? v : 6; } catch { return 6; }
+  });
+  const changeSimpleCardsPerPage = (v: number) => {
+    setSimpleCardsPerPage(v);
+    try { localStorage.setItem('unified-print-simple-per-page', String(v)); } catch { /* تجاهل */ }
+  };
+  // إظهار مقاس الطباعة الحقيقي (من اللوحة أو من إعدادات المقاسات)
+  const [showPrintSize, setShowPrintSize] = useState<boolean>(() => {
+    try { return localStorage.getItem('unified-print-show-print-size') !== '0'; } catch { return true; }
+  });
+  const changeShowPrintSize = (v: boolean) => {
+    setShowPrintSize(v);
+    try { localStorage.setItem('unified-print-show-print-size', v ? '1' : '0'); } catch { /* تجاهل */ }
+  };
+  const [sizePrintMap, setSizePrintMap] = useState<Record<string, string>>({});
   const [cleanLogo, setCleanLogo] = useState(() => {
     try { return localStorage.getItem('unified-print-clean-logo') || '/logofaresgold.svg'; } catch { return '/logofaresgold.svg'; }
   });
@@ -422,15 +449,25 @@ export function UnifiedPrintAllDialog({
   useEffect(() => {
     (async () => {
       try {
-        const { data } = await supabase.from('sizes').select('name, image_url');
+        const withPrintSize = await supabase.from('sizes').select('name, image_url, print_size');
+        const data: any[] | null = withPrintSize.error
+          ? (await supabase.from('sizes').select('name, image_url')).data
+          : withPrintSize.data;
         if (data) {
           const map: Record<string, string> = {};
+          const printMap: Record<string, string> = {};
           data.forEach((s: any) => {
-            if (s.name && s.image_url) {
-              map[s.name.trim()] = s.image_url;
+            const sizeName = String(s.name || '').trim();
+            if (!sizeName) return;
+            if (s.image_url) map[sizeName] = s.image_url;
+            const printSize = String(s.print_size || '').trim();
+            if (printSize) {
+              printMap[sizeName] = printSize;
+              printMap[sizeName.toLowerCase().replace(/[×*]/g, 'x').replace(/\s+/g, '')] = printSize;
             }
           });
           setSizeCutoutMap(map);
+          setSizePrintMap(printMap);
         }
       } catch (e) { /* ignore */ }
     })();
@@ -438,6 +475,182 @@ export function UnifiedPrintAllDialog({
   const [installedImagesData, setInstalledImagesData] = useState<Record<string, { face_a?: string; face_b?: string }>>({});
   const [showInstalledImages, setShowInstalledImages] = useState(false);
   const [customBackgroundUrl, setCustomBackgroundUrl] = useState('/ipg.svg');
+  // خلفيات جدول اللوحات والتركيب
+  const [selectedBackground, setSelectedBackground] = useState<string>(() => {
+    try { return localStorage.getItem('unified-print-bg-url') || '/bgc2.svg'; } catch { return '/bgc2.svg'; }
+  });
+  const [backgroundType, setBackgroundType] = useState<'preset' | 'custom' | 'none'>(() => {
+    try { return (localStorage.getItem('unified-print-bg-type') as any) || 'preset'; } catch { return 'preset'; }
+  });
+  const [customBackgrounds, setCustomBackgrounds] = useState<{ id: string; name: string; url: string }[]>(() => {
+    try { return JSON.parse(localStorage.getItem('billboard_print_customBackgroundsList') || '[]'); } catch { return []; }
+  });
+  const [dbBackgrounds, setDbBackgrounds] = useState<any[]>([]);
+
+  // تحميل الخلفيات من قاعدة البيانات
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    (async () => {
+      try {
+        const { data } = await supabase
+          .from('print_backgrounds')
+          .select('*')
+          .order('created_at', { ascending: false });
+        if (active && data) {
+          setDbBackgrounds(data);
+        }
+      } catch (e) {
+        console.warn('Error loading backgrounds from DB:', e);
+      }
+    })();
+    return () => { active = false; };
+  }, [open]);
+
+  const backgroundCards = useMemo(() => {
+    const system = [
+      { id: 'bgc2', name: 'قالب العقد المعتمد', url: '/bgc2.svg', type: 'preset' as const },
+      { id: 'in1', name: 'خلفية أمر العمل', url: '/in1.svg', type: 'preset' as const },
+      { id: 'mt1', name: 'خلفية جدول اللوحات', url: '/mt1.svg', type: 'preset' as const },
+      { id: 'ipg', name: 'خلفية قائمة الأسعار', url: '/ipg.svg', type: 'preset' as const },
+      { id: 'none', name: 'بدون خلفية', url: '', type: 'none' as const },
+    ];
+
+    const dbBgs = dbBackgrounds.map(bg => ({
+      id: String(bg.id),
+      name: bg.name || 'خلفية مخصصة',
+      url: bg.url,
+      type: 'custom' as const,
+    }));
+
+    const custom = customBackgrounds
+      .filter(bg => !dbBgs.some(d => d.url === bg.url))
+      .map(bg => ({
+        id: bg.id,
+        name: bg.name,
+        url: bg.url,
+        type: 'custom' as const
+      }));
+
+    return [...system, ...dbBgs, ...custom];
+  }, [customBackgrounds, dbBackgrounds]);
+
+  const handleBackgroundSelect = (url: string, type: 'preset' | 'custom' | 'none') => {
+    setSelectedBackground(url);
+    setBackgroundType(type);
+    if (type === 'custom') setCustomBackgroundUrl(url);
+    try {
+      localStorage.setItem('unified-print-bg-url', url);
+      localStorage.setItem('unified-print-bg-type', type);
+      if (type === 'custom') localStorage.setItem('unified-print-custom-bg', url);
+    } catch (e) {}
+  };
+
+  const [showAddBackgroundForm, setShowAddBackgroundForm] = useState(false);
+  const [newBackgroundName, setNewBackgroundName] = useState('');
+  const [directUrlInput, setDirectUrlInput] = useState('');
+  const [isUploadingBg, setIsUploadingBg] = useState(false);
+
+  const addNewCustomBackground = (url: string) => {
+    const newBg = {
+      id: `custom_${Date.now()}`,
+      name: newBackgroundName.trim() || `خلفية مخصصة ${customBackgrounds.length + 1}`,
+      url,
+      type: 'custom' as const
+    };
+    const updated = [newBg, ...customBackgrounds];
+    setCustomBackgrounds(updated);
+    try {
+      localStorage.setItem('billboard_print_customBackgroundsList', JSON.stringify(updated));
+    } catch (e) {}
+    handleBackgroundSelect(url, 'custom');
+    setNewBackgroundName('');
+  };
+
+  const deleteCustomBackground = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const updated = customBackgrounds.filter(bg => bg.id !== id);
+    setCustomBackgrounds(updated);
+    try {
+      localStorage.setItem('billboard_print_customBackgroundsList', JSON.stringify(updated));
+    } catch (e) {}
+    if (selectedBackground === customBackgrounds.find(b => b.id === id)?.url) {
+      handleBackgroundSelect('/bgc2.svg', 'preset');
+    }
+    toast.success('تم حذف الخلفية المخصصة');
+  };
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      toast.error('يرجى اختيار ملف صورة صالح (SVG, PNG, JPG)');
+      return;
+    }
+    setIsUploadingBg(true);
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const base64 = event.target?.result as string;
+      if (base64) {
+        addNewCustomBackground(base64);
+        toast.success('تمت إضافة الخلفية بنجاح');
+        setShowAddBackgroundForm(false);
+      }
+      setIsUploadingBg(false);
+    };
+    reader.onerror = () => {
+      toast.error('فشل في قراءة ملف الصورة');
+      setIsUploadingBg(false);
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const pasteFromClipboard = async () => {
+    try {
+      setIsUploadingBg(true);
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const imageType = item.types.find(type => type.startsWith('image/'));
+        if (imageType) {
+          const blob = await item.getType(imageType);
+          const reader = new FileReader();
+          reader.onload = (e) => {
+            const base64 = e.target?.result as string;
+            if (base64) {
+              addNewCustomBackground(base64);
+              toast.success('تم لصق الخلفية بنجاح');
+              setShowAddBackgroundForm(false);
+            }
+            setIsUploadingBg(false);
+          };
+          reader.readAsDataURL(blob);
+          return;
+        }
+      }
+      toast.error('لم يتم العثور على صورة في الحافظة');
+      setIsUploadingBg(false);
+    } catch (err) {
+      console.error('Failed to read clipboard:', err);
+      toast.error('فشل الوصول إلى الحافظة');
+      setIsUploadingBg(false);
+    }
+  };
+
+  const handleAddDirectUrl = () => {
+    if (!directUrlInput.trim()) return;
+    addNewCustomBackground(directUrlInput.trim());
+    setDirectUrlInput('');
+    setShowAddBackgroundForm(false);
+  };
+
+  // حالات المعاينة الحية التفاعلية
+  const [previewPageIndex, setPreviewPageIndex] = useState(0);
+  const [zoomScale, setZoomScale] = useState(0.24);
+  const [previewPages, setPreviewPages] = useState<string[]>([]);
+  const [isGeneratingPreview, setIsGeneratingPreview] = useState(false);
+  const lastWheelTimeRef = useRef(0);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
   const [customizationDialogOpen, setCustomizationDialogOpen] = useState(false);
   const [tableSettingsDialogOpen, setTableSettingsDialogOpen] = useState(false);
   const [maintenanceStatusesMap, setMaintenanceStatusesMap] = useState<Record<string, { label: string; color: string }>>({});
@@ -587,6 +800,17 @@ export function UnifiedPrintAllDialog({
         ` : ''}
       </div>
     `;
+  };
+
+  const escapePrintHtml = (v: unknown) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+  /** مقاس الطباعة الحقيقي: مقاس اللوحة الخاص أولاً، ثم مقاس الطباعة المعرّف في إعدادات المقاسات */
+  const resolveRealPrintSize = (billboard: any): string => {
+    const own = String(billboard?.print_size || '').trim();
+    if (own) return own;
+    const key = String(billboard?.Size || billboard?.size || '').trim();
+    if (!key) return '';
+    return sizePrintMap[key] || sizePrintMap[key.toLowerCase().replace(/[×*]/g, 'x').replace(/\s+/g, '')] || '';
   };
 
   const { settings: customSettings, loading: settingsLoading } = usePrintCustomization();
@@ -1111,6 +1335,141 @@ export function UnifiedPrintAllDialog({
     return parts.join(' - ');
   };
 
+  // معالجة تحديث صفحات المعاينة الحية بشكل تفاعلي
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setIsGeneratingPreview(true);
+
+    const updatePreview = async () => {
+      try {
+        const html = printMode === 'table' ? await generateTablePrintHTML() : await generatePrintHTML();
+        if (cancelled) return;
+
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(html, 'text/html');
+        const pageEls = Array.from(doc.querySelectorAll('[data-print-page], .print-page, .contract-preview-container, .page'));
+        
+        let extractedPages: string[] = [];
+        if (pageEls.length > 0) {
+          const topLevelPages = pageEls.filter(el => {
+            let parent = el.parentElement;
+            while (parent) {
+              if (pageEls.includes(parent)) return false;
+              parent = parent.parentElement;
+            }
+            return true;
+          });
+          extractedPages = topLevelPages.map(el => el.outerHTML);
+        }
+
+        if (extractedPages.length > 0) {
+          setPreviewPages(extractedPages);
+        } else {
+          setPreviewPages([html]);
+        }
+      } catch (err) {
+        console.error('Error generating preview pages:', err);
+      } finally {
+        if (!cancelled) setIsGeneratingPreview(false);
+      }
+    };
+
+    updatePreview();
+    return () => { cancelled = true; };
+  }, [
+    open,
+    printMode,
+    tableLayout,
+    cardStyle,
+    selectedBackground,
+    backgroundType,
+    simpleCardsPerPage,
+    showPrintSize,
+    includeDesigns,
+    showDesignName,
+    hideInstalledImages,
+    showInstalledImages,
+    hideAdType,
+    hideCustomerName,
+    hideInstallDate,
+    showPreviousAd,
+    printCityInsteadOfMunicipality,
+    showTeamInContent,
+    showBillboardStatusOpt,
+    showSizeDimensionLabels,
+    filteredItems,
+    selectedTeamIds,
+    contractFilter,
+    onlyCompleted,
+    cleanLogo,
+    showCleanLogo
+  ]);
+
+  // تحديث محتوى الـ iframe في المعاينة الحية
+  useEffect(() => {
+    const iframe = iframeRef.current;
+    if (!iframe) return;
+    const doc = iframe.contentDocument || iframe.contentWindow?.document;
+    if (!doc) return;
+
+    const pageContent = previewPages[previewPageIndex] || '';
+    const isSimpleGrid = pageContent.includes('simple-grid') || pageContent.includes('sc-card');
+
+    const fullHTML = `
+      <!DOCTYPE html>
+      <html dir="rtl" lang="ar">
+      <head>
+        <meta charset="utf-8" />
+        <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;900&family=Manrope:wght@400;600;800&display=swap" rel="stylesheet">
+        <style>
+          @font-face { font-family: 'Doran'; src: url('${window.location.origin}/Doran-Medium.otf') format('opentype'); font-weight: 500; }
+          @font-face { font-family: 'ContractDoran'; src: url('${window.location.origin}/Doran-Medium.otf') format('opentype'); font-weight: 500; }
+          * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+          body {
+            margin: 0;
+            padding: 0;
+            background-color: white;
+            width: 2480px;
+            height: 3508px;
+            overflow: hidden;
+            font-family: 'ContractDoran', 'Doran', 'Tajawal', Arial, sans-serif;
+          }
+          .contract-preview-container {
+            width: 2480px !important;
+            height: 3508px !important;
+            position: relative !important;
+            box-shadow: none !important;
+          }
+          ${isSimpleGrid ? `
+            .page {
+              width: 2480px !important;
+              height: 3508px !important;
+              zoom: 3.125;
+              position: relative !important;
+            }
+          ` : ''}
+        </style>
+      </head>
+      <body>
+        ${pageContent}
+      </body>
+      </html>
+    `;
+
+    doc.open();
+    doc.write(fullHTML);
+    doc.close();
+  }, [previewPages, previewPageIndex]);
+
+  // تصحيح الصفحة الحالية في حال تقلص عدد الصفحات
+  useEffect(() => {
+    if (previewPages.length > 0 && previewPageIndex >= previewPages.length) {
+      setPreviewPageIndex(previewPages.length - 1);
+    }
+  }, [previewPages.length, previewPageIndex]);
+
+
   const generatePrintHTML = async () => {
     const sortedItems = await sortBillboardsBySize(filteredItems);
     const [freshPrevAds, freshDesigns] = await Promise.all([
@@ -1396,6 +1755,7 @@ export function UnifiedPrintAllDialog({
               <div class="cp-size">
                 <div class="cp-size-val">${generatePrintedSizeHtml(size, false, showSizeDimensionLabels)}</div>
                 <div class="cp-faces">${isCutoutEnabled ? 'مجسم · ' : ''}${formatFacesCountArabic(facesCount)}</div>
+                ${showPrintSize && resolveRealPrintSize(billboard) ? `<div class="cp-print-size">مقاس الطباعة: <bdi dir="ltr">${esc(resolveRealPrintSize(billboard))}</bdi></div>` : ''}
               </div>
             </section>
 
@@ -1731,6 +2091,8 @@ export function UnifiedPrintAllDialog({
           .cp-size { flex-shrink: 0; text-align: center; background: #fafafa; border: 0.3mm solid #ccc; border-radius: 3mm; padding: 1.5mm 5mm; display: flex; flex-direction: column; justify-content: center; }
           .cp-size-val { font-family: 'Manrope', Arial, sans-serif; font-size: 34px; font-weight: 700; line-height: 1.1; display: flex; justify-content: center; }
           .cp-faces { font-size: 12px; font-weight: 600; color: #444; margin-top: 0.5mm; }
+          .cp-print-size { font-size: 11px; font-weight: 700; color: #222; margin-top: 0.8mm; white-space: nowrap; }
+          .cp-print-size bdi { font-family: 'Manrope', Arial, sans-serif; }
           .cp-photo { flex: 1 1 auto; min-height: 60mm; display: flex; align-items: center; justify-content: center; background: #f4f4f5; border-radius: 3mm; padding: 2mm; overflow: hidden; }
           .cp-img { width: 100%; height: 100%; object-fit: contain; display: block; border: none !important; border-radius: 2mm !important; }
           .cp-overlay { position: relative; width: 100%; height: 100%; }
@@ -1863,7 +2225,6 @@ export function UnifiedPrintAllDialog({
       resolveBillboardPreviousAds(sortedItems, contextNumber, billboards),
       contextType === 'removal' ? Promise.resolve({} as Record<string, { design_face_a?: string; design_face_b?: string; design_name?: string }>) : resolveBillboardDesigns(sortedItems, billboards, { contractNumber: contextType === 'contract' ? contextNumber : null })
     ]);
-    // في طباعة العقد: التصميم المطبّق في أوامر التركيب (أوامر العمل) له الأولوية على تصميم العقد
     if (contextType === 'contract') {
       sortedItems.forEach((it: any, k: number) => {
         const d = freshDesigns[String(it.billboard_id)];
@@ -1887,13 +2248,28 @@ export function UnifiedPrintAllDialog({
       row_text_color: BLACK,
     };
 
+    const activeBgUrl = (typeof backgroundType !== 'undefined' && backgroundType === 'none')
+      ? ''
+      : ((typeof selectedBackground !== 'undefined' && selectedBackground) || '/bgc2.svg');
+
     const selectedTeamNames = showTeamFilter
       ? Array.from(selectedTeamIds).map(id => getTeamName(id)).filter(Boolean).join(' - ')
       : '';
 
-    const enabledColumns = [...s.columns_order]
-      .filter(c => c.enabled && ((contextType !== 'removal' && !hideInstalledImages) || c.id !== 'installed_images') && (!hideInstallDate || c.id !== 'installation_date') && (s.show_qr_code || c.id !== 'qr_code'))
-      .sort((a, b) => a.order - b.order);
+    const enabledColumns = [
+      { id: 'row_number', label: '#', enabled: true, width: '4%' },
+      { id: 'billboard_image', label: 'الصورة', enabled: true, width: '10%' },
+      { id: 'billboard_name', label: 'اسم اللوحة', enabled: true, width: '15%' },
+      { id: 'municipality', label: printCityInsteadOfMunicipality ? 'المدينة' : 'البلدية', enabled: true, width: '9%' },
+      { id: 'district', label: 'المنطقة', enabled: true, width: '9%' },
+      { id: 'landmark', label: 'الموقع', enabled: true, width: '13%' },
+      { id: 'size', label: 'المقاس', enabled: true, width: '10%' },
+      { id: 'faces_count', label: 'الأوجه', enabled: true, width: '5%' },
+      { id: 'design_images', label: 'التصميم', enabled: Boolean(includeDesigns), width: '11%' },
+      { id: 'installed_images', label: 'صور التركيب', enabled: !hideInstalledImages, width: '11%' },
+      { id: 'installation_date', label: 'تاريخ التركيب', enabled: !hideInstallDate, width: '8%' },
+      { id: 'qr_code', label: 'QR', enabled: Boolean(s.show_qr_code), width: '6%' },
+    ].filter(c => c.enabled);
 
     const columnHasData: Record<string, boolean> = {};
     enabledColumns.forEach(col => { columnHasData[col.id] = false; });
@@ -1908,11 +2284,11 @@ export function UnifiedPrintAllDialog({
           case 'row_number': columnHasData[col.id] = true; break;
           case 'billboard_image': if (contextType === 'removal' ? removalPrintImages(item, billboard, supportsBackFace, Object.values(billboards).map((b: any) => b.Image_URL)).main : billboard.Image_URL) columnHasData[col.id] = true; break;
           case 'billboard_name': if (billboard.Billboard_Name) columnHasData[col.id] = true; break;
+          case 'municipality': columnHasData[col.id] = true; break;
+          case 'district': if (billboard.District) columnHasData[col.id] = true; break;
+          case 'landmark': if (billboard.Nearest_Landmark) columnHasData[col.id] = true; break;
           case 'size': if (billboard.Size) columnHasData[col.id] = true; break;
           case 'faces_count': columnHasData[col.id] = true; break;
-          case 'location': if ((printCityInsteadOfMunicipality ? billboard.City : billboard.Municipality) || billboard.District) columnHasData[col.id] = true; break;
-          case 'landmark': if (billboard.Nearest_Landmark) columnHasData[col.id] = true; break;
-          case 'contract_number': if (item.contract_number || contextNumber) columnHasData[col.id] = true; break;
           case 'installation_date': if (!hideInstallDate && item.installation_date) columnHasData[col.id] = true; break;
           case 'design_images': {
             if (contextType === 'removal') { const images = removalPrintImages(item, billboard, supportsBackFace, Object.values(billboards).map((b: any) => b.Image_URL)); columnHasData[col.id] ||= Boolean(images.faceA || images.faceB); break; }
@@ -1945,7 +2321,103 @@ export function UnifiedPrintAllDialog({
     const availableTableHeight = pageHeightMm - 2 * parseFloat(s.page_margin || '8mm') - parseFloat(s.table_top_margin || '10mm') - 22;
     const rowsPerPage = Math.max(1, Math.min(s.rows_per_page || 11, Math.floor(availableTableHeight / rowHeightMm)));
 
-    for (let pageIndex = 0; pageIndex < Math.ceil(sortedItems.length / rowsPerPage); pageIndex++) {
+    // ───── البطاقات المبسطة: عدة لوحات في الصفحة بشكل بطاقات ─────
+    const isSimple = tableLayout === 'simple';
+    const simplePerPage = [4, 6, 8].includes(Number(simpleCardsPerPage)) ? Number(simpleCardsPerPage) : 6;
+    const simpleCols = s.page_orientation === 'landscape' ? (simplePerPage === 4 ? 2 : simplePerPage === 6 ? 3 : 4) : 2;
+    const simpleRows = Math.ceil(simplePerPage / simpleCols);
+    const simpleQrSize = simplePerPage === 4 ? '22mm' : '16mm';
+
+    if (isSimple) {
+      const allStreetImages = Object.values(billboards).map((b: any) => b.Image_URL);
+      const customerText = !hideCustomerName ? [customerName, companyName].filter(Boolean).join(' - ') : '';
+      const headAd = cleanAdType
+        ? `نوع الإعلان: ${cleanAdType}`
+        : (!hideAdType && contextNumber ? `${contextType === 'installation' ? 'تركيب' : getContextLabel()} رقم: ${contextNumber}` : '');
+      const infoText = [headAd, customerText, printType === 'installation' && showTeamInContent && selectedTeamNames ? `الفريق: ${selectedTeamNames}` : ''].filter(Boolean).join(' | ');
+
+      const cards = await Promise.all(sortedItems.map(async (item, idx) => {
+        const billboard = billboards[item.billboard_id];
+        if (!billboard) return '';
+        const name = billboard.Billboard_Name || `لوحة ${item.billboard_id}`;
+        const size = billboard.Size || '';
+        const facesCount = resolveFacesCount(item, billboard);
+        const supportsBackFace = facesCount > 1;
+        const bIdKey = String(item.billboard_id);
+        const dyn = freshDesigns[bIdKey] || dynamicDesignsMap[item.billboard_id] || dynamicDesignsMap[Number(item.billboard_id)];
+        const street = (billboard.Image_URL || '').trim();
+        const cleanDesign = (u?: string | null) => { const t = String(u || '').trim(); return t.length >= 5 && t !== street ? t : null; };
+        const removalImgs = removalPrintImages(item, billboard, supportsBackFace, allStreetImages);
+        const designA = contextType === 'removal' ? removalImgs.faceA : cleanDesign(item.design_face_a || dyn?.design_face_a || billboard.design_face_a || billboard.installed_design_face_a);
+        const designB = contextType === 'removal' ? removalImgs.faceB : supportsBackFace ? cleanDesign(item.design_face_b || dyn?.design_face_b || billboard.design_face_b || billboard.installed_design_face_b) : null;
+        const allowInst = contextType !== 'removal' && !hideInstalledImages;
+        const fetchedInst = allowInst && showInstalledImages ? (installedImagesData['item:' + item.id] || installedImagesData[item.billboard_id]) : null;
+        const instA = allowInst ? (item.installed_image_face_a_url || fetchedInst?.face_a || null) : null;
+        const instB = allowInst && supportsBackFace ? (item.installed_image_face_b_url || fetchedInst?.face_b || null) : null;
+        const photo = contextType === 'removal' ? removalImgs.main : (instA || instB || billboard.Image_URL || '');
+
+        const coords = billboard.GPS_Coordinates || '';
+        const mapLink = coords ? `https://www.google.com/maps?q=${encodeURIComponent(coords)}` : '';
+        let qr = '';
+        if (s.show_qr_code && mapLink) {
+          try { qr = await QRCode.toDataURL(mapLink, { width: 300, margin: 1 }); } catch (e) { /* تجاهل */ }
+        }
+        const municipality = printCityInsteadOfMunicipality ? (billboard.City || '') : (billboard.Municipality || '');
+        const location = [municipality, billboard.District].filter(Boolean).join(' - ');
+        const landmark = billboard.Nearest_Landmark || '';
+        const printSize = showPrintSize ? resolveRealPrintSize(billboard) : '';
+        const isCutout = item.has_cutout === true || (item.has_cutout !== false && Boolean(billboard.has_cutout));
+        const rowAd = !hideAdType ? String(item.ad_type || (dyn as any)?.design_name || cleanAdType || '').replace(/^نوع\s*الإعلان\s*:\s*/, '').trim() : '';
+        const prevAd = showPreviousAd
+          ? ((item as any).previous_ad || (item as any).previous_ad_type || freshPrevAds[bIdKey] || previousAdsData[item.billboard_id] || billboard.previous_ad || billboard.previous_ad_type || '')
+          : '';
+        const dateText = !hideInstallDate && item.installation_date
+          ? new Date(item.installation_date).toLocaleDateString('ar-LY', { year: 'numeric', month: '2-digit', day: '2-digit' })
+          : '';
+        const meta = [
+          rowAd && rowAd !== cleanAdType ? `الإعلان: ${rowAd}` : '',
+          prevAd ? `السابق: ${prevAd}` : '',
+          dateText ? `${contextType === 'removal' ? 'الإزالة' : 'التركيب'}: ${dateText}` : '',
+        ].filter(Boolean);
+        const designs = (includeDesigns ? [designA, designB].filter(Boolean) : []) as string[];
+
+        return `
+          <div class="sc-card">
+            <div class="sc-head">
+              <span class="sc-num">${idx + 1}</span>
+              <div class="sc-name">${escapePrintHtml(name)}</div>
+              <div class="sc-size">
+                <div class="sc-size-val">${generatePrintedSizeHtml(size, false, showSizeDimensionLabels)}</div>
+                <div class="sc-faces">${isCutout ? 'مجسم · ' : ''}${formatFacesCountArabic(facesCount)}</div>
+              </div>
+            </div>
+            ${printSize ? `<div class="sc-print-size">مقاس الطباعة: <bdi dir="ltr">${escapePrintHtml(printSize)}</bdi></div>` : ''}
+            <div class="sc-body">
+              <div class="sc-photo">${photo ? `<img src="${escapePrintHtml(photo)}" class="sc-img" alt="صورة اللوحة" />` : '<span class="sc-empty">لا توجد صورة</span>'}</div>
+              ${designs.length ? `<div class="sc-designs">${designs.map(d => `<div class="sc-design"><img src="${escapePrintHtml(d)}" class="sc-img" alt="التصميم" /></div>`).join('')}</div>` : ''}
+            </div>
+            <div class="sc-foot">
+              <div class="sc-loc">
+                <div class="sc-loc-main">${escapePrintHtml(location || '—')}</div>
+                ${landmark ? `<div>${escapePrintHtml(landmark)}</div>` : ''}
+                ${meta.length ? `<div class="sc-meta">${meta.map(m => escapePrintHtml(m)).join(' · ')}</div>` : ''}
+              </div>
+              ${qr ? `<a class="sc-qr" href="${mapLink}" target="_blank"><img src="${qr}" alt="QR" /></a>` : ''}
+            </div>
+          </div>`;
+      }));
+
+      const validCards = cards.filter(Boolean);
+      const totalSimplePages = Math.max(1, Math.ceil(validCards.length / simplePerPage));
+      for (let p = 0; p < totalSimplePages; p++) {
+        pages.push(`
+          <div class="info-bar"><span>${infoText ? `${escapePrintHtml(infoText)} | ` : ''}${validCards.length} لوحة | صفحة ${p + 1} من ${totalSimplePages}</span></div>
+          <div class="simple-grid">${validCards.slice(p * simplePerPage, (p + 1) * simplePerPage).join('')}</div>
+        `);
+      }
+    }
+
+    if (!isSimple) for (let pageIndex = 0; pageIndex < Math.ceil(sortedItems.length / rowsPerPage); pageIndex++) {
       const pageItems = sortedItems.slice(pageIndex * rowsPerPage, (pageIndex + 1) * rowsPerPage);
 
       const tableRows = await Promise.all(pageItems.map(async (item, index) => {
@@ -1958,8 +2430,6 @@ export function UnifiedPrintAllDialog({
         const facesCount = resolveFacesCount(item, billboard);
         const supportsBackFace = facesCount > 1;
         const municipality = printCityInsteadOfMunicipality ? (billboard.City || '') : (billboard.Municipality || '');
-        const itemContractNumber = item.contract_number || contextNumber;
-        const itemAdType = item.ad_type || adType || '';
 
         const installationDate = (!hideInstallDate && item.installation_date)
           ? new Date(item.installation_date).toLocaleDateString('ar-LY', { year: 'numeric', month: '2-digit', day: '2-digit' })
@@ -1971,7 +2441,7 @@ export function UnifiedPrintAllDialog({
           const coords = billboard.GPS_Coordinates || '';
           mapLink = coords ? `https://www.google.com/maps?q=${encodeURIComponent(coords)}` : '';
           if (coords) {
-            try { qrCodeDataUrl = await QRCode.toDataURL(mapLink, { width: 200, margin: 1 }); } catch (e) {}
+            try { qrCodeDataUrl = await QRCode.toDataURL(mapLink, { width: 300, margin: 1 }); } catch (e) {}
           }
         }
 
@@ -1993,10 +2463,6 @@ export function UnifiedPrintAllDialog({
         const tblDesignFaceB = contextType === 'removal' ? removalImages.faceB : supportsBackFace ? sanitizePrintDesign(
           item.design_face_b || dynDesign?.design_face_b || (contextType !== 'removal' ? (billboard.design_face_b || billboard.installed_design_face_b) : null)
         ) : null;
-        const tblPreviousAd = (item as any).previous_ad || (item as any).previous_ad_type || 
-                              freshPrevAds[bIdKey] || 
-                              previousAdsData[item.billboard_id] || previousAdsData[bIdKey] || previousAdsData[Number(item.billboard_id)] || 
-                              billboards[item.billboard_id]?.previous_ad || billboards[item.billboard_id]?.previous_ad_type || '';
 
         const cells = finalColumns.map((col) => {
           switch (col.id) {
@@ -2012,27 +2478,20 @@ export function UnifiedPrintAllDialog({
                 : contextType === 'removal' ? '' : `<div class="image-placeholder"><span>صورة</span></div>`}</td>`;
             case 'billboard_name':
               return `<td style="font-weight: 600; text-align: right; padding: 4px; font-size: ${s.row_font_size};">${name}</td>`;
-            case 'size':
-              return `<td style="font-weight: 600; font-size: ${s.row_font_size};">${generatePrintedSizeHtml(size, false, showSizeDimensionLabels)}</td>`;
-            case 'faces_count':
-              return `<td style="font-size: 9px; font-weight: 700;">${facesCount}</td>`;
-            case 'location':
-              return `<td style="text-align: right; padding: 4px; font-size: ${s.row_font_size};">${[municipality, billboard.District].filter(Boolean).join(' - ') || '-'}</td>`;
+            case 'municipality':
+              return `<td style="text-align: right; padding: 4px; font-size: ${s.row_font_size};">${municipality || '-'}</td>`;
+            case 'district':
+              return `<td style="text-align: right; padding: 4px; font-size: ${s.row_font_size};">${billboard.District || '-'}</td>`;
             case 'landmark':
               return `<td style="text-align: right; padding: 4px; font-size: ${s.row_font_size};">${billboard.Nearest_Landmark || '-'}</td>`;
-            case 'contract_number':
-              const rawRowAd = !hideAdType ? (item.ad_type || dynDesign?.design_name || cleanAdType || itemAdType || '').trim() : '';
-              const cleanRowAd = rawRowAd.replace(/^نوع\s*الإعلان\s*:\s*/, '').trim();
-              const installCell = hideAdType
-                ? '-'
-                : (cleanRowAd ? `نوع الإعلان: ${cleanRowAd}` : (itemContractNumber ? `تركيب رقم: ${itemContractNumber}` : '-'));
-              return `<td style="font-size: ${s.row_font_size};">${showPreviousAd && tblPreviousAd ? `<span style="font-size:7px;color:#444;font-weight:700;">السابق: ${tblPreviousAd}</span><br/>` : ''}${contextType === 'installation' ? installCell : `${itemContractNumber || '-'}${cleanRowAd ? '<br/><span style="font-size:7px;color:#666;">' + cleanRowAd + '</span>' : ''}`}</td>`;
-            case 'installation_date':
-              return `<td style="font-size: ${s.row_font_size};">${installationDate}</td>`;
+            case 'size':
+              return `<td style="font-weight: 600; font-size: ${s.row_font_size};">${generatePrintedSizeHtml(size, false, showSizeDimensionLabels)}${showPrintSize && resolveRealPrintSize(billboard) ? `<div class="real-print-size">طباعة: <bdi dir="ltr">${escapePrintHtml(resolveRealPrintSize(billboard))}</bdi></div>` : ''}</td>`;
+            case 'faces_count':
+              return `<td style="font-size: 9px; font-weight: 700;">${facesCount}</td>`;
             case 'design_images':
               return `<td class="image-cell"><div class="img-group">
-                ${tblDesignFaceA ? `<img src="${tblDesignFaceA}" class="design-img" />` : ''}
-                ${tblDesignFaceB ? `<img src="${tblDesignFaceB}" class="design-img" />` : ''}
+                ${tblDesignFaceA ? `<img src="${tblDesignFaceA}" class="design-img" alt="تصميم" />` : ''}
+                ${tblDesignFaceB ? `<img src="${tblDesignFaceB}" class="design-img" alt="تصميم خلفي" />` : ''}
                 ${!tblDesignFaceA && !tblDesignFaceB ? '-' : ''}
               </div></td>`;
             case 'installed_images':
@@ -2043,13 +2502,15 @@ export function UnifiedPrintAllDialog({
                 ? item.installed_image_face_b_url || fetchedInst?.face_b || null
                 : null;
               return `<td class="image-cell"><div class="img-group">
-                ${instA ? `<img src="${instA}" class="installed-img" />` : ''}
-                ${instB ? `<img src="${instB}" class="installed-img" />` : ''}
+                ${instA ? `<img src="${instA}" class="installed-img" alt="تركيب" />` : ''}
+                ${instB ? `<img src="${instB}" class="installed-img" alt="تركيب خلفي" />` : ''}
                 ${!instA && !instB ? '-' : ''}
               </div></td>`;
+            case 'installation_date':
+              return `<td style="font-size: ${s.row_font_size};">${installationDate}</td>`;
             case 'qr_code':
               return `<td class="qr-cell">${qrCodeDataUrl && mapLink 
-                ? `<a href="${mapLink}" target="_blank"><img src="${qrCodeDataUrl}" class="qr-code" style="width: 50px; height: 50px;" alt="QR" /></a>`
+                ? `<a href="${mapLink}" target="_blank"><img src="${qrCodeDataUrl}" class="qr-code" alt="QR" /></a>`
                 : '-'}</td>`;
             default: return '';
           }
@@ -2067,8 +2528,6 @@ export function UnifiedPrintAllDialog({
       });
 
       const customerCompanyText = !hideCustomerName ? [customerName, companyName].filter(Boolean).join(' - ') : '';
-      const primaryTaskId = taskId ? String(taskId) : (taskIds && taskIds.length > 0 ? String(taskIds[0]) : '');
-
       let installInfoBar = '';
       if (!hideAdType) {
         if (cleanAdType) {
@@ -2105,13 +2564,14 @@ export function UnifiedPrintAllDialog({
       <head>
         <meta charset="UTF-8" />
         <title>${getCleanDocumentTitle()}</title>
-        <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700&display=swap" rel="stylesheet">
+        <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;900&family=Manrope:wght@400;600;800&display=swap" rel="stylesheet">
         <style>
           @font-face { font-family: 'Doran'; src: url('${baseUrl}/Doran-Medium.otf') format('opentype'); font-weight: 500; }
+          @font-face { font-family: 'ContractDoran'; src: url('${baseUrl}/Doran-Medium.otf') format('opentype'); font-weight: 500; }
           @page { size: ${isLandscape ? 'A4 landscape' : 'A4 portrait'}; margin: 0; }
           * { margin: 0; padding: 0; box-sizing: border-box; }
           body {
-            font-family: '${s.primary_font}', 'Tajawal', 'Arial', sans-serif;
+            font-family: 'ContractDoran', 'Doran', '${s.primary_font}', 'Tajawal', Arial, sans-serif;
             direction: rtl; background: #ffffff; color: #000;
             line-height: 1.3; font-size: ${s.row_font_size};
             margin: 0; padding: 0;
@@ -2132,7 +2592,7 @@ export function UnifiedPrintAllDialog({
           .page:last-child { page-break-after: auto; }
           .page-background {
             position: absolute; top: 0; left: 0; width: 100%; height: 100%;
-            background-image: ${s.table_background_enabled && s.table_background_url ? `url('${s.table_background_url}')` : 'none'};
+            background-image: ${activeBgUrl ? `url('${activeBgUrl}')` : 'none'};
             background-size: 100% 100%; background-repeat: no-repeat; z-index: 0;
           }
           .page-content { position: relative; z-index: 1; padding-top: ${tableTopMargin}; }
@@ -2146,7 +2606,35 @@ export function UnifiedPrintAllDialog({
           .billboard-image { width: 100%; height: auto; max-height: min(${rowHeight}, ${s.billboard_image_size}); object-fit: contain; display: block; margin: 0 auto; }
           .billboard-number { color: ${s.first_column_text_color}; font-weight: 700; font-size: 9px; }
           td.qr-cell { width: 60px; padding: 2px; }
-          .qr-code { width: 100%; height: auto; max-height: min(${rowHeight}, ${s.qr_code_size}); display: block; margin: 0 auto; cursor: pointer; }
+          .qr-code { width: auto; height: auto; max-width: min(100%, ${s.qr_code_size}); max-height: min(calc(${rowHeight} - 4px), ${s.qr_code_size}); aspect-ratio: 1 / 1; object-fit: contain; display: block; margin: 0 auto; cursor: pointer; }
+          .real-print-size { margin-top: 2px; font-size: 7px; font-weight: 700; color: #333; white-space: nowrap; }
+          .real-print-size bdi { font-family: 'Manrope', Arial, sans-serif; }
+          /* ───── البطاقات المبسطة ───── */
+          body.layout-simple .page { display: flex; flex-direction: column; }
+          body.layout-simple .page-content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+          body.layout-simple .info-bar { align-self: flex-start; }
+          .simple-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(${simpleCols}, minmax(0, 1fr)); grid-template-rows: repeat(${simpleRows}, minmax(0, 1fr)); gap: 3mm; }
+          .sc-card { border: 0.3mm solid #222; border-radius: 2.5mm; padding: 2mm; display: flex; flex-direction: column; gap: 1.5mm; min-height: 0; min-width: 0; overflow: hidden; background: #fff; }
+          .sc-head { display: flex; align-items: center; gap: 2mm; }
+          .sc-num { flex-shrink: 0; min-width: 7mm; height: 7mm; padding: 0 1mm; border-radius: 1.5mm; background: ${s.first_column_bg_color}; color: ${s.first_column_text_color}; font-family: 'Manrope', Arial, sans-serif; font-weight: 700; font-size: 11px; display: flex; align-items: center; justify-content: center; }
+          .sc-name { flex: 1; min-width: 0; font-weight: 700; font-size: 12px; line-height: 1.2; overflow-wrap: anywhere; }
+          .sc-size { flex-shrink: 0; text-align: center; border: 0.3mm solid #ccc; border-radius: 1.5mm; padding: 0.5mm 2mm; }
+          .sc-size-val { font-family: 'Manrope', Arial, sans-serif; font-size: 15px; font-weight: 700; line-height: 1.1; display: flex; justify-content: center; }
+          .sc-faces { font-size: 8px; font-weight: 600; color: #444; }
+          .sc-print-size { font-size: 9px; font-weight: 700; background: #f4f4f5; border-radius: 1.5mm; padding: 0.8mm 2mm; }
+          .sc-print-size bdi { font-family: 'Manrope', Arial, sans-serif; }
+          .sc-body { flex: 1; min-height: 0; display: flex; gap: 1.5mm; }
+          .sc-photo { position: relative; flex: 2 1 0; min-width: 0; min-height: 0; background: #f4f4f5; border-radius: 1.5mm; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+          .sc-designs { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 1.5mm; }
+          .sc-design { position: relative; flex: 1 1 0; min-height: 0; background: #f4f4f5; border-radius: 1.5mm; overflow: hidden; }
+          .sc-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+          .sc-empty { font-size: 9px; color: #999; }
+          .sc-foot { display: flex; align-items: center; gap: 2mm; border-top: 0.3mm solid #e4e4e7; padding-top: 1.2mm; }
+          .sc-loc { flex: 1; min-width: 0; font-size: 9px; line-height: 1.3; overflow-wrap: anywhere; }
+          .sc-loc-main { font-weight: 700; font-size: 10px; }
+          .sc-meta { color: #555; font-size: 8px; }
+          .sc-qr { flex-shrink: 0; width: ${simpleQrSize}; height: ${simpleQrSize}; display: block; }
+          .sc-qr img { width: 100%; height: 100%; aspect-ratio: 1 / 1; object-fit: contain; display: block; }
           .img-group { display: flex; gap: 2px; justify-content: center; align-items: center; min-width: 0; }
           .design-img, .installed-img { min-width: 0; max-width: 48%; max-height: calc(${rowHeight} - 4px); object-fit: contain; }
           .design-img { max-height: min(calc(${rowHeight} - 4px), ${s.design_image_size}); }
@@ -2164,29 +2652,13 @@ export function UnifiedPrintAllDialog({
           }
         </style>
       </head>
-      <body class="${isLandscape ? 'print-landscape' : 'print-portrait'}" data-orientation="${isLandscape ? 'landscape' : 'portrait'}">
+      <body class="${isLandscape ? 'print-landscape' : 'print-portrait'}${isSimple ? ' layout-simple' : ''}" data-orientation="${isLandscape ? 'landscape' : 'portrait'}">
         ${pages.map((pageContent) => `
           <div class="page" data-print-page>
             <div class="page-background"></div>
             <div class="page-content">${pageContent}</div>
           </div>
         `).join('\n')}
-        <script>
-          document.fonts.ready.then(function() {
-            var images = document.querySelectorAll('img');
-            var loadedCount = 0;
-            var totalImages = images.length;
-            function checkAllLoaded() {
-              loadedCount++;
-            }
-            if (totalImages > 0) {
-              images.forEach(function(img) {
-                if (img.complete) checkAllLoaded();
-                else { img.onload = checkAllLoaded; img.onerror = checkAllLoaded; }
-              });
-            }
-          });
-        </script>
       </body>
       </html>
     `;
@@ -2629,7 +3101,7 @@ export function UnifiedPrintAllDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent dir="rtl" className="print-all-dialog print-controls-dialog flex w-[calc(100vw-24px)] max-w-5xl max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:p-0 [&_button]:cursor-pointer [&_button]:transition-all [&_button]:duration-200" aria-describedby={undefined}>
+      <DialogContent dir="rtl" className="print-all-dialog print-controls-dialog flex w-[calc(100vw-24px)] max-w-[96vw] xl:max-w-[1450px] h-[94vh] max-h-[94vh] flex-col gap-0 overflow-hidden p-0 sm:p-0 bg-background [&_button]:cursor-pointer [&_button]:transition-all [&_button]:duration-200" aria-describedby={undefined}>
         <DialogHeader className="shrink-0 border-b border-border bg-muted/20 px-4 py-4 pl-12 sm:px-5 sm:pl-14">
           <DialogTitle className="flex flex-col gap-1">
             <div className="flex items-center gap-2 text-lg font-semibold">
@@ -2700,7 +3172,201 @@ export function UnifiedPrintAllDialog({
           </DialogTitle>
         </DialogHeader>
 
-        <div className="print-controls-options min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">
+        
+        {/* جسم النافذة الرئيسي المقسم إلى عمودين: الخيارات والمعاينة الحية */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1 overflow-hidden p-3 sm:p-4 min-h-0">
+          
+          {/* العمود الأول (يمين): خيارات الطباعة وقالب الخلفية (7 أعمدة) */}
+          <div className="lg:col-span-7 h-full overflow-hidden border border-border/60 rounded-xl bg-card flex flex-col shadow-sm">
+            <div className="p-3 border-b flex justify-between items-center bg-muted/40 shrink-0">
+              <div className="flex items-center gap-1.5">
+                <Settings2 className="h-4 w-4 text-primary" />
+                <span className="font-bold text-xs text-foreground">تخصيص الخيارات وقالب الطباعة</span>
+              </div>
+              <Badge variant="outline" className="text-[10px] py-0.5 px-2 rounded-full border-primary/30 text-primary">
+                {filteredItems.length} لوحة محددة
+              </Badge>
+            </div>
+
+            <ScrollArea className="flex-1 min-h-0">
+              <div className="p-3.5 space-y-4">
+
+          {/* قالب خلفية الصفحة المعتمد */}
+          <div className="space-y-2.5 border border-border/70 rounded-xl p-3 bg-muted/15">
+            <div className="flex items-center justify-between">
+              <Label className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                <ImageIcon className="h-3.5 w-3.5 text-primary" />
+                <span>قالب خلفية الصفحة</span>
+              </Label>
+              <Badge variant="outline" className="text-[10px] py-0.5 px-2 font-medium">
+                {backgroundCards.find(b => (backgroundType === b.type && (b.type === 'none' || selectedBackground === b.url)))?.name || 'قالب العقد المعتمد'}
+              </Badge>
+            </div>
+            
+            {/* شبكة بطاقات معينات الخلفية */}
+            <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+              {backgroundCards.map((bg) => {
+                const isSelected = (backgroundType === bg.type && (
+                  bg.type === 'none' ||
+                  (bg.type === 'custom' && (customBackgroundUrl === bg.url || selectedBackground === bg.url)) ||
+                  (bg.type === 'preset' && selectedBackground === bg.url)
+                ));
+                
+                return (
+                  <div 
+                    key={bg.id}
+                    onClick={() => handleBackgroundSelect(bg.url, bg.type)}
+                    className={cn(
+                      "aspect-[210/297] rounded-lg border-2 overflow-hidden relative cursor-pointer group transition-all duration-200 hover:scale-[1.03]",
+                      isSelected 
+                        ? "border-primary ring-2 ring-primary/20 shadow-[0_0_12px_rgba(214,172,64,0.3)]" 
+                        : "border-border hover:border-primary/45"
+                    )}
+                  >
+                    {bg.type === 'none' ? (
+                      <div className="w-full h-full bg-white flex flex-col items-center justify-center p-1.5 text-center border-dashed border-2 border-border/80">
+                        <FileImage className="h-4 w-4 text-muted-foreground/50 mb-1" />
+                        <span className="text-[8px] font-bold text-muted-foreground leading-tight">بدون خلفية</span>
+                      </div>
+                    ) : (
+                      <div className="w-full h-full relative bg-muted/20">
+                        <img 
+                          src={bg.url} 
+                          alt={bg.name}
+                          className="w-full h-full object-cover"
+                          onError={(e) => {
+                            e.currentTarget.src = '/bgc2.svg';
+                          }}
+                        />
+                        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent p-1 pt-3 text-center">
+                          <span className="text-[8px] font-bold text-white truncate block leading-tight">
+                            {bg.name}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                    
+                    {/* علامة الصح للتحديد */}
+                    {isSelected && (
+                      <div className="absolute top-1 right-1 bg-primary text-primary-foreground rounded-full p-0.5 shadow-md">
+                        <Check className="h-2 w-2 stroke-[3]" />
+                      </div>
+                    )}
+                    
+                    {/* زر الحذف للخلفيات المخصصة */}
+                    {bg.type === 'custom' && (
+                      <button
+                        onClick={(e) => deleteCustomBackground(bg.id, e)}
+                        className="absolute top-1 left-1 bg-destructive/90 text-destructive-foreground hover:bg-destructive rounded p-0.5 opacity-0 group-hover:opacity-100 transition-opacity duration-150 shadow-md cursor-pointer"
+                      >
+                        <Trash2 className="h-2.5 w-2.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              
+              {/* بطاقة إضافة خلفية جديدة */}
+              <div 
+                onClick={() => setShowAddBackgroundForm(prev => !prev)}
+                className={cn(
+                  "aspect-[210/297] rounded-lg border-2 border-dashed border-muted-foreground/30 hover:border-primary hover:bg-primary/5 flex flex-col items-center justify-center p-1.5 text-center cursor-pointer transition-all duration-200 hover:scale-[1.03]",
+                  showAddBackgroundForm ? "border-primary bg-primary/5 ring-2 ring-primary/10" : ""
+                )}
+              >
+                <Plus className="h-5 w-5 text-muted-foreground group-hover:text-primary mb-0.5 shrink-0" />
+                <span className="text-[8px] font-bold text-muted-foreground group-hover:text-primary">إضافة</span>
+              </div>
+            </div>
+
+            {/* نموذج إضافة خلفية جديدة */}
+            {showAddBackgroundForm && (
+              <div className="p-3 bg-muted/40 border border-border/80 rounded-xl space-y-2.5 animate-in fade-in slide-in-from-top-2 duration-200 shrink-0">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-foreground">إضافة خلفية مخصصة</span>
+                  <Button 
+                    variant="ghost" 
+                    size="icon" 
+                    className="h-5 w-5 rounded-full hover:bg-muted"
+                    onClick={() => setShowAddBackgroundForm(false)}
+                    disabled={isUploadingBg}
+                  >
+                    <X className="h-3 w-3" />
+                  </Button>
+                </div>
+                
+                <div className="space-y-1">
+                  <Label htmlFor="bg-name-input-u" className="text-[10px] text-muted-foreground">اسم الخلفية</Label>
+                  <Input 
+                    id="bg-name-input-u"
+                    type="text"
+                    placeholder="مثال: خلفية مخصصة..."
+                    value={newBackgroundName}
+                    onChange={(e) => setNewBackgroundName(e.target.value)}
+                    className="h-7 text-xs bg-background"
+                    disabled={isUploadingBg}
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="relative">
+                    <input 
+                      type="file" 
+                      accept="image/*" 
+                      id="bg-file-upload-u" 
+                      className="hidden" 
+                      onChange={handleFileUpload}
+                      disabled={isUploadingBg}
+                    />
+                    <Button 
+                      variant="outline" 
+                      size="sm"
+                      className="w-full text-xs h-7.5 gap-1.5 cursor-pointer rounded-md"
+                      asChild
+                      disabled={isUploadingBg}
+                    >
+                      <label htmlFor="bg-file-upload-u">
+                        {isUploadingBg ? <Loader2 className="h-3 w-3 animate-spin text-primary" /> : <Upload className="h-3.5 w-3.5 text-primary" />}
+                        <span>رفع ملف</span>
+                      </label>
+                    </Button>
+                  </div>
+                  
+                  <Button 
+                    variant="outline" 
+                    size="sm"
+                    className="text-xs h-7.5 gap-1.5 rounded-md cursor-pointer"
+                    onClick={pasteFromClipboard}
+                    disabled={isUploadingBg}
+                  >
+                    {isUploadingBg ? <Loader2 className="h-3 w-3 animate-spin text-primary" /> : <ClipboardPaste className="h-3.5 w-3.5 text-primary" />}
+                    <span>لصق صورة</span>
+                  </Button>
+                </div>
+
+                <div className="flex gap-1.5 pt-1">
+                  <Input 
+                    type="url"
+                    placeholder="https://example.com/bg.svg"
+                    value={directUrlInput}
+                    onChange={(e) => setDirectUrlInput(e.target.value)}
+                    className="h-7 text-xs flex-1 bg-background"
+                    dir="ltr"
+                    disabled={isUploadingBg}
+                  />
+                  <Button 
+                    size="sm" 
+                    className="h-7 text-xs px-2.5 rounded-md cursor-pointer"
+                    onClick={handleAddDirectUrl}
+                    disabled={!directUrlInput.trim() || isUploadingBg}
+                  >
+                    إضافة
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="flex items-center justify-between gap-3 rounded-xl border border-primary/20 bg-primary/5 px-4 py-3">
             <div className="min-w-0"><p className="text-sm font-semibold">جهّز مستند الطباعة</p><p className="mt-1 text-xs text-muted-foreground">اختر النسخة وطريقة العرض، ثم اضبط البيانات والصور.</p></div>
             <div className="shrink-0 text-center"><span className="text-[22px] font-semibold text-primary">{filteredItems.length}</span><p className="text-xs text-muted-foreground">لوحة محددة</p></div>
@@ -2772,7 +3438,7 @@ export function UnifiedPrintAllDialog({
                   <span>طريقة العرض</span>
                 </Label>
                 <Badge variant="outline" className="text-[11px] h-5 px-1.5 border-primary/30 text-primary bg-primary/5">
-                  {printMode === 'cards' ? 'صفحة لكل لوحة' : 'جدول مدمج'}
+                  {printMode === 'cards' ? 'صفحة لكل لوحة' : tableLayout === 'simple' ? `${simpleCardsPerPage} بطاقات في الصفحة` : 'جدول مدمج'}
                 </Badge>
               </div>
 
@@ -2830,6 +3496,30 @@ export function UnifiedPrintAllDialog({
                   ))}
                 </div>
               )}
+              {printMode === 'table' && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1 rounded-lg border border-border/60 bg-muted/20 p-1">
+                    <span className="px-1.5 text-[11px] font-semibold text-muted-foreground">شكل الجدول</span>
+                    {([['table', 'جدول تفصيلي'], ['simple', 'بطاقات مبسطة']] as const).map(([key, label]) => (
+                      <button key={key} type="button" aria-pressed={tableLayout === key} onClick={() => changeTableLayout(key)}
+                        className={`cursor-pointer flex-1 rounded-md px-2 py-1 text-xs font-bold transition-all duration-200 ${tableLayout === key ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted'}`}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {tableLayout === 'simple' && (
+                    <div className="flex items-center gap-1 rounded-lg border border-border/60 bg-muted/20 p-1">
+                      <span className="px-1.5 text-[11px] font-semibold text-muted-foreground">بطاقات في الصفحة</span>
+                      {[4, 6, 8].map(n => (
+                        <button key={n} type="button" aria-pressed={simpleCardsPerPage === n} onClick={() => changeSimpleCardsPerPage(n)}
+                          className={`cursor-pointer flex-1 rounded-md px-2 py-1 text-xs font-bold transition-all duration-200 ${simpleCardsPerPage === n ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted'}`}>
+                          {n}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -2871,7 +3561,7 @@ export function UnifiedPrintAllDialog({
                 {printType === 'client' ? 'نسخة الزبون' : (contextType === 'removal' ? 'فريق الإزالة' : 'فريق التركيب')}
               </Badge>
               <Badge variant="secondary" className="h-5 px-1.5 text-[11px] font-semibold border border-border bg-muted/60 text-foreground">
-                {printMode === 'cards' ? 'بطاقات' : 'جدول مجمع'}
+                {printMode === 'cards' ? 'بطاقات' : tableLayout === 'simple' ? 'بطاقات مبسطة' : 'جدول مجمع'}
               </Badge>
               <Badge variant="secondary" className="h-5 px-1.5 text-[11px] font-semibold border border-border bg-muted/60 text-foreground">
                 {!hideInstalledImages ? 'صور التركيب' : 'صورة اللوحة'}
@@ -3140,7 +3830,7 @@ export function UnifiedPrintAllDialog({
                 </div>
               </div>
 
-              {printMode === 'cards' && (
+              {(
                 <div className="p-3.5 rounded-xl border border-border/70 bg-card/70 space-y-3">
                   <div className="flex items-center justify-between">
                     <div className="flex items-start gap-2.5 min-w-0 pr-1">
@@ -3152,7 +3842,7 @@ export function UnifiedPrintAllDialog({
                           تضمين صور التصاميم الإعلانية
                         </Label>
                         <p className="text-[11px] text-muted-foreground leading-tight">
-                          إدراج صورة التصميم المعتمد أسفل صورة اللوحة في البطاقة
+                          إظهار أو إخفاء صور التصميم المعتمد في البطاقات والجدول
                         </p>
                       </div>
                     </div>
@@ -3174,7 +3864,7 @@ export function UnifiedPrintAllDialog({
                     </div>
                   </div>
 
-                  {includeDesigns && (
+                  {includeDesigns && printMode === 'cards' && (
                     <div className="pt-2.5 border-t border-border/40 flex items-center justify-between mr-6">
                       <div className="space-y-0.5 min-w-0">
                         <Label htmlFor="showDesignName" className="text-xs font-medium cursor-pointer text-foreground block">
@@ -3222,6 +3912,14 @@ export function UnifiedPrintAllDialog({
                       checked={showSizeDimensionLabels}
                       onCheckedChange={(c) => setShowSizeDimensionLabels(!!c)}
                     /></div>
+
+                {(printMode === 'table' || cardStyle === 'clean') && (
+                  <div className="flex min-h-[40px] items-center justify-between gap-3 border-b border-border/50 px-2 py-1.5 last:border-b-0 hover:bg-muted/30 transition-colors"><Label htmlFor="showPrintSize" className="flex min-h-[32px] flex-1 items-center gap-2 cursor-pointer text-xs font-medium text-foreground"><Ruler className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />مقاس الطباعة الحقيقي</Label><Switch
+                      id="showPrintSize"
+                      checked={showPrintSize}
+                      onCheckedChange={(c) => changeShowPrintSize(!!c)}
+                    /></div>
+                )}
               </div>
 
               {/* إعدادات القالب والغلاف المتقدمة */}
@@ -3275,8 +3973,151 @@ export function UnifiedPrintAllDialog({
               </div>
             </section>
           </div>
+              </div>
+            </ScrollArea>
+          </div>
+
+          {/* العمود الثاني (يسار): المعاينة الحية التفاعلية A4 (5 أعمدة) */}
+          <div className="lg:col-span-5 h-full overflow-hidden border border-border/60 rounded-xl bg-card flex flex-col shadow-sm">
+            <div className="p-3 border-b flex justify-between items-center bg-muted/40 shrink-0">
+              <div className="flex items-center gap-1.5">
+                <FileImage className="h-4 w-4 text-primary" />
+                <span className="font-bold text-xs text-foreground">معاينة صفحات الطباعة الحية (A4)</span>
+              </div>
+              {previewPages.length > 0 && (
+                <Badge variant="secondary" className="text-[10px] py-0.5 px-2 bg-primary/10 text-primary border border-primary/20 rounded-full font-bold">
+                  {previewPages.length} صفحة
+                </Badge>
+              )}
+            </div>
+
+            {/* شريط التنقل بين الصفحات */}
+            {previewPages.length > 1 && (
+              <div className="p-2 border-b bg-muted/10 flex items-center justify-between shrink-0">
+                <Button 
+                  variant="ghost" 
+                  size="icon" 
+                  className="h-7 w-7 rounded-md cursor-pointer"
+                  onClick={() => setPreviewPageIndex(prev => Math.max(0, prev - 1))}
+                  disabled={previewPageIndex === 0}
+                >
+                  <ChevronRight className="h-4 w-4 text-foreground" />
+                </Button>
+                
+                <span className="text-xs font-semibold text-foreground">
+                  صفحة {previewPageIndex + 1} من {previewPages.length}
+                </span>
+                
+                <Button 
+                  variant="ghost" 
+                  size="icon" 
+                  className="h-7 w-7 rounded-md cursor-pointer"
+                  onClick={() => setPreviewPageIndex(prev => Math.min(previewPages.length - 1, prev + 1))}
+                  disabled={previewPageIndex === previewPages.length - 1}
+                >
+                  <ChevronLeft className="h-4 w-4 text-foreground" />
+                </Button>
+              </div>
+            )}
+
+            {/* شاشة المعاينة التفاعلية داخل iframe */}
+            <div 
+              className="flex-1 p-2 sm:p-3 flex flex-col items-center justify-center bg-muted/10 overflow-auto relative min-h-0"
+              onWheel={(e) => {
+                if (previewPages.length <= 1) return;
+                const now = Date.now();
+                if (now - lastWheelTimeRef.current < 200) return;
+                if (e.deltaY > 15) {
+                  setPreviewPageIndex(p => Math.min(previewPages.length - 1, p + 1));
+                  lastWheelTimeRef.current = now;
+                } else if (e.deltaY < -15) {
+                  setPreviewPageIndex(p => Math.max(0, p - 1));
+                  lastWheelTimeRef.current = now;
+                }
+              }}
+            >
+              {isGeneratingPreview ? (
+                <div className="flex flex-col items-center gap-2 text-muted-foreground">
+                  <Loader2 className="h-8 w-8 animate-spin text-primary" />
+                  <span className="text-xs font-bold">جاري تحديث المعاينة الحية...</span>
+                </div>
+              ) : previewPages.length > 0 ? (
+                <div 
+                  className="flex items-center justify-center p-1 bg-white border rounded-xl overflow-hidden shadow-inner"
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    minHeight: '380px',
+                    maxHeight: 'calc(94vh - 220px)',
+                  }}
+                >
+                  <div 
+                    className="relative flex items-center justify-center"
+                    style={{
+                      width: `${2480 * zoomScale}px`,
+                      height: `${3508 * zoomScale}px`,
+                      overflow: 'hidden',
+                      transition: 'all 0.15s ease-out',
+                    }}
+                  >
+                    <iframe
+                      ref={iframeRef}
+                      title="live-print-preview"
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '2480px',
+                        height: '3508px',
+                        border: 'none',
+                        transform: `scale(${zoomScale})`,
+                        transformOrigin: 'top left',
+                        background: 'white',
+                        pointerEvents: 'none',
+                      }}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="text-center p-6 text-muted-foreground flex flex-col items-center gap-2.5">
+                  <Printer className="h-9 w-9 text-muted-foreground/30 animate-pulse" />
+                  <p className="text-xs font-bold text-foreground">لا توجد صفحات للمعاينة</p>
+                </div>
+              )}
+            </div>
+
+            {/* شريط التحكم في نسبة التكبير / التصغير */}
+            {previewPages.length > 0 && (
+              <div className="p-2 border-t bg-muted/20 flex items-center justify-between gap-3 px-3 shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
+                  <ZoomOut className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span className="text-[10px] text-muted-foreground font-bold">تصغير</span>
+                </div>
+                
+                <input 
+                  type="range" 
+                  min="0.10" 
+                  max="0.45" 
+                  step="0.02"
+                  value={zoomScale} 
+                  onChange={(e) => setZoomScale(parseFloat(e.target.value))}
+                  className="flex-1 h-1 bg-muted-foreground/20 rounded-lg appearance-none cursor-pointer accent-primary"
+                />
+                
+                <div className="flex items-center gap-1 shrink-0">
+                  <span className="text-[10px] text-muted-foreground font-bold">تكبير</span>
+                  <ZoomIn className="h-3.5 w-3.5 text-muted-foreground" />
+                </div>
+                
+                <Badge variant="outline" className="text-[9px] px-1.5 py-0.5 font-bold tabular-nums">
+                  {Math.round(zoomScale * 100)}%
+                </Badge>
+              </div>
+            )}
+          </div>
         </div>
-          {/* تبقى إجراءات الطباعة ظاهرة أثناء تمرير الخيارات */}
+
+{/* تبقى إجراءات الطباعة ظاهرة أثناء تمرير الخيارات */}
           <div className="shrink-0 border-t border-border bg-muted/30 px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2 flex-wrap [&_button]:min-h-10 [&_input]:min-h-10">
               <Button
@@ -3382,7 +4223,7 @@ export function UnifiedPrintAllDialog({
                 className="cursor-pointer gap-2 text-xs font-bold h-10 px-5 shadow-sm motion-safe:active:scale-95 bg-primary hover:bg-primary/90 text-primary-foreground"
               >
                 <Printer className="h-4 w-4" />
-                <span>طباعة {printMode === 'table' ? 'الجدول' : 'البطاقات'} ({filteredItems.length} لوحة)</span>
+                <span>طباعة {printMode === 'table' ? (tableLayout === 'simple' ? 'البطاقات المبسطة' : 'الجدول') : 'البطاقات'} ({filteredItems.length} لوحة)</span>
               </Button>
             </div>
           </div>

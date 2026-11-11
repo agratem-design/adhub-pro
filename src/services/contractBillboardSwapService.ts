@@ -289,6 +289,22 @@ export async function executeInstantBillboardSwap(
           })
           .eq('contract_number', Number(contractNumber))
           .eq('replacement_billboard_id', Number(originalBillboardId));
+
+        // Clean up any pending installation task items for the intermediate replacement board B
+        const { data: tasks } = await supabase
+          .from('installation_tasks')
+          .select('id')
+          .eq('contract_id', Number(contractNumber))
+          .neq('status', 'completed');
+        const taskIds = (tasks || []).map((t: any) => t.id).filter(Boolean);
+        if (taskIds.length > 0) {
+          await supabase
+            .from('installation_task_items')
+            .delete()
+            .in('task_id', taskIds)
+            .eq('billboard_id', Number(originalBillboardId))
+            .neq('status', 'completed');
+        }
       }
     } catch (syncReplErr) {
       console.warn('Failed to update paused_billboard_replacements on chained swap:', syncReplErr);

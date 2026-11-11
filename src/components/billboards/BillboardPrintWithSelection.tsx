@@ -254,6 +254,7 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
       district: b.District || b.district || '',
       landmark: b.Nearest_Landmark || b.nearest_landmark || '',
       size: b.Size || b.size || '',
+      print_size: b.print_size || '',
       level: b.Level || b.level || '',
       faces: (() => {
         const val = b.Faces_Count || b.faces_count || b.faces;

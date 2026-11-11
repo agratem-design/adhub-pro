@@ -98,6 +98,41 @@ describe('print card layout and actual option generators', () => {
     }
   });
 
+  it('keeps the table QR square (no forced inline width/height)', async () => {
+    const html = await createPrintGeneratorFixture().generateTablePrintHTML();
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const qr = doc.querySelector<HTMLImageElement>('img.qr-code')!;
+    expect(qr).not.toBeNull();
+    expect(qr.getAttribute('style')).toBeNull();
+    expect(html).toContain('aspect-ratio: 1 / 1');
+  });
+
+  it('shows the real print size and can hide designs in the table', async () => {
+    const html = await createPrintGeneratorFixture({ showPrintSize: true, includeDesigns: false,
+      sizePrintMap: { '13x5': '13.20 × 4.70' } }).generateTablePrintHTML();
+    expect(html).toContain('13.20 × 4.70');
+    expect(html).not.toContain('src="/design-a.png"');
+    const hidden = await createPrintGeneratorFixture({ showPrintSize: false, sizePrintMap: { '13x5': '13.20 × 4.70' } }).generateTablePrintHTML();
+    expect(hidden).not.toContain('13.20 × 4.70');
+    expect(hidden).toContain('src="/design-a.png"');
+  });
+
+  it('renders simplified cards with several billboards per page', async () => {
+    const base = createPrintGeneratorFixture();
+    const items = Array.from({ length: 7 }, (_, i) => ({ ...base.env.filteredItems[0], id: `i${i}` }));
+    for (const includeDesigns of [true, false]) {
+      const run = createPrintGeneratorFixture({ tableLayout: 'simple', simpleCardsPerPage: 6, includeDesigns,
+        showPrintSize: true, filteredItems: items, billboards: { 1: { ...base.env.billboards[1], print_size: '13.10 × 4.60' } } });
+      const doc = new DOMParser().parseFromString(await run.generateTablePrintHTML(), 'text/html');
+      expect(doc.querySelectorAll('.page').length).toBe(2);
+      expect(doc.querySelectorAll('.sc-card').length).toBe(7);
+      expect(doc.querySelector('table')).toBeNull();
+      expect(doc.querySelector('.sc-print-size')?.textContent).toContain('13.10 × 4.60');
+      expect(doc.querySelector('img[src="/design-a.png"]') !== null).toBe(includeDesigns);
+      expect(doc.querySelector('.sc-qr img')).not.toBeNull();
+    }
+  });
+
   it('paginates large rows inside portrait and landscape A4 pages', async () => {
     for (const page_orientation of ['portrait', 'landscape']) {
       const fixture = createPrintGeneratorFixture({ tableSettings: { ...tablePrintSettings, row_height: '40mm', page_orientation } });
