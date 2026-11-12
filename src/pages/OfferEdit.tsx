@@ -1027,7 +1027,9 @@ export default function OfferEdit() {
       const c = String(b.city || b.City || '');
       const m = String(b.municipality || b.Municipality || '');
       const s = String(b.size || b.Size || '').trim();
-      const isHidden = b.is_visible_in_available === false;
+      const statusRaw = String(b.Status ?? b.status ?? '').trim();
+      const maintRaw = String(b.maintenance_status ?? '').trim().toLowerCase();
+      const isHidden = b.is_visible_in_available === false || statusRaw === 'مخفي' || maintRaw === 'hidden' || maintRaw === 'مخفي';
 
       const matchesQ = enhancedSearchMatch(b, searchQuery);
       const matchesCity = cityFilter === 'all' || c === cityFilter;
@@ -1051,8 +1053,11 @@ export default function OfferEdit() {
         maintenanceStatus === 'متضررة اللوحة';
 
       // الحالة تُطبَّق بصرامة حتى مع البحث: اللوحات المتاحة لا تظهر إلا في «الكل» أو «متاح»
+      // اللوحات المخفية من المتاح لها فلتر «مخفية» خاص بها ولا تظهر في بقية الفلاتر (إلا المختارة في العرض)
       let shouldShow = false;
-      if (statusFilter === 'all') {
+      if (statusFilter !== 'hidden' && isHidden && !isInSelection) {
+        shouldShow = false;
+      } else if (statusFilter === 'all') {
         shouldShow = true;
       } else if (statusFilter === 'available') {
         shouldShow = isAvail && !isHidden && !isUnderMaintenance;

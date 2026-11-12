@@ -42,8 +42,20 @@ import {
   Ruler,
   Camera,
   Sparkles,
-  ChevronRight
+  ChevronRight,
+  ChevronLeft,
+  FileImage,
+  Trash2,
+  Plus,
+  X,
+  Loader2,
+  Upload,
+  ClipboardPaste,
+  ZoomIn,
+  ZoomOut,
+  ChevronDown
 } from 'lucide-react';
+import { blobToBase64 } from '@/utils/pdfDriveWhatsApp';
 import QRCode from 'qrcode';
 import browserPdf from '@/lib/browserPdf';
 import { supabase } from '@/integrations/supabase/client';
@@ -1240,6 +1252,23 @@ export function UnifiedPrintAllDialog({
     return result;
   }, [baseFilteredItems, selectedTeamIds, showTeamFilter, respectCityLimits, teams, billboards]);
 
+  // أسماء الفرق الفعلية للوحات المحددة حالياً (لعنوان النافذة واسم ملف PDF)
+  const activeTeamNames = useMemo(() => {
+    const names = new Set<string>();
+    filteredItems.forEach(item => {
+      const name = getTeamName(resolveItemTeamId(item)).trim();
+      if (name) names.add(name);
+    });
+    return Array.from(names);
+  }, [filteredItems, teams, billboards]);
+
+  const formatTeamLabel = (names: string[]) => {
+    if (!names.length) return '';
+    if (names.length > 3) return `${names.length} فرق`;
+    const withPrefix = names.map(n => (/^(فريق|فرقة)/.test(n) ? n : `فريق ${n}`));
+    return withPrefix.join(' و ');
+  };
+
   const toggleTeam = (teamId: string) => {
     setSelectedTeamIds(prev => {
       const newSet = new Set(prev);
@@ -1271,7 +1300,11 @@ export function UnifiedPrintAllDialog({
     if (!hideAdType && contextNumber) {
       parts.push(`تركيب رقم: ${contextNumber}`);
     }
-    if (taskShortId) {
+    const teamLabel = formatTeamLabel(activeTeamNames);
+    if (teamLabel) {
+      parts.push(teamLabel);
+    } else if (taskShortId) {
+      // رقم المهمة فقط عند تعذر معرفة اسم الفريق
       parts.push(`مهمة #${taskShortId}`);
     }
     parts.push(taskTypeLabel);
@@ -3062,7 +3095,7 @@ export function UnifiedPrintAllDialog({
         .replace(/\s+/g, ' ')
         .replace(/-+/g, '-')
         .trim()}.pdf`;
-      const pdfUrl = await uploadFileToGoogleDrive(base64Data, pdfFileName, 'application/pdf', driveFolder, false, progress);
+      const pdfUrl = await uploadFileToGoogleDrive(base64Data, pdfFileName, 'application/pdf', `print-${contextType}`, false, progress);
 
       const cleanPhone = phone.replace(/[^0-9+]/g, '').replace(/^\+/, '');
       const message = [
@@ -3098,6 +3131,10 @@ export function UnifiedPrintAllDialog({
   const dialogTitle = isInstallation
     ? (title && !title.startsWith('طباعة مهمة') && !title.startsWith('طباعة أمر') && !title.startsWith('طباعة إعادة') ? title : getInstallationTitle())
     : (title || `${getContextLabel()} لوحات`);
+  // العنوان الرئيسي بدون عدد اللوحات (يظهر كشارة منفصلة)
+  const headerTitle = isInstallation
+    ? (dialogTitle.replace(/\s*\(\d+\s*لوحة\)\s*$/, '').trim() || 'طباعة التركيب')
+    : dialogTitle;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -3112,18 +3149,20 @@ export function UnifiedPrintAllDialog({
                   <FileText className="h-5 w-5 text-primary" />
                 )}
               </div>
-              <span className="min-w-0 break-words">طباعة التركيب</span>
+              <span className="min-w-0 break-words">{headerTitle}</span>
             </div>
-            <p className="text-sm font-normal leading-relaxed text-muted-foreground break-words sm:mr-12">{dialogTitle}</p>
             <div className="flex flex-wrap items-center gap-2 text-sm font-normal sm:mr-12">
-              {/* رقم أمر التركيب */}
-              {isInstallation && taskShortId && (
-                <Badge variant="outline" className="font-mono text-xs font-bold bg-muted/60 border-primary/30 text-foreground flex items-center gap-1">
-                  <Hash className="h-3 w-3 text-primary" />
-                  <span>مهمة #{taskShortId}</span>
-                  {taskIds && taskIds.length > 1 && (
-                    <span className="text-[12px] text-muted-foreground font-normal">(+{taskIds.length - 1})</span>
-                  )}
+              {/* الفرق المشمولة بالطباعة */}
+              {isInstallation && activeTeamNames.length > 0 && activeTeamNames.map(name => (
+                <Badge key={name} className="bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30 font-bold text-xs flex items-center gap-1">
+                  <Users className="h-3 w-3" />
+                  <span>{name}</span>
+                </Badge>
+              ))}
+              {isInstallation && activeTeamNames.length === 0 && (
+                <Badge variant="outline" className="text-xs font-semibold text-muted-foreground border-dashed flex items-center gap-1">
+                  <Users className="h-3 w-3" />
+                  <span>بدون فريق محدد</span>
                 </Badge>
               )}
 
@@ -3168,6 +3207,12 @@ export function UnifiedPrintAllDialog({
               )}
 
               <Badge className="bg-primary/20 text-primary border-0 font-bold text-xs">{filteredItems.length} لوحة</Badge>
+              {isInstallation && taskShortId && (
+                <span className="font-mono text-[11px] text-muted-foreground flex items-center gap-0.5" title={(taskIds && taskIds.length > 0 ? taskIds : [primaryTaskId]).join('\n')}>
+                  <Hash className="h-3 w-3" />{taskShortId}
+                  {taskIds && taskIds.length > 1 && <span>(+{taskIds.length - 1} مهمة)</span>}
+                </span>
+              )}
             </div>
           </DialogTitle>
         </DialogHeader>
@@ -3191,186 +3236,6 @@ export function UnifiedPrintAllDialog({
             <ScrollArea className="flex-1 min-h-0">
               <div className="p-3.5 space-y-4">
 
-          {/* قالب خلفية الصفحة المعتمد */}
-          <div className="space-y-2.5 border border-border/70 rounded-xl p-3 bg-muted/15">
-            <div className="flex items-center justify-between">
-              <Label className="text-xs font-bold text-foreground flex items-center gap-1.5">
-                <ImageIcon className="h-3.5 w-3.5 text-primary" />
-                <span>قالب خلفية الصفحة</span>
-              </Label>
-              <Badge variant="outline" className="text-[10px] py-0.5 px-2 font-medium">
-                {backgroundCards.find(b => (backgroundType === b.type && (b.type === 'none' || selectedBackground === b.url)))?.name || 'قالب العقد المعتمد'}
-              </Badge>
-            </div>
-            
-            {/* شبكة بطاقات معينات الخلفية */}
-            <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-              {backgroundCards.map((bg) => {
-                const isSelected = (backgroundType === bg.type && (
-                  bg.type === 'none' ||
-                  (bg.type === 'custom' && (customBackgroundUrl === bg.url || selectedBackground === bg.url)) ||
-                  (bg.type === 'preset' && selectedBackground === bg.url)
-                ));
-                
-                return (
-                  <div 
-                    key={bg.id}
-                    onClick={() => handleBackgroundSelect(bg.url, bg.type)}
-                    className={cn(
-                      "aspect-[210/297] rounded-lg border-2 overflow-hidden relative cursor-pointer group transition-all duration-200 hover:scale-[1.03]",
-                      isSelected 
-                        ? "border-primary ring-2 ring-primary/20 shadow-[0_0_12px_rgba(214,172,64,0.3)]" 
-                        : "border-border hover:border-primary/45"
-                    )}
-                  >
-                    {bg.type === 'none' ? (
-                      <div className="w-full h-full bg-white flex flex-col items-center justify-center p-1.5 text-center border-dashed border-2 border-border/80">
-                        <FileImage className="h-4 w-4 text-muted-foreground/50 mb-1" />
-                        <span className="text-[8px] font-bold text-muted-foreground leading-tight">بدون خلفية</span>
-                      </div>
-                    ) : (
-                      <div className="w-full h-full relative bg-muted/20">
-                        <img 
-                          src={bg.url} 
-                          alt={bg.name}
-                          className="w-full h-full object-cover"
-                          onError={(e) => {
-                            e.currentTarget.src = '/bgc2.svg';
-                          }}
-                        />
-                        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent p-1 pt-3 text-center">
-                          <span className="text-[8px] font-bold text-white truncate block leading-tight">
-                            {bg.name}
-                          </span>
-                        </div>
-                      </div>
-                    )}
-                    
-                    {/* علامة الصح للتحديد */}
-                    {isSelected && (
-                      <div className="absolute top-1 right-1 bg-primary text-primary-foreground rounded-full p-0.5 shadow-md">
-                        <Check className="h-2 w-2 stroke-[3]" />
-                      </div>
-                    )}
-                    
-                    {/* زر الحذف للخلفيات المخصصة */}
-                    {bg.type === 'custom' && (
-                      <button
-                        onClick={(e) => deleteCustomBackground(bg.id, e)}
-                        className="absolute top-1 left-1 bg-destructive/90 text-destructive-foreground hover:bg-destructive rounded p-0.5 opacity-0 group-hover:opacity-100 transition-opacity duration-150 shadow-md cursor-pointer"
-                      >
-                        <Trash2 className="h-2.5 w-2.5" />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-              
-              {/* بطاقة إضافة خلفية جديدة */}
-              <div 
-                onClick={() => setShowAddBackgroundForm(prev => !prev)}
-                className={cn(
-                  "aspect-[210/297] rounded-lg border-2 border-dashed border-muted-foreground/30 hover:border-primary hover:bg-primary/5 flex flex-col items-center justify-center p-1.5 text-center cursor-pointer transition-all duration-200 hover:scale-[1.03]",
-                  showAddBackgroundForm ? "border-primary bg-primary/5 ring-2 ring-primary/10" : ""
-                )}
-              >
-                <Plus className="h-5 w-5 text-muted-foreground group-hover:text-primary mb-0.5 shrink-0" />
-                <span className="text-[8px] font-bold text-muted-foreground group-hover:text-primary">إضافة</span>
-              </div>
-            </div>
-
-            {/* نموذج إضافة خلفية جديدة */}
-            {showAddBackgroundForm && (
-              <div className="p-3 bg-muted/40 border border-border/80 rounded-xl space-y-2.5 animate-in fade-in slide-in-from-top-2 duration-200 shrink-0">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-foreground">إضافة خلفية مخصصة</span>
-                  <Button 
-                    variant="ghost" 
-                    size="icon" 
-                    className="h-5 w-5 rounded-full hover:bg-muted"
-                    onClick={() => setShowAddBackgroundForm(false)}
-                    disabled={isUploadingBg}
-                  >
-                    <X className="h-3 w-3" />
-                  </Button>
-                </div>
-                
-                <div className="space-y-1">
-                  <Label htmlFor="bg-name-input-u" className="text-[10px] text-muted-foreground">اسم الخلفية</Label>
-                  <Input 
-                    id="bg-name-input-u"
-                    type="text"
-                    placeholder="مثال: خلفية مخصصة..."
-                    value={newBackgroundName}
-                    onChange={(e) => setNewBackgroundName(e.target.value)}
-                    className="h-7 text-xs bg-background"
-                    disabled={isUploadingBg}
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="relative">
-                    <input 
-                      type="file" 
-                      accept="image/*" 
-                      id="bg-file-upload-u" 
-                      className="hidden" 
-                      onChange={handleFileUpload}
-                      disabled={isUploadingBg}
-                    />
-                    <Button 
-                      variant="outline" 
-                      size="sm"
-                      className="w-full text-xs h-7.5 gap-1.5 cursor-pointer rounded-md"
-                      asChild
-                      disabled={isUploadingBg}
-                    >
-                      <label htmlFor="bg-file-upload-u">
-                        {isUploadingBg ? <Loader2 className="h-3 w-3 animate-spin text-primary" /> : <Upload className="h-3.5 w-3.5 text-primary" />}
-                        <span>رفع ملف</span>
-                      </label>
-                    </Button>
-                  </div>
-                  
-                  <Button 
-                    variant="outline" 
-                    size="sm"
-                    className="text-xs h-7.5 gap-1.5 rounded-md cursor-pointer"
-                    onClick={pasteFromClipboard}
-                    disabled={isUploadingBg}
-                  >
-                    {isUploadingBg ? <Loader2 className="h-3 w-3 animate-spin text-primary" /> : <ClipboardPaste className="h-3.5 w-3.5 text-primary" />}
-                    <span>لصق صورة</span>
-                  </Button>
-                </div>
-
-                <div className="flex gap-1.5 pt-1">
-                  <Input 
-                    type="url"
-                    placeholder="https://example.com/bg.svg"
-                    value={directUrlInput}
-                    onChange={(e) => setDirectUrlInput(e.target.value)}
-                    className="h-7 text-xs flex-1 bg-background"
-                    dir="ltr"
-                    disabled={isUploadingBg}
-                  />
-                  <Button 
-                    size="sm" 
-                    className="h-7 text-xs px-2.5 rounded-md cursor-pointer"
-                    onClick={handleAddDirectUrl}
-                    disabled={!directUrlInput.trim() || isUploadingBg}
-                  >
-                    إضافة
-                  </Button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-primary/20 bg-primary/5 px-4 py-3">
-            <div className="min-w-0"><p className="text-sm font-semibold">جهّز مستند الطباعة</p><p className="mt-1 text-xs text-muted-foreground">اختر النسخة وطريقة العرض، ثم اضبط البيانات والصور.</p></div>
-            <div className="shrink-0 text-center"><span className="text-[22px] font-semibold text-primary">{filteredItems.length}</span><p className="text-xs text-muted-foreground">لوحة محددة</p></div>
-          </div>
           {/* 1. التحديد الأساسي: نوع النسخة ونمط الإخراج */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {/* اختيار الجهة الموجه إليها المستند */}
@@ -3973,6 +3838,186 @@ export function UnifiedPrintAllDialog({
               </div>
             </section>
           </div>
+          {/* قالب خلفية الصفحة المعتمد */}
+          <details className="group/bg border border-border/70 rounded-xl bg-muted/15 [&_summary::-webkit-details-marker]:hidden">
+            <summary className="flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 select-none">
+              <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                <ImageIcon className="h-3.5 w-3.5 text-primary" />
+                <span>قالب خلفية الصفحة</span>
+              </span>
+              <span className="flex items-center gap-1.5">
+              <Badge variant="outline" className="text-[10px] py-0.5 px-2 font-medium">
+                {backgroundCards.find(b => (backgroundType === b.type && (b.type === 'none' || selectedBackground === b.url)))?.name || 'قالب العقد المعتمد'}
+              </Badge>
+              <ChevronDown className="h-4 w-4 text-muted-foreground transition-transform group-open/bg:rotate-180" />
+              </span>
+            </summary>
+            <div className="space-y-2.5 border-t border-border/60 p-3">
+            {/* شبكة بطاقات معينات الخلفية */}
+            <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
+              {backgroundCards.map((bg) => {
+                const isSelected = (backgroundType === bg.type && (
+                  bg.type === 'none' ||
+                  (bg.type === 'custom' && (customBackgroundUrl === bg.url || selectedBackground === bg.url)) ||
+                  (bg.type === 'preset' && selectedBackground === bg.url)
+                ));
+                
+                return (
+                  <div 
+                    key={bg.id}
+                    onClick={() => handleBackgroundSelect(bg.url, bg.type)}
+                    className={cn(
+                      "aspect-[210/297] rounded-lg border-2 overflow-hidden relative cursor-pointer group transition-all duration-200 hover:scale-[1.03]",
+                      isSelected 
+                        ? "border-primary ring-2 ring-primary/20 shadow-[0_0_12px_rgba(214,172,64,0.3)]" 
+                        : "border-border hover:border-primary/45"
+                    )}
+                  >
+                    {bg.type === 'none' ? (
+                      <div className="w-full h-full bg-white flex flex-col items-center justify-center p-1.5 text-center border-dashed border-2 border-border/80">
+                        <FileImage className="h-4 w-4 text-muted-foreground/50 mb-1" />
+                        <span className="text-[8px] font-bold text-muted-foreground leading-tight">بدون خلفية</span>
+                      </div>
+                    ) : (
+                      <div className="w-full h-full relative bg-muted/20">
+                        <img 
+                          src={bg.url} 
+                          alt={bg.name}
+                          className="w-full h-full object-cover"
+                          onError={(e) => {
+                            e.currentTarget.src = '/bgc2.svg';
+                          }}
+                        />
+                        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent p-1 pt-3 text-center">
+                          <span className="text-[8px] font-bold text-white truncate block leading-tight">
+                            {bg.name}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                    
+                    {/* علامة الصح للتحديد */}
+                    {isSelected && (
+                      <div className="absolute top-1 right-1 bg-primary text-primary-foreground rounded-full p-0.5 shadow-md">
+                        <Check className="h-2 w-2 stroke-[3]" />
+                      </div>
+                    )}
+                    
+                    {/* زر الحذف للخلفيات المخصصة */}
+                    {bg.type === 'custom' && (
+                      <button
+                        onClick={(e) => deleteCustomBackground(bg.id, e)}
+                        className="absolute top-1 left-1 bg-destructive/90 text-destructive-foreground hover:bg-destructive rounded p-0.5 opacity-0 group-hover:opacity-100 transition-opacity duration-150 shadow-md cursor-pointer"
+                      >
+                        <Trash2 className="h-2.5 w-2.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              
+              {/* بطاقة إضافة خلفية جديدة */}
+              <div 
+                onClick={() => setShowAddBackgroundForm(prev => !prev)}
+                className={cn(
+                  "aspect-[210/297] rounded-lg border-2 border-dashed border-muted-foreground/30 hover:border-primary hover:bg-primary/5 flex flex-col items-center justify-center p-1.5 text-center cursor-pointer transition-all duration-200 hover:scale-[1.03]",
+                  showAddBackgroundForm ? "border-primary bg-primary/5 ring-2 ring-primary/10" : ""
+                )}
+              >
+                <Plus className="h-5 w-5 text-muted-foreground group-hover:text-primary mb-0.5 shrink-0" />
+                <span className="text-[8px] font-bold text-muted-foreground group-hover:text-primary">إضافة</span>
+              </div>
+            </div>
+
+            {/* نموذج إضافة خلفية جديدة */}
+            {showAddBackgroundForm && (
+              <div className="p-3 bg-muted/40 border border-border/80 rounded-xl space-y-2.5 animate-in fade-in slide-in-from-top-2 duration-200 shrink-0">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-foreground">إضافة خلفية مخصصة</span>
+                  <Button 
+                    variant="ghost" 
+                    size="icon" 
+                    className="h-5 w-5 rounded-full hover:bg-muted"
+                    onClick={() => setShowAddBackgroundForm(false)}
+                    disabled={isUploadingBg}
+                  >
+                    <X className="h-3 w-3" />
+                  </Button>
+                </div>
+                
+                <div className="space-y-1">
+                  <Label htmlFor="bg-name-input-u" className="text-[10px] text-muted-foreground">اسم الخلفية</Label>
+                  <Input 
+                    id="bg-name-input-u"
+                    type="text"
+                    placeholder="مثال: خلفية مخصصة..."
+                    value={newBackgroundName}
+                    onChange={(e) => setNewBackgroundName(e.target.value)}
+                    className="h-7 text-xs bg-background"
+                    disabled={isUploadingBg}
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="relative">
+                    <input 
+                      type="file" 
+                      accept="image/*" 
+                      id="bg-file-upload-u" 
+                      className="hidden" 
+                      onChange={handleFileUpload}
+                      disabled={isUploadingBg}
+                    />
+                    <Button 
+                      variant="outline" 
+                      size="sm"
+                      className="w-full text-xs h-7.5 gap-1.5 cursor-pointer rounded-md"
+                      asChild
+                      disabled={isUploadingBg}
+                    >
+                      <label htmlFor="bg-file-upload-u">
+                        {isUploadingBg ? <Loader2 className="h-3 w-3 animate-spin text-primary" /> : <Upload className="h-3.5 w-3.5 text-primary" />}
+                        <span>رفع ملف</span>
+                      </label>
+                    </Button>
+                  </div>
+                  
+                  <Button 
+                    variant="outline" 
+                    size="sm"
+                    className="text-xs h-7.5 gap-1.5 rounded-md cursor-pointer"
+                    onClick={pasteFromClipboard}
+                    disabled={isUploadingBg}
+                  >
+                    {isUploadingBg ? <Loader2 className="h-3 w-3 animate-spin text-primary" /> : <ClipboardPaste className="h-3.5 w-3.5 text-primary" />}
+                    <span>لصق صورة</span>
+                  </Button>
+                </div>
+
+                <div className="flex gap-1.5 pt-1">
+                  <Input 
+                    type="url"
+                    placeholder="https://example.com/bg.svg"
+                    value={directUrlInput}
+                    onChange={(e) => setDirectUrlInput(e.target.value)}
+                    className="h-7 text-xs flex-1 bg-background"
+                    dir="ltr"
+                    disabled={isUploadingBg}
+                  />
+                  <Button 
+                    size="sm" 
+                    className="h-7 text-xs px-2.5 rounded-md cursor-pointer"
+                    onClick={handleAddDirectUrl}
+                    disabled={!directUrlInput.trim() || isUploadingBg}
+                  >
+                    إضافة
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+          </details>
+
               </div>
             </ScrollArea>
           </div>

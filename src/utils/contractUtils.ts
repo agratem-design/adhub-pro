@@ -49,7 +49,20 @@ export const getDaysUntilExpiry = (endDate: string | null): number | null => {
   }
 };
 
-export const shouldShowContractInfo = (billboard: any): boolean => {
+export const getCurrentContractNumber = (billboard: any): string => {
+  if (!billboard) return '';
+  const contractNum = billboard.Contract_Number ||
+                     billboard.contractNumber ||
+                     billboard.contract_number ||
+                     billboard.contract_id ||
+                     billboard.contracts?.[0]?.Contract_Number ||
+                     billboard.contracts?.[0]?.contract_number ||
+                     billboard.contracts?.[0]?.id ||
+                     '';
+  return String(contractNum).trim();
+};
+
+export const shouldShowContractInfo =(billboard: any): boolean => {
   const contractNumber = billboard.Contract_Number || billboard.contractNumber;
   const endDate = billboard.Rent_End_Date || billboard.rent_end_date || billboard.contract?.end_date;
   

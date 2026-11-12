@@ -371,7 +371,7 @@ export function CompositeOperationsView({ customerId, embedded = false }: { cust
           onOpenChange={(o: boolean) => { if (!o) setWorkflow(null); }}
           taskItems={workflow.data.items.map((item: any) => ({ ...item, billboards: workflow.data.billboards[Number(item.billboard_id)] }))}
           taskDesigns={workflow.data.designs}
-          onSuccess={() => { toast.success('تم توزيع التصاميم'); setWorkflow(null); refresh(); }}
+          onSuccess={() => { reloadWorkflow().catch((e: any) => toast.error(e?.message || 'تعذر تحديث التصاميم')); refresh(); }}
         />
       )}
 

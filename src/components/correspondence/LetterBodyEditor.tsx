@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
-import { AlignCenter, AlignLeft, AlignRight, Bold, ClipboardPaste, Copy, Eraser, Heading, ImagePlus, List, ListOrdered, Loader2, Plus, Sigma, Table2, Trash2, Wand2, X } from 'lucide-react';
+import { AlignCenter, AlignLeft, AlignRight, Bold, ClipboardPaste, Copy, Eraser, Heading, ImagePlus, List, ListOrdered, Loader2, Plus, Sigma, Table2, Trash2, Wand2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useSystemDialog } from '@/contexts/SystemDialogContext';
 import { clipboardImageFiles } from '@/lib/imageClipboard';
@@ -180,7 +180,10 @@ function TableBlock({ rows, onChange, onRemove }: { rows: string[][]; onChange: 
   })();
   const addRow = (after = (totalAt > 0 ? totalAt : rows.length) - 1) => { const next = [...rows]; next.splice(after + 1, 0, Array(cols).fill('')); onChange(next); return after + 1; };
   const removeRow = (r: number) => { if (rows.length <= 1) return; if (r === totalAt) noAutoTotal.current = true; commit(rows.filter((_, i) => i !== r)); };
-  const addCol = () => onChange(rows.map(r => [...r, '']));
+  /** يضيف عموداً بعد العمود `after` (افتراضياً في الآخر) */
+  const addCol = (after = cols - 1) => { commit(rows.map(r => { const n = [...r]; n.splice(after + 1, 0, ''); return n; })); focusCell(0, after + 1); };
+  /** يضيف صفاً أسفل الصف r (صف الإجمالي يبقى في الآخر) */
+  const insertRowBelow = (r: number) => { const at = addRow(r === totalAt ? r - 1 : r); focusCell(at, 0); };
   const removeCol = (c: number) => cols > 1 && commit(rows.map(r => r.filter((_, j) => j !== c)));
   const toggleTotal = () => {
     if (totalAt > 0) { noAutoTotal.current = true; onChange(rows.slice(0, totalAt)); toast.info('أُزيل صف الإجمالي'); return; }
@@ -207,7 +210,7 @@ function TableBlock({ rows, onChange, onRemove }: { rows: string[][]; onChange: 
       <div className="flex flex-wrap items-center gap-1.5 border-b border-primary/20 bg-primary/10 px-2 py-1.5">
         <span className="me-auto flex items-center gap-1.5 px-1 text-sm font-semibold"><Table2 className="h-4 w-4 text-primary" />جدول <span className="text-xs font-normal text-muted-foreground">{rows.length} صف × {cols} عمود</span></span>
         <Button type="button" size="sm" variant="outline" className="h-9 bg-background" onClick={() => { const r = addRow(); focusCell(r, 0); }}><Plus className="h-3.5 w-3.5" />صف</Button>
-        <Button type="button" size="sm" variant="outline" className="h-9 bg-background" onClick={addCol}><Plus className="h-3.5 w-3.5" />عمود</Button>
+        <Button type="button" size="sm" variant="outline" className="h-9 bg-background" onClick={() => addCol()}><Plus className="h-3.5 w-3.5" />عمود</Button>
         <Button type="button" size="sm" variant="outline" className="h-9 bg-background" title={sc >= 0 ? 'إزالة عمود الترقيم' : 'يضيف عمود «م» يُرقَّم تلقائياً'} aria-pressed={sc >= 0} onClick={toggleNumbering}><ListOrdered className="h-3.5 w-3.5" />{sc >= 0 ? 'إزالة الترقيم' : 'ترقيم'}</Button>
         <Button type="button" size="sm" variant="outline" className="h-9 bg-background" title={totalAt > 0 ? 'إزالة صف الإجمالي' : 'يضيف صفاً يجمع أعمدة الأرقام تلقائياً'} aria-pressed={totalAt > 0} onClick={toggleTotal}><Sigma className="h-3.5 w-3.5" />{totalAt > 0 ? 'إزالة الإجمالي' : 'الإجمالي'}</Button>
         <Button type="button" size="sm" variant="ghost" className="h-9 text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={onRemove}><Trash2 className="h-3.5 w-3.5" />حذف الجدول</Button>
@@ -215,16 +218,17 @@ function TableBlock({ rows, onChange, onRemove }: { rows: string[][]; onChange: 
       <div className="overflow-x-auto overscroll-x-contain">
         <table className="w-full border-collapse text-base">
           <tbody>
-            {cols > 1 && (
-              <tr>
-                {rows[0].map((_, c) => (
-                  <td key={c} className="p-0.5 text-center">
-                    <button type="button" aria-label={`حذف العمود ${c + 1}`} title="حذف العمود" onClick={() => removeCol(c)} className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"><X className="h-3.5 w-3.5" /></button>
-                  </td>
-                ))}
-                <td />
-              </tr>
-            )}
+            <tr>
+              {(rows[0] || ['']).map((_, c) => (
+                <td key={c} className="p-0.5 text-center">
+                  <span className="inline-flex items-center gap-0.5 rounded-md border border-primary/20 bg-background/70">
+                    <button type="button" aria-label={`إضافة عمود بعد العمود ${c + 1}`} title="إضافة عمود بجانبه (يساراً)" onClick={() => addCol(c)} className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-primary/10 hover:text-primary"><Plus className="h-3.5 w-3.5" /></button>
+                    {cols > 1 && <button type="button" aria-label={`حذف العمود ${c + 1}`} title="حذف العمود" onClick={() => removeCol(c)} className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"><Trash2 className="h-3.5 w-3.5" /></button>}
+                  </span>
+                </td>
+              ))}
+              <td />
+            </tr>
             {rows.map((row, r) => (
               <tr key={r}>
                 {row.map((v, c) => (
@@ -239,15 +243,16 @@ function TableBlock({ rows, onChange, onRemove }: { rows: string[][]; onChange: 
                         r > 0 && (c === sc || c === computedCol) && 'cursor-default bg-muted/50 text-muted-foreground', c === sc && 'min-w-[3rem] text-center')} />
                   </td>
                 ))}
-                <td className="w-10 p-0.5 text-center">
-                  {rows.length > 1 && <button type="button" aria-label={`حذف الصف ${r + 1}`} title="حذف الصف" onClick={() => removeRow(r)} className="inline-flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"><X className="h-4 w-4" /></button>}
+                <td className="w-[4.75rem] whitespace-nowrap p-0.5 text-center">
+                  <button type="button" aria-label={`إضافة صف أسفل الصف ${r + 1}`} title={r === totalAt ? 'إضافة صف قبل الإجمالي' : 'إضافة صف أسفله'} onClick={() => insertRowBelow(r)} className="inline-flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground hover:bg-primary/10 hover:text-primary"><Plus className="h-4 w-4" /></button>
+                  {rows.length > 1 && <button type="button" aria-label={`حذف الصف ${r + 1}`} title="حذف الصف" onClick={() => removeRow(r)} className="inline-flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"><Trash2 className="h-4 w-4" /></button>}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <p className="px-3 py-1.5 text-xs text-muted-foreground">الصف الأول هو العناوين. Enter ينقلك للخانة التالية ويضيف صفاً في الآخر. الترقيم والإجمالي (وعمود الإجمالي = العدد × السعر) تُحسب تلقائياً مثل إكسل.</p>
+      <p className="px-3 py-1.5 text-xs text-muted-foreground">الصف الأول هو العناوين. ＋ بجانب أي صف يضيف صفاً أسفله، و＋ فوق أي عمود يضيف عموداً بجانبه، و🗑 للحذف. Enter ينقلك للخانة التالية ويضيف صفاً في الآخر. الترقيم والإجمالي (وعمود الإجمالي = العدد × السعر) تُحسب تلقائياً مثل إكسل.</p>
     </div>
   );
 }

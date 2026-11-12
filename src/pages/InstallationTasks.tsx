@@ -2983,7 +2983,6 @@ export default function InstallationTasks() {
           })()}
           onSuccess={() => {
             refetchTaskItems();
-            setBulkDesignDialogOpen(false);
           }}
         />
       )}

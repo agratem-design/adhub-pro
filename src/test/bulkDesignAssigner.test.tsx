@@ -81,4 +81,28 @@ describe('design distribution review and persistence', () => {
     await click('تطبيق على 10 لوحة');
     expect(db.updates.filter(p=>p.selected_design_id==='a')).toHaveLength(5);
   });
+  it('distributes by typed ratio across all sizes or within each size', async () => {
+    render(); await click('توزيع متساوٍ');
+    await click('تصميم aالوجه الأماميالوجه الخلفي'); await click('تصميم bالوجه الأماميالوجه الخلفي');
+    const checkbox = Array.from(document.querySelectorAll('label')).find(el=>el.textContent?.includes('توزيع بنسبة'))!.querySelector('button')!;
+    await act(async()=>checkbox.click());
+    const setRatio = async (name: string, value: string) => { const input = document.querySelector(`[aria-label="نسبة تصميم ${name}"]`) as HTMLInputElement; const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!; await act(async()=>{ setter.call(input,value); input.dispatchEvent(new Event('input',{bubbles:true})); }); };
+    await setRatio('a','1/3'); await setRatio('b','2/3');
+    await click('كل مقاس على حدة');
+    await click('تطبيق على 10 لوحة');
+    const small = items.slice(0,4).map(i=>i.id);
+    expect(db.updates.filter(u=>small.includes(u.id)&&u.selected_design_id==='a')).toHaveLength(1);
+    expect(db.updates.filter(u=>u.selected_design_id==='a')).toHaveLength(3);
+    expect(db.updates).toHaveLength(10);
+  });
+  it('excludes chosen sizes from ratio distribution', async () => {
+    render(); await click('توزيع متساوٍ');
+    await click('تصميم aالوجه الأماميالوجه الخلفي'); await click('تصميم bالوجه الأماميالوجه الخلفي');
+    const checkbox = Array.from(document.querySelectorAll('label')).find(el=>el.textContent?.includes('توزيع بنسبة'))!.querySelector('button')!;
+    await act(async()=>checkbox.click());
+    const exclude = document.querySelector('[aria-label="استبعاد مقاس 3×6"]') as HTMLButtonElement;
+    await act(async()=>exclude.click());
+    await click('تطبيق على 6 لوحة');
+    expect(db.updates.map(u=>u.id).sort()).toEqual(items.slice(4).map(i=>i.id).sort());
+  });
 });

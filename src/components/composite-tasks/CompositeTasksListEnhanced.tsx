@@ -2027,7 +2027,6 @@ export const CompositeTasksListEnhanced: React.FC<CompositeTasksListEnhancedProp
             refreshInstallationWorkflow().catch((error: any) => {
               toast.error(error?.message || 'تعذر تحديث توزيع التصاميم');
             });
-            setDesignDistributionOpen(false);
           }}
         />
       )}

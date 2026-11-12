@@ -65,3 +65,5 @@ export function smartArabicMatch(
     return combinedNormalizedText.includes(token) || (cleanToken && combinedCleanText.includes(cleanToken));
   });
 }
+
+export const matchesSearchQuery = smartArabicMatch;

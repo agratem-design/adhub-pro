@@ -2408,8 +2408,9 @@ export default function ContractEdit() {
       const isAvailable = isBillboardAvailable(billboard, true) && !isOccupiedByActiveContract;
       const isBooked = (hasContract && !contractExpired) || isOccupiedByActiveContract;
 
-      const isHidden = (billboard as any).is_visible_in_available === false;
-      
+      const isHidden = (billboard as any).is_visible_in_available === false ||
+        statusValue === 'مخفي' || maintenanceStatus === 'hidden' || maintenanceStatus === 'مخفي';
+
       // Check if near expiry (within 30 days) - use contract end date from active contracts if billboard's own date is missing
       const effectiveEndDate = endDate || (isOccupiedByActiveContract ? occupiedBillboardIds.get(billboardId) : null) || null;
       const daysUntilExpiry = getDaysUntilExpiry(effectiveEndDate);
@@ -2442,9 +2443,12 @@ export default function ContractEdit() {
       const isInContract = selected.includes(String((billboard as any).ID ?? (billboard as any).id));
 
       // الحالة تُطبَّق بصرامة حتى مع البحث؛ لوحات العقد الحالي تُعامل كمتاحة له
+      // اللوحات المخفية من المتاح لها فلتر «مخفية» خاص بها ولا تظهر في بقية الفلاتر (إلا المختارة في العقد)
       let matchesStatus = false;
-      if (statusFilter === 'all') {
-        matchesStatus = true; // "الكل" matches all billboards
+      if (statusFilter !== 'hidden' && isHidden && !isInContract) {
+        matchesStatus = false;
+      } else if (statusFilter === 'all') {
+        matchesStatus = true;
       } else if (statusFilter === 'available') {
         matchesStatus = (isAvailable || isInContract) && !isHidden && !isUnderMaintenance;
       } else if (statusFilter === 'nearExpiry') {
