@@ -4,11 +4,53 @@ import {
   isTotalLabel,
   renderMarkup,
   archiveLetter,
+  loadCompanies,
   nextReference,
+  renderLetterHtml,
+  saveCompany,
   MISSING_ARCHIVE_COLUMN,
   type Letter,
+  type LetterheadCompany,
 } from '@/services/correspondence';
 import { supabase } from '@/integrations/supabase/client';
+
+it('saves and reloads the logo position and uses the same metadata placement for print modes', async () => {
+  const company: LetterheadCompany = {
+    id: 'logo-test', name: 'شركة', addresses: [], phones: [], template: 'classic',
+    brand_color: '#d4a72c', font_family: 'Tajawal', reference_prefix: '', show_watermark: false, is_default: false,
+  };
+  let stored: { setting_key: string; setting_value: string } | undefined;
+  const update = vi.fn().mockReturnValue({ eq: () => ({ select: () => ({ single: async () => ({ data: company }) }) }) });
+  const from = vi.spyOn(supabase, 'from').mockImplementation((table: string) => (
+    table === 'system_settings'
+      ? {
+          upsert: async (row: typeof stored) => { stored = row; return { error: null }; },
+          select: () => ({ like: async () => ({ data: stored ? [stored] : [] }) }),
+        }
+      : { update, select: () => ({ order: () => ({ order: async () => ({ data: [company] }) }) }) }
+  ) as unknown as ReturnType<typeof supabase.from>);
+  try {
+    expect((await loadCompanies())[0].logo_side).toBe('left');
+    await saveCompany({ ...company, logo_side: 'right' });
+    expect(update.mock.calls[0][0]).not.toHaveProperty('logo_side');
+    const [saved] = await loadCompanies();
+    expect(saved.logo_side).toBe('right');
+
+    const letter: Letter = { company_id: company.id, reference_number: 'F12', letter_date: '2026-11-14', body: 'النص' };
+    for (const template of ['classic', 'r06']) {
+      const full = renderLetterHtml({ ...saved, template }, letter, '', { mode: 'full' });
+      const text = renderLetterHtml({ ...saved, template }, letter, '', { mode: 'text' });
+      expect(full).toMatch(/class="paper page lp[^"]* logo-on-right"/);
+      expect(full).toContain('class="abs template-value" style="left:28pt;width:126pt;top:72pt;height:18pt;line-height:18pt;">F12');
+      expect(text).toContain('class="abs template-value" style="left:28pt;width:126pt;top:72pt;height:18pt;line-height:18pt;">F12');
+      expect(text).not.toMatch(/class="(logo-svg|logo-img|template-identity)"/);
+    }
+    await saveCompany({ ...saved, logo_side: 'left' });
+    expect((await loadCompanies())[0].logo_side).toBe('left');
+  } finally {
+    from.mockRestore();
+  }
+});
 
 describe('Correspondence Archive & Number formatting', () => {
   it('parses Arabic, English and formatted currency numbers correctly', () => {

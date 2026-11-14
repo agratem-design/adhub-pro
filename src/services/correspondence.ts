@@ -2,6 +2,7 @@ import { supabase } from '@/integrations/supabase/client';
 import frameSvg from '@/assets/letterhead/letterhead-frame.svg?raw';
 import logoSvg from '@/assets/letterhead/letterhead-logo.svg?raw';
 import watermarkSvg from '@/assets/letterhead/letterhead-watermark.svg?raw';
+import { isClassicTemplate, normalizeTemplateColor, templateFooterBand, templateFrameSvg } from '@/services/letterheadTemplates';
 
 export interface LetterheadCompany {
   id: string;
@@ -16,6 +17,16 @@ export interface LetterheadCompany {
   addresses: string[];
   phones: string[];
   email?: string | null;
+  /** قالب الترويسة (يُحفظ في system_settings بمفتاح letterhead_template:<id>) */
+  template?: string | null;
+  /** اللون الثاني للقالب (بدلاً من الداكن الافتراضي) */
+  secondary_color?: string | null;
+  logo_side?: 'left' | 'right';
+  /** رقم الترخيص (يظهر تحت السجل التجاري) */
+  license_number?: string | null;
+  /** إظهار السجل التجاري / رقم الترخيص في الرأس (افتراضياً نعم إن وُجدت القيمة) */
+  show_register?: boolean;
+  show_license?: boolean;
   brand_color: string;
   font_family: string;
   /** خط الأرقام (إن تُرك فارغاً يُستخدم خط الكتابة) */
@@ -72,7 +83,23 @@ const omit = (o: Record<string, any>, keys: string[]) => Object.fromEntries(Obje
 export async function loadCompanies(): Promise<LetterheadCompany[]> {
   const { data, error } = await (supabase as any).from('letterhead_companies').select('*').order('is_default', { ascending: false }).order('name');
   if (error) throw new Error(isMissing(error) ? MISSING_TABLES_MESSAGE : error.message);
-  return (data || []).map((c: any) => ({ ...c, addresses: c.addresses || [], phones: c.phones || [] }));
+  const extras = new Map<string, LetterheadExtras>();
+  try {
+    const { data: rows } = await (supabase as any).from('system_settings').select('setting_key, setting_value').like('setting_key', `${TEMPLATE_KEY}%`);
+    for (const r of rows || []) extras.set(String(r.setting_key).slice(TEMPLATE_KEY.length), parseExtras(r.setting_value));
+  } catch { /* القالب الكلاسيكي عند تعذّر القراءة */ }
+  return (data || []).map((c: any) => ({ ...c, ...(extras.get(c.id) || parseExtras(null)), addresses: c.addresses || [], phones: c.phones || [] }));
+}
+
+/** إعدادات الترويسة الإضافية تُحفظ JSON في system_settings (لا تحتاج أعمدة جديدة) */
+const TEMPLATE_KEY = 'letterhead_template:';
+type LetterheadExtras = Pick<LetterheadCompany, 'template' | 'secondary_color' | 'logo_side' | 'license_number' | 'show_register' | 'show_license'>;
+const EXTRA_KEYS: (keyof LetterheadExtras)[] = ['template', 'secondary_color', 'logo_side', 'license_number', 'show_register', 'show_license'];
+function parseExtras(raw: unknown): LetterheadExtras {
+  let v: any = raw;
+  if (typeof raw === 'string') { try { v = raw.trim().startsWith('{') ? JSON.parse(raw) : { t: raw }; } catch { v = { t: raw }; } }
+  v = v || {};
+  return { template: v.t || null, secondary_color: v.s || null, logo_side: v.logoSide === 'right' ? 'right' : 'left', license_number: v.ln || null, show_register: v.sr !== false, show_license: v.sl !== false };
 }
 
 async function upsert(table: string, payload: Record<string, any>, id: string | undefined, fallbackCols: string[]) {
@@ -90,11 +117,19 @@ async function upsert(table: string, payload: Record<string, any>, id: string | 
 }
 
 export async function saveCompany(c: Partial<LetterheadCompany>): Promise<LetterheadCompany & { _warning?: string | null }> {
-  const payload = { ...c, updated_at: new Date().toISOString() };
+  const { template, secondary_color, logo_side, license_number, show_register, show_license, ...rest } = c;
+  const payload = { ...rest, updated_at: new Date().toISOString() };
   const { data, error, warning } = await upsert('letterhead_companies', payload, c.id, STAMP_COMPANY_COLS);
   if (error) throw new Error(error.message);
   if (data.is_default) await (supabase as any).from('letterhead_companies').update({ is_default: false }).neq('id', data.id);
-  return { ...data, _warning: warning };
+  let templateWarning: string | null = null;
+  const extras: LetterheadExtras = { template: template || 'classic', secondary_color: secondary_color || null, logo_side: logo_side === 'right' ? 'right' : 'left', license_number: (license_number || '').trim() || null, show_register: show_register !== false, show_license: show_license !== false };
+  if (EXTRA_KEYS.some(k => c[k] !== undefined)) {
+    const value = JSON.stringify({ t: extras.template, s: extras.secondary_color, logoSide: extras.logo_side, ln: extras.license_number, sr: extras.show_register, sl: extras.show_license });
+    const { error: tErr } = await (supabase as any).from('system_settings').upsert({ setting_key: TEMPLATE_KEY + data.id, setting_value: value }, { onConflict: 'setting_key' });
+    if (tErr) templateWarning = `تعذّر حفظ إعدادات قالب المراسلة: ${tErr.message}`;
+  }
+  return { ...data, ...extras, _warning: warning || templateWarning };
 }
 
 export async function loadLetters(companyId?: string | null): Promise<Letter[]> {
@@ -507,10 +542,33 @@ export function renderMarkup(text: string, origin = ''): string {
   return out.join('\n');
 }
 
+/** رسمة القالب وحدها (للمصغّرات في اختيار القالب) */
+export function templatePreviewSvg(id: string | null | undefined, color: string, secondary?: string | null): string {
+  return isClassicTemplate(id) ? recolorFrame(color || '#D4A72C') : templateFrameSvg(id, color, secondary);
+}
+
+/** القالب الكلاسيكي: عنوان «سجل تجاري رقم/» جزء من الرسمة — يُزال عند إخفاء السجل */
+function classicFrame(color: string, showRegister: boolean): string {
+  const svg = recolorFrame(color);
+  if (showRegister) return svg;
+  return svg.replace(/<path[^>]* d="M ([\d.]+) ([\d.]+)[^"]*"[^>]*\/>/g, (all, x, y) => (+x > 470 && +y > 95 && +y < 113 ? '' : all));
+}
+
+/** قيم السجل التجاري ورقم الترخيص المعروضة في الرأس حسب الخيارات */
+function headerIds(company: LetterheadCompany) {
+  const register = company.show_register !== false ? String(company.commercial_register || '').trim() : '';
+  const license = company.show_license !== false ? String(company.license_number || '').trim() : '';
+  return { register, license };
+}
+
+const LICENSE_CY = 127;
+
 /** تذييل الترويسة: كل حقل (عنوان/هاتف/بريد) يظهر مع أيقونته فقط إن وُجد، سطراً لكل قيمة،
  *  والحقول الموجودة توزَّع بالتساوي على عرض التذييل (من اليمين: العنوان ثم الهاتف ثم البريد) */
 const FOOTER_BOX = { left: 37, right: 557, top: 765, bottom: 821 };
-function footerContact(color: string, phones: string[], email: string, addresses: string[]): string {
+/** `band`: القالب يضع التذييل داخل شريط ملوّن → نص وأيقونات بيضاء ومنطقة التذييل داخل الشريط */
+function footerContact(color: string, phones: string[], email: string, addresses: string[], band?: { top: number } | null): string {
+  const fb = band ? { ...FOOTER_BOX, top: band.top + 4, bottom: 829 } : FOOTER_BOX;
   const groups = [
     { k: 'address' as const, lines: addresses, ltr: false },
     { k: 'phone' as const, lines: phones, ltr: true },
@@ -518,17 +576,17 @@ function footerContact(color: string, phones: string[], email: string, addresses
   ].filter(g => g.lines.length);
   if (!groups.length) return '';
   const maxLines = Math.max(...groups.map(g => g.lines.length));
-  const avail = FOOTER_BOX.bottom - FOOTER_BOX.top - 2;
+  const avail = fb.bottom - fb.top - 2;
   const fs = maxLines <= 2 ? 10.5 : maxLines === 3 ? 9.75 : 9;
   const lh = Math.min(fs * 1.5, avail / maxLines);
   const icon = (k: FooterIcon) => {
     const [x0, x1, y0, y1] = FOOTER_ICON_BOX[k];
     const s = Math.min(1, (lh * Math.max(1, Math.min(2, maxLines))) / (y1 - y0), 18 / (y1 - y0));
     return FOOTER_ICONS[k]
-      ? `<svg class="fi" xmlns="http://www.w3.org/2000/svg" viewBox="${x0} ${y0} ${x1 - x0} ${y1 - y0}" style="width:${((x1 - x0) * s).toFixed(2)}pt;height:${((y1 - y0) * s).toFixed(2)}pt">${recolorFrame(color, FOOTER_ICONS[k])}</svg>` : '';
+      ? `<svg class="fi" xmlns="http://www.w3.org/2000/svg" viewBox="${x0} ${y0} ${x1 - x0} ${y1 - y0}" style="width:${((x1 - x0) * s).toFixed(2)}pt;height:${((y1 - y0) * s).toFixed(2)}pt">${band ? FOOTER_ICONS[k].replace(/fill="[^"]*"/g, 'fill="#ffffff"') : recolorFrame(color, FOOTER_ICONS[k])}</svg>` : '';
   };
-  const cells = groups.map(g => `<div class="fcell">${icon(g.k)}<div class="ftxt${g.ltr ? ' ltr' : ''}">${g.lines.map(t => `<div>${g.ltr ? esc(t) : nums(esc(t))}</div>`).join('')}</div></div>`).join('');
-  return `<div class="foot" style="left:${FOOTER_BOX.left}pt;width:${FOOTER_BOX.right - FOOTER_BOX.left}pt;top:${FOOTER_BOX.top}pt;height:${FOOTER_BOX.bottom - FOOTER_BOX.top}pt;font-size:${fs}pt;line-height:${lh.toFixed(2)}pt">${cells}</div>`;
+  const cells = groups.map(g => `<div class="fcell fcell-${g.k}">${icon(g.k)}<div class="ftxt${g.ltr ? ' ltr' : ''}">${g.lines.map(t => `<div>${g.ltr ? esc(t) : nums(esc(t))}</div>`).join('')}</div></div>`).join('');
+  return `<div class="foot${band ? ' on-band' : ''}" style="left:${fb.left}pt;width:${fb.right - fb.left}pt;top:${fb.top}pt;height:${fb.bottom - fb.top}pt;font-size:${fs}pt;line-height:${lh.toFixed(2)}pt">${cells}</div>`;
 }
 
 /** صفحة المراسلة A4 على قالب الترويسة الرسمي — مصدر واحد للمعاينة والطباعة */
@@ -537,7 +595,10 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   const paginate = !!opts.paginate;
   const showBg = mode !== 'text';
   const showText = mode !== 'background';
-  const color = company.brand_color || '#D4A72C';
+  const color = normalizeTemplateColor(company.brand_color);
+  const classic = isClassicTemplate(company.template);
+  const logoOnRight = company.logo_side === 'right';
+  const classicHeaderPositions = classic && !logoOnRight;
   const font = company.font_family || 'Tajawal';
   const numFont = company.number_font || font;
   const [y, mo, d] = String(letter.letter_date || '').slice(0, 10).split('-');
@@ -572,18 +633,45 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
     : '';
   const fontLink = [...new Set([font, numFont])].filter(f => !LOCAL_FONTS.has(f)).map(f => `<link href="https://fonts.googleapis.com/css2?family=${encodeURIComponent(f).replace(/%20/g, '+')}:wght@400;500;700;800&display=swap" rel="stylesheet">`).join('');
 
+  const ids = headerIds(company);
+  const licenseRow = ids.register ? LICENSE_CY : 104.5;
+  const headerOffset = logoOnRight ? 302 : 0;
+  const headerBox = (cy: number, height?: number) => box(330 - headerOffset, 456 - headerOffset, cy, height);
+  const headerLbl = (cy: number, label: string) => `<div class="abs tpl-lbl" style="${box(468 - headerOffset, 567 - headerOffset, cy)}">${label}</div>`;
+  const headerValue = (cy: number, value: string) => `<div class="abs template-value" style="${headerBox(cy)}">${esc(value)}</div>`;
+  const classicLogo = customLogo ? `<img class="logo-img" src="${esc(customLogo)}" alt="${esc(company.name)}"/>` : `<div class="logo-svg">${logoSvg}</div>`;
+  const identity = `<div class="template-identity${customLogo ? ' has-logo' : ''}">
+    ${customLogo ? `<img src="${esc(customLogo)}" alt=""/>` : ''}
+    <div class="identity-name">${esc(company.name)}</div>
+    ${company.name_en ? `<div class="identity-english" dir="ltr">${esc(company.name_en)}</div>` : ''}
+  </div>`;
+  const classicHeader = `<div class="layer">${classicFrame(color, !!ids.register)}</div>
+    ${classicLogo}
+    ${ids.register ? `<div class="abs meta-bg" style="${box(370, 481, 104.5)}">${esc(ids.register)}</div>` : ''}
+    ${ids.license ? `<div class="abs classic-license" style="${box(480, 564, licenseRow)}">رقم الترخيص/</div><div class="abs meta-bg" style="${box(370, 477, licenseRow)}">${esc(ids.license)}</div>` : ''}`;
+  const templateHeader = `
+    ${classic ? `<div class="layer classic-base-without-labels">${classicFrame(color, false)}</div>${classicLogo}` : `<div class="layer">${templateFrameSvg(company.template, color, company.secondary_color)}</div>${identity}`}
+    ${headerLbl(58, 'التاريخ')}${opts.hideReference ? '' : headerLbl(81, 'الرقم الإشاري')}
+    ${ids.register ? headerLbl(104.5, 'السجل التجاري') + headerValue(104.5, ids.register) : ''}
+    ${ids.license ? headerLbl(licenseRow, 'رقم الترخيص') + headerValue(licenseRow, ids.license) : ''}
+    <div class="abs template-value template-date date-separators" style="${headerBox(58)}"><span></span><span>/</span><span></span><span>/</span></div>
+    <div class="abs template-rule" style="${headerBox(65, 1)}"></div>
+    ${opts.hideReference ? '' : `<div class="abs template-rule" style="${headerBox(88, 1)}"></div>`}`;
   const background = !showBg ? '' : `
-  ${company.show_watermark ? (wmUrl ? `<img class="wm-img" src="${esc(wmUrl)}" alt="" style="opacity:${wmOpacity}"/>` : `<div class="layer wm" style="opacity:${(wmOpacity / 0.06).toFixed(2)}">${watermarkSvg}</div>`) : ''}
-  <div class="layer">${recolorFrame(color)}</div>
-  ${customLogo ? `<img class="logo-img" src="${esc(customLogo)}" alt="${esc(company.name)}"/>` : `<div class="logo-svg">${logoSvg}</div>`}
-  ${company.commercial_register ? `<div class="abs meta-bg" style="${box(370, 481, 104.5)}">${esc(company.commercial_register)}</div>` : ''}
-  ${footerContact(color, phones, email, addresses)}`;
+  ${company.show_watermark ? (wmUrl ? `<img class="wm-img" src="${esc(wmUrl)}" alt="" style="opacity:${wmOpacity}"/>` : classic ? `<div class="layer wm" style="opacity:${(wmOpacity / 0.06).toFixed(2)}">${watermarkSvg}</div>` : '') : ''}
+  ${classicHeaderPositions ? classicHeader : templateHeader}
+  ${footerContact(color, phones, email, addresses, templateFooterBand(company.template, company.secondary_color))}`;
 
-  const meta = !showText ? '' : `
+  const meta = !showText ? '' : classicHeaderPositions ? `
   <div class="abs meta" style="${box(478, 527, 58)}">${opts.yearOnlyDate ? '' : esc(d || '')}</div>
   <div class="abs meta" style="${box(433, 474, 58)}">${opts.yearOnlyDate ? '' : esc(mo || '')}</div>
   <div class="abs meta" style="${box(384, 427, 58)}">${esc(y || '')}</div>
-  ${opts.hideReference ? '' : `<div class="abs meta" style="${box(399, 494, 81)}">${esc(letter.reference_number)}</div>`}`;
+  ${opts.hideReference ? '' : `<div class="abs meta" style="${box(399, 494, 81)}">${esc(letter.reference_number)}</div>`}` : `
+  <div class="abs template-value template-date" style="${headerBox(58)}">
+    <span>${opts.yearOnlyDate ? '' : esc(d || '')}</span><span></span>
+    <span>${opts.yearOnlyDate ? '' : esc(mo || '')}</span><span></span><span>${esc(y || '')}</span>
+  </div>
+  ${opts.hideReference ? '' : headerValue(81, letter.reference_number)}`;
 
   const blocks = `
       ${letter.recipient && !opts.hideRecipient ? `<div class="to" data-bid="to">${nums(esc(letter.recipient))}</div>` : ''}
@@ -605,7 +693,7 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   ${withStamp ? `<img class="stamp" src="${esc(stamp)}" alt=""/>` : ''}
 </div>`;
 
-  const pageOpen = `<div class="paper page lp" data-print-page data-mode="${mode}">`;
+  const pageOpen = `<div class="paper page lp${classic ? '' : ' paper-designed'}${logoOnRight ? ' logo-on-right' : ''}" data-print-page data-mode="${mode}">`;
   const pagesHtml = paginate
     ? `<div id="pages">${pageOpen}${background}${meta}${bodyBox(blocks, BODY.bottomPlain)}</div></div>
 <template id="page-tpl">${pageOpen}${background}${meta}${bodyBox('', BODY.bottomPlain)}</div></template>
@@ -732,7 +820,7 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
 })();`;
 
   return `<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"/>
-<title>${paginate ? 'تقرير' : 'مراسلة'} ${esc(letter.reference_number)}</title>
+<title>${letter.kind === 'report' ? 'تقرير' : 'مراسلة'} ${esc(letter.reference_number)}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 ${fontLink}${doranFace}
 <style>
@@ -747,23 +835,50 @@ ${fontLink}${doranFace}
   .logo-svg { position: absolute; left: 28pt; top: 24pt; width: 280pt; height: 96pt; }
   .logo-svg svg { width: 100%; height: 100%; display: block; }
   .logo-img { position: absolute; left: 30pt; top: 26pt; width: 276pt; height: 92pt; object-fit: contain; object-position: left center; }
+  /* Omit the classic frame's fixed metadata labels when the live fields move left. */
+  .classic-base-without-labels { clip-path: polygon(0 0, 100% 0, 100% 4.5%, 60% 4.5%, 60% 14%, 100% 14%, 100% 100%, 0 100%); }
+  .logo-on-right .logo-svg, .logo-on-right .logo-img, .logo-on-right .template-identity { left: auto; right: 28pt; }
+  .logo-on-right .logo-img, .logo-on-right .template-identity img { object-position: right center; }
+  .logo-on-right .template-identity { text-align: right; }
   .abs { position: absolute; white-space: nowrap; overflow: hidden; }
   x-n, .meta, .meta-bg, .contact { font-family: '${numFont}', '${font}', sans-serif; }
   .meta, .meta-bg { text-align: center; font-size: 11pt; font-weight: 800; letter-spacing: .4pt; direction: ltr; }
   .meta-bg { font-weight: 500; font-size: 10pt; letter-spacing: .3pt; text-align: right; }
+  .tpl-lbl, .classic-license { font-size: 10pt; font-weight: 700; color: #524e51; text-align: right; }
+  .classic-license { font-weight: 400; color: #1f1d1e; }
+  .template-value { font-family: '${numFont}', '${font}', sans-serif; direction: ltr; text-align: center; font-size: 10.5pt; font-weight: 700; text-overflow: ellipsis; }
+  .template-date { display: grid; grid-template-columns: 24pt 10pt 24pt 10pt 36pt; justify-content: center; }
+  .date-separators { color: #807b80; font-weight: 400; }
+  .template-rule { background: #dddadd; }
+  .template-identity { position: absolute; left: 28pt; top: 35pt; width: 270pt; height: 92pt; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; text-align: left; }
+  .template-identity img { width: 100%; height: 52pt; object-fit: contain; object-position: left center; }
+  .identity-name { max-width: 100%; font-size: 21pt; line-height: 1.24; font-weight: 800; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .has-logo .identity-name { font-size: 13pt; -webkit-line-clamp: 1; margin-top: 4pt; }
+  .identity-english { max-width: 100%; color: #575157; font-size: 9.5pt; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .contact { direction: ltr; text-align: left; font-size: 9.5pt; letter-spacing: .7pt; max-width: 182pt; }
   .addr { text-align: right; font-size: 9pt; line-height: 13.5pt; white-space: nowrap; max-width: 210pt; overflow: hidden; }
   .foot { position: absolute; display: flex; direction: rtl; align-items: center; font-family: '${font}', 'Tajawal', sans-serif; font-weight: 500; color: #2a2728; }
+  .foot.on-band { color: #ffffff; font-weight: 500; }
   .foot .fcell { flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 7pt; }
   .foot .fi { flex: none; display: block; }
   .foot .ftxt { white-space: nowrap; overflow: hidden; text-align: right; }
   .foot .ftxt.ltr { direction: ltr; text-align: left; font-family: '${numFont}', '${font}', sans-serif; letter-spacing: .4pt; }
+  .paper-designed .foot { gap: 10pt; }
+  .paper-designed .fcell-email { flex-grow: 1.3; }
+  .paper-designed .ftxt { white-space: normal; overflow-wrap: anywhere; }
+  .paper-designed .ftxt.ltr { letter-spacing: 0; }
   .content { position: absolute; overflow: hidden; font-size: ${paginate ? 12.5 : 14}pt; line-height: ${paginate ? 1.68 : 1.72}; }
   .letter-body > .flow { display: flow-root; }
   .letter-body { text-align: right; }
   .content .to, .content .greet, .content .subject { text-align: right; font-weight: 800; margin: 0 0 ${paginate ? '.7em' : '1em'}; }
   .content p { margin: 0 0 ${paginate ? '.75em' : '1em'}; text-align: justify; }
   .letter-body p { text-align: right; margin-bottom: .8em; }
+  .paper-designed .content { overflow-wrap: anywhere; }
+  .paper-designed .content .to { margin-bottom: .35em; }
+  .paper-designed .content .greet { font-weight: 500; margin-bottom: .75em; }
+  .paper-designed .content .subject { padding: 5pt 9pt; border-right: 2pt solid transparent; margin-bottom: .85em; }
+  .paper-designed[data-mode="full"] .content .subject { background: ${color}16; border-right-color: ${color}; }
+  .paper-designed .stamp { top: 661pt; }
   .content h3 { font-size: 1.08em; font-weight: 800; margin: .9em 0 .45em; padding-right: 8pt; border-right: 3pt solid ${color}; line-height: 1.4; }
   .content ul { margin: 0 0 .8em; padding: 0 1.2em 0 0; }
   .content li { margin: 0 0 .25em; }

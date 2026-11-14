@@ -9,17 +9,19 @@ import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
 import { useSystemDialog } from '@/contexts/SystemDialogContext';
-import { ArrowLeft, ArrowRight, Archive, ArchiveRestore, Building2, CalendarDays, Copy, FileText, FilePlus2, Loader2, Mail, Pencil, Printer, Save, Search, Upload, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Archive, ArchiveRestore, Building2, CalendarDays, Check, Copy, FileText, FilePlus2, Image as ImageIcon, LayoutTemplate, Loader2, Mail, Pencil, Printer, Save, Search, Upload, X } from 'lucide-react';
 import { preparePrintWindow, writePrintWindow } from '@/utils/printWindowHelper';
 import { LetterPreview, MODE_HINT, PrintMenu } from '@/components/correspondence/LetterParts';
 import { LetterBodyEditor } from '@/components/correspondence/LetterBodyEditor';
 import {
-  LETTER_FONTS, NUMBER_FONTS, PRINT_MODE_LABELS, archiveLetter, loadCompanies, loadLetters, nextReference, renderLetterHtml, saveCompany, saveLetter,
+  LETTER_FONTS, NUMBER_FONTS, PRINT_MODE_LABELS, archiveLetter, loadCompanies, loadLetters, nextReference, renderLetterHtml, saveCompany, saveLetter, templatePreviewSvg,
   type RenderOptions,
   type Letter, type LetterheadCompany, type LetterPrintMode,
 } from '@/services/correspondence';
+import { CLASSIC_TEMPLATE, DEFAULT_SECONDARY, isClassicTemplate, LETTERHEAD_TEMPLATES, normalizeTemplateColor } from '@/services/letterheadTemplates';
 
 /** المراسلات: صفحات متعددة عند امتلاء الصفحة + جداول + ترقيم الصفحات في الأسفل */
 const LETTER_LAYOUT: RenderOptions = { paginate: true, markup: true, alwaysPageNumbers: true };
@@ -44,100 +46,227 @@ function CompanyLogo({ company, compact = false }: { company: LetterheadCompany;
 }
 
 /** صورة قابلة للرفع (شعار / ختم / توقيع) */
-function ImageSlot({ label, url, hint, onChange, folder, name }: { label: string; url?: string | null; hint: string; onChange: (u: string | null) => void; folder: string; name: string }) {
+function ImageSlot({ label, url, hint, onChange, onUploading, folder, name }: { label: string; url?: string | null; hint: string; onChange: (u: string | null) => void; onUploading: (delta: number) => void; folder: string; name: string }) {
   const ref = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const upload = async (f?: File) => {
     if (!f) return;
     setBusy(true);
+    onUploading(1);
     try {
       const { uploadImageWithFallback } = await import('@/services/imageUploadService');
       onChange(await uploadImageWithFallback(f, name, folder));
       toast.success(`تم رفع ${label}`);
-    } catch (e: any) { toast.error(e.message || `فشل رفع ${label}`); } finally { setBusy(false); if (ref.current) ref.current.value = ''; }
+    } catch (e: any) { toast.error(e.message || `فشل رفع ${label}`); } finally { setBusy(false); onUploading(-1); if (ref.current) ref.current.value = ''; }
   };
   return (
     <div className="space-y-1.5">
-      <div className="text-sm">{label}</div>
+      <div className="text-sm font-medium">{label}</div>
       <div className="flex h-20 w-full items-center justify-center overflow-hidden rounded-lg border border-dashed border-border bg-[repeating-conic-gradient(#f3f3f3_0_25%,#fff_0_50%)] bg-[length:16px_16px]">
         {url ? <img src={url} alt={label} className="max-h-full max-w-full object-contain" /> : <span className="px-2 text-center text-xs text-muted-foreground">{hint}</span>}
       </div>
       <input ref={ref} type="file" accept="image/*" className="hidden" onChange={e => upload(e.target.files?.[0])} />
       <div className="flex gap-1">
-        <Button type="button" variant="outline" size="sm" className="h-8 flex-1" disabled={busy} onClick={() => ref.current?.click()}>{busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}رفع</Button>
-        {url && <Button type="button" variant="ghost" size="sm" className="h-8" onClick={() => onChange(null)}><X className="h-3.5 w-3.5" /></Button>}
+        <Button type="button" variant="outline" size="sm" className="h-9 flex-1" aria-label={`رفع ${label}`} disabled={busy} onClick={() => ref.current?.click()}>{busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}{url ? 'استبدال' : 'رفع'}</Button>
+        {url && <Button type="button" variant="ghost" size="sm" className="h-9" aria-label={`إزالة ${label}`} disabled={busy} onClick={() => onChange(null)}><X className="h-3.5 w-3.5" /></Button>}
       </div>
     </div>
   );
 }
 
-function CompanyEditor({ company, onSaved, onCancel }: { company: Partial<LetterheadCompany>; onSaved: (c: LetterheadCompany) => void; onCancel: () => void }) {
+/** أمثلة مراسلات عشوائية لمعاينة القالب ببيانات الشركة الحقيقية */
+const SAMPLE_LETTERS: Pick<Letter, 'recipient' | 'greeting' | 'subject' | 'body' | 'closing'>[] = [
+  { recipient: 'السادة / بلدية طرابلس المركز المحترمين', greeting: 'تحية طيبة وبعد،', subject: 'طلب إذن تركيب لوحة إعلانية', body: 'بالإشارة إلى العقد المبرم معكم بشأن الانتفاع بعدد (5) مواقع إعلانية، نتقدم إليكم بطلب الموافقة والإذن بتركيب لوحة إعلانية بالموقع الكائن بجانب الطريق السريع، بمقاس (4×12 متر).\n\nويأتي هذا الطلب في إطار استكمال أعمال تجهيز واستغلال المواقع الإعلانية المشمولة بالعقد، وبما يتوافق مع الاشتراطات الفنية والتنظيمية المعمول بها لدى البلدية.', closing: 'وتفضلوا بقبول فائق الاحترام والتقدير.' },
+  { recipient: 'السيد / مدير إدارة التسويق المحترم', greeting: 'تحية طيبة وبعد،', subject: 'عرض أسعار حملة إعلانية', body: 'يسرّنا أن نقدّم لكم عرض أسعار لحملة إعلانية لمدة ثلاثة أشهر على شبكة لوحاتنا في المواقع الرئيسية بالمدينة، ويشمل العرض الطباعة والتركيب والصيانة الدورية طوال مدة الحملة.\n\nونأمل أن ينال العرض رضاكم، ونحن على استعداد لأي استفسار أو تعديل يتناسب مع احتياجاتكم.', closing: 'مع خالص التحية والتقدير.' },
+  { recipient: 'السادة / شركة النور للتجارة المحترمين', greeting: 'تحية طيبة وبعد،', subject: 'إشعار انتهاء مدة العقد', body: 'نحيطكم علماً بأن مدة العقد رقم (27) الخاص بحجز اللوحات الإعلانية ستنتهي بتاريخ نهاية الشهر الجاري، ونرجو التكرم بإفادتنا برغبتكم في التجديد قبل هذا التاريخ لضمان استمرار الحجز.\n\nوفي حال عدم التجديد سيتم إتاحة المواقع للحجز اعتباراً من اليوم التالي لانتهاء العقد.', closing: 'شاكرين لكم حسن تعاونكم.' },
+];
+
+function TemplatePicker({ company, selected, onChange }: { company: Partial<LetterheadCompany>; selected: string; onChange: (id: string) => void }) {
+  const thumbnails = useMemo(() => LETTERHEAD_TEMPLATES.map(template => ({
+    ...template,
+    svg: templatePreviewSvg(template.id, company.brand_color || '#D4A72C', company.secondary_color),
+  })), [company.brand_color, company.secondary_color]);
+  return (
+    <div className="grid max-h-[28rem] grid-cols-2 gap-2.5 overflow-y-auto p-1 sm:grid-cols-3 2xl:grid-cols-4">
+      {thumbnails.map(template => (
+        <button key={template.id} type="button" title={template.description} aria-pressed={selected === template.id} onClick={() => onChange(template.id)}
+          className={cn('group relative min-w-0 rounded-xl border px-2 pb-2.5 pt-3 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', selected === template.id ? 'border-primary bg-primary/10' : 'border-border bg-muted/25 hover:border-primary/60 hover:bg-primary/5')}>
+          {selected === template.id && <span className="absolute start-2 top-2 z-10 grid size-5 place-items-center rounded-full bg-primary text-primary-foreground"><Check className="size-3" /></span>}
+          <div aria-hidden="true" className="relative mx-auto aspect-[210/297] w-full max-w-28 overflow-hidden rounded-sm bg-white ring-1 ring-black/10">
+            <div className="absolute inset-0 [&>svg]:h-full [&>svg]:w-full" dangerouslySetInnerHTML={{ __html: template.svg }} />
+            <div className="absolute start-[8%] end-[8%] top-[24%] space-y-[5%]">
+              <div className="h-1 w-3/5 rounded-sm bg-neutral-300" />
+              <div className="h-[3px] w-4/5 rounded-sm bg-neutral-200" />
+              <div className="h-1.5 w-full rounded-sm" style={{ backgroundColor: normalizeTemplateColor(company.brand_color) + '26' }} />
+              {[100, 94, 98, 68].map(width => <div key={width} className="h-px bg-neutral-200" style={{ width: `${width}%` }} />)}
+            </div>
+          </div>
+          <span className="mt-2 block text-xs font-semibold leading-5">{template.name}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function TemplatePreview({ company, selected }: { company: Partial<LetterheadCompany>; selected: string }) {
+  const [sample, setSample] = useState(0);
+  const html = useMemo(() => {
+    const full: LetterheadCompany = {
+      ...company, id: company.id || 'preview', name: company.name?.trim() || 'اسم الشركة',
+      addresses: company.addresses || [], phones: company.phones || [],
+      brand_color: normalizeTemplateColor(company.brand_color), font_family: company.font_family || 'Tajawal',
+      reference_prefix: company.reference_prefix || '', show_watermark: company.show_watermark !== false,
+      is_default: !!company.is_default, template: selected,
+    };
+    const date = today();
+    const letter: Letter = { company_id: full.id, reference_number: `${full.reference_prefix || 'F'}-${date.slice(0, 4)}-014`, letter_date: date, signer_name: full.signer_name || 'اسم الموقّع', signer_title: full.signer_title || 'المدير العام', ...SAMPLE_LETTERS[sample] };
+    return renderLetterHtml(full, letter, window.location.origin, { ...LETTER_LAYOUT, mode: 'full' });
+  }, [company, selected, sample]);
+  const template = LETTERHEAD_TEMPLATES.find(t => t.id === selected);
+  return (
+    <aside id="letter-template-preview" aria-label="معاينة قالب المراسلة" className="min-w-0 scroll-mt-4 self-start overflow-hidden rounded-2xl border border-border bg-muted/30 lg:sticky lg:top-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-4 py-3">
+        <div><h3 className="text-sm font-bold">معاينة المراسلة</h3><p className="mt-1 text-xs text-muted-foreground">{template?.name} · A4</p></div>
+        <Button type="button" variant="outline" size="sm" onClick={() => setSample(i => (i + 1) % SAMPLE_LETTERS.length)}>مثال آخر</Button>
+      </div>
+      <div className="mx-auto max-w-lg p-3"><LetterPreview html={html} /></div>
+    </aside>
+  );
+}
+
+function CompanyEditor({ company, initialTab, onSaved, onCancel }: { company: Partial<LetterheadCompany>; initialTab?: 'assets'; onSaved: (c: LetterheadCompany) => void; onCancel: () => void }) {
   const [c, setC] = useState<Partial<LetterheadCompany>>({ addresses: [], phones: [], brand_color: '#D4A72C', font_family: 'Tajawal', reference_prefix: '', show_watermark: true, ...company });
+  const [tab, setTab] = useState<string>(initialTab || (company.id ? 'template' : 'company'));
   const [busy, setBusy] = useState(false);
+  const [uploads, setUploads] = useState(0);
+  const selected = isClassicTemplate(c.template) ? CLASSIC_TEMPLATE : c.template!;
+  const loading = busy || uploads > 0;
+  const onUploading = (count: number) => setUploads(total => total + count);
   const set = (patch: Partial<LetterheadCompany>) => setC(p => ({ ...p, ...patch }));
   const slug = (c.name || 'company').replace(/\s+/g, '-');
   const save = async () => {
-    if (!c.name?.trim()) { toast.error('اسم الشركة مطلوب'); return; }
+    if (loading) return;
+    if (!c.name?.trim()) { setTab('company'); toast.error('اسم الشركة مطلوب'); return; }
     setBusy(true);
-    try { const saved = await saveCompany({ ...c, addresses: (c.addresses || []).filter(Boolean), phones: (c.phones || []).filter(Boolean) }); if (saved._warning) toast.warning(saved._warning, { duration: 9000 }); else toast.success('تم حفظ بيانات الشركة'); onSaved(saved); }
-    catch (e: any) { toast.error(e.message); } finally { setBusy(false); }
+    try {
+      const saved = await saveCompany({
+        ...c, name: c.name.trim(), template: selected,
+        brand_color: normalizeTemplateColor(c.brand_color),
+        secondary_color: c.secondary_color ? normalizeTemplateColor(c.secondary_color, DEFAULT_SECONDARY) : null,
+        addresses: (c.addresses || []).map(value => value.trim()).filter(Boolean),
+        phones: (c.phones || []).map(value => value.trim()).filter(Boolean),
+      });
+      if (saved._warning) toast.warning(saved._warning, { duration: 9000 });
+      else toast.success('تم حفظ قالب المراسلة وبيانات الشركة');
+      onSaved(saved);
+    } catch (e: any) { toast.error(e.message); } finally { setBusy(false); }
   };
   const lines = (v: string[] | undefined) => (v || []).join('\n');
   return (
-    <div className="space-y-3 rounded-xl border border-border bg-card p-4">
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="space-y-1 text-sm">اسم الشركة<Input value={c.name || ''} onChange={e => set({ name: e.target.value })} /></label>
-        <label className="space-y-1 text-sm">الاسم بالإنجليزية<Input dir="ltr" value={c.name_en || ''} onChange={e => set({ name_en: e.target.value })} /></label>
-        <label className="space-y-1 text-sm">رقم السجل التجاري<Input dir="ltr" value={c.commercial_register || ''} onChange={e => set({ commercial_register: e.target.value })} /></label>
-        <label className="space-y-1 text-sm">بادئة الرقم الإشاري (مثل F)<Input dir="ltr" value={c.reference_prefix || ''} onChange={e => set({ reference_prefix: e.target.value })} /></label>
-        <label className="space-y-1 text-sm">العناوين (سطر لكل عنوان)<Textarea rows={2} value={lines(c.addresses)} onChange={e => set({ addresses: e.target.value.split('\n') })} /></label>
-        <label className="space-y-1 text-sm">الهواتف (سطر لكل رقم)<Textarea dir="ltr" rows={2} value={lines(c.phones)} onChange={e => set({ phones: e.target.value.split('\n') })} /></label>
-        <label className="space-y-1 text-sm">البريد الإلكتروني<Input dir="ltr" value={c.email || ''} onChange={e => set({ email: e.target.value })} /></label>
-        <div className="grid grid-cols-2 gap-2">
-          <label className="space-y-1 text-sm">اللون الرسمي
-            <div className="flex gap-2"><input type="color" value={c.brand_color || '#D4A72C'} onChange={e => set({ brand_color: e.target.value })} className="h-10 w-12 cursor-pointer rounded border border-border bg-transparent" /><Input dir="ltr" value={c.brand_color || ''} onChange={e => set({ brand_color: e.target.value })} /></div>
-          </label>
-          <label className="space-y-1 text-sm">خط الكتابة
-            <Select value={c.font_family || 'Tajawal'} onValueChange={v => set({ font_family: v })}>
-              <SelectTrigger className="h-10"><SelectValue /></SelectTrigger>
-              <SelectContent>{LETTER_FONTS.map(f => <SelectItem key={f} value={f}><span style={{ fontFamily: f }}>{f}</span></SelectItem>)}</SelectContent>
-            </Select>
-          </label>
+    <section aria-labelledby="company-editor-title" className="space-y-4">
+      <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card p-4 sm:p-5">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary"><LayoutTemplate className="size-5" /></span>
+          <div className="min-w-0">
+            <h1 id="company-editor-title" className="text-lg font-bold sm:text-xl">{company.id ? 'تعديل قالب المراسلة' : 'إضافة شركة'}</h1>
+            {company.name && <p className="mt-1 break-words text-sm text-muted-foreground">{company.name}</p>}
+          </div>
         </div>
-        <label className="space-y-1 text-sm">خط الأرقام
-          <Select value={c.number_font || '__same'} onValueChange={v => set({ number_font: v === '__same' ? null : v })}>
-            <SelectTrigger className="h-10"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__same">نفس خط الكتابة</SelectItem>
-              {[...new Set([...NUMBER_FONTS, ...LETTER_FONTS])].map(f => <SelectItem key={f} value={f}><span style={{ fontFamily: f }}>{f} — 14/10/2025</span></SelectItem>)}
-            </SelectContent>
-          </Select>
-        </label>
-        <div className="hidden sm:block" />
-        <label className="space-y-1 text-sm">اسم الموقِّع<Input value={c.signer_name || ''} onChange={e => set({ signer_name: e.target.value })} /></label>
-        <label className="space-y-1 text-sm">صفة الموقِّع<Input value={c.signer_title || ''} onChange={e => set({ signer_title: e.target.value })} /></label>
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <ImageSlot label="الشعار" url={c.logo_url} hint="بدون رفع: شعار القالب الرسمي" folder="letterheads" name={`letterhead-${slug}`} onChange={u => set({ logo_url: u })} />
-        <div className="space-y-1.5">
-          <ImageSlot label="شعار الخلفية (العلامة المائية)" url={c.watermark_url} hint="بدون رفع: الشعار أعلاه أو رسمة القالب" folder="letterheads" name={`watermark-${slug}`} onChange={u => set({ watermark_url: u })} />
-          <label className="flex items-center gap-2 text-xs text-muted-foreground">الشفافية
-            <input type="range" min={2} max={30} step={1} value={Math.round((Number(c.watermark_opacity) || 0.06) * 100)} onChange={e => set({ watermark_opacity: Number(e.target.value) / 100 })} className="flex-1 accent-primary" />
-            <span className="w-8 tabular-nums">{Math.round((Number(c.watermark_opacity) || 0.06) * 100)}%</span>
-          </label>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="ghost" className="lg:hidden" onClick={() => document.getElementById('letter-template-preview')?.scrollIntoView({ block: 'start' })}>المعاينة</Button>
+          <Button type="button" variant="outline" onClick={onCancel} disabled={loading}>إلغاء</Button>
+          <Button type="button" onClick={save} disabled={loading}>{busy ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}حفظ التعديلات</Button>
         </div>
-        <ImageSlot label="الختم (PNG شفاف)" url={c.stamp_url} hint="يظهر فوق مكان التوقيع لتكون الورقة مختومة" folder="letterheads" name={`stamp-${slug}`} onChange={u => set({ stamp_url: u })} />
-        <ImageSlot label="صورة التوقيع (PNG شفاف)" url={c.signature_url} hint="اختياري: توقيع المدير فوق الخط" folder="letterheads" name={`signature-${slug}`} onChange={u => set({ signature_url: u })} />
+      </header>
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+        <Tabs dir="rtl" value={tab} onValueChange={setTab} className="min-w-0 rounded-2xl border border-border bg-card">
+          <TabsList aria-label="إعدادات قالب المراسلة" className="grid h-auto w-full grid-cols-3 gap-1 rounded-none rounded-t-2xl border-b border-border bg-muted/40 p-2">
+            <TabsTrigger value="template" className="h-10 gap-1.5 px-1"><LayoutTemplate className="hidden size-4 sm:block" />القالب والتنسيق</TabsTrigger>
+            <TabsTrigger value="company" className="h-10 gap-1.5 px-1"><Building2 className="hidden size-4 sm:block" />بيانات الشركة</TabsTrigger>
+            <TabsTrigger value="assets" className="h-10 gap-1.5 px-1"><ImageIcon className="hidden size-4 sm:block" />الشعار والتوقيع</TabsTrigger>
+          </TabsList>
+          <TabsContent value="company" className="mt-0 space-y-4 p-4 sm:p-5">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="space-y-1 text-sm">اسم الشركة<Input value={c.name || ''} onChange={e => set({ name: e.target.value })} /></label>
+              <label className="space-y-1 text-sm">الاسم بالإنجليزية<Input dir="ltr" value={c.name_en || ''} onChange={e => set({ name_en: e.target.value })} /></label>
+              <div className="space-y-1 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2"><label htmlFor="letter-company-register">رقم السجل التجاري</label><label className="flex items-center gap-1.5 text-xs text-muted-foreground"><Switch checked={c.show_register !== false} onCheckedChange={v => set({ show_register: v })} />إظهار السجل</label></div>
+                <Input id="letter-company-register" dir="ltr" value={c.commercial_register || ''} onChange={e => set({ commercial_register: e.target.value })} />
+              </div>
+              <div className="space-y-1 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2"><label htmlFor="letter-company-license">رقم الترخيص</label><label className="flex items-center gap-1.5 text-xs text-muted-foreground"><Switch checked={c.show_license !== false} onCheckedChange={v => set({ show_license: v })} />إظهار الترخيص</label></div>
+                <Input id="letter-company-license" dir="ltr" value={c.license_number || ''} onChange={e => set({ license_number: e.target.value })} />
+              </div>
+              <label className="space-y-1 text-sm">بادئة الرقم الإشاري (مثل F)<Input dir="ltr" value={c.reference_prefix || ''} onChange={e => set({ reference_prefix: e.target.value })} /></label>
+              <label className="space-y-1 text-sm">البريد الإلكتروني<Input dir="ltr" value={c.email || ''} onChange={e => set({ email: e.target.value })} /></label>
+              <label className="space-y-1 text-sm">العناوين (سطر لكل عنوان)<Textarea rows={2} value={lines(c.addresses)} onChange={e => set({ addresses: e.target.value.split('\n') })} /></label>
+              <label className="space-y-1 text-sm">الهواتف (سطر لكل رقم)<Textarea dir="ltr" rows={2} value={lines(c.phones)} onChange={e => set({ phones: e.target.value.split('\n') })} /></label>
+            </div>
+            <label className="flex items-center gap-2 rounded-lg bg-muted/40 p-3 text-sm"><Switch checked={!!c.is_default} onCheckedChange={v => set({ is_default: v })} />الشركة الافتراضية</label>
+          </TabsContent>
+          <TabsContent value="template" className="mt-0 space-y-4 p-4 sm:p-5">
+            <div className="grid gap-3 rounded-xl border border-border bg-muted/20 p-3 sm:grid-cols-2">
+              <div className="space-y-1 text-sm">
+                <label htmlFor="letter-brand-color">اللون الرسمي</label>
+                <div className="flex gap-2">
+                  <input type="color" aria-label="اختيار اللون الرسمي" value={normalizeTemplateColor(c.brand_color)} onChange={e => set({ brand_color: e.target.value })} className="h-10 w-10 shrink-0 cursor-pointer rounded border border-border bg-transparent" />
+                  <Input id="letter-brand-color" dir="ltr" className="min-w-0" value={c.brand_color || ''} onChange={e => set({ brand_color: e.target.value })} />
+                </div>
+              </div>
+              <div className="space-y-1 text-sm">
+                <label htmlFor="letter-secondary-color">اللون الثاني</label>
+                <div className="flex gap-2">
+                  <input type="color" aria-label="اختيار اللون الثاني" value={normalizeTemplateColor(c.secondary_color, DEFAULT_SECONDARY)} onChange={e => set({ secondary_color: e.target.value })} className="h-10 w-10 shrink-0 cursor-pointer rounded border border-border bg-transparent" />
+                  <Input id="letter-secondary-color" dir="ltr" className="min-w-0" value={c.secondary_color || ''} placeholder={DEFAULT_SECONDARY} onChange={e => set({ secondary_color: e.target.value || null })} />
+                  {c.secondary_color && <Button type="button" variant="ghost" size="icon" aria-label="استعادة اللون الثاني الافتراضي" onClick={() => set({ secondary_color: null })}><X className="size-4" /></Button>}
+                </div>
+              </div>
+              <label className="space-y-1 text-sm">خط الكتابة
+                <Select value={c.font_family || 'Tajawal'} onValueChange={v => set({ font_family: v })}>
+                  <SelectTrigger className="h-10"><SelectValue /></SelectTrigger>
+                  <SelectContent>{LETTER_FONTS.map(f => <SelectItem key={f} value={f}><span style={{ fontFamily: f }}>{f}</span></SelectItem>)}</SelectContent>
+                </Select>
+              </label>
+              <label className="space-y-1 text-sm">خط الأرقام
+                <Select value={c.number_font || '__same'} onValueChange={v => set({ number_font: v === '__same' ? null : v })}>
+                  <SelectTrigger className="h-10"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__same">نفس خط الكتابة</SelectItem>
+                    {[...new Set([...NUMBER_FONTS, ...LETTER_FONTS])].map(f => <SelectItem key={f} value={f}><span style={{ fontFamily: f }}>{f} — 14/10/2025</span></SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </label>
+            </div>
+            <TemplatePicker company={c} selected={selected} onChange={id => set({ template: id })} />
+          </TabsContent>
+          <TabsContent value="assets" className="mt-0 space-y-4 p-4 sm:p-5">
+            <fieldset className="flex flex-wrap items-center gap-2 rounded-xl border border-border p-3">
+              <legend className="px-1 text-sm font-medium">موضع الشعار</legend>
+              <Button type="button" size="sm" variant={c.logo_side === 'right' ? 'default' : 'outline'} aria-pressed={c.logo_side === 'right'} onClick={() => set({ logo_side: 'right' })}>يمين الورقة</Button>
+              <Button type="button" size="sm" variant={c.logo_side !== 'right' ? 'default' : 'outline'} aria-pressed={c.logo_side !== 'right'} onClick={() => set({ logo_side: 'left' })}>يسار الورقة</Button>
+            </fieldset>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="space-y-1 text-sm">اسم الموقِّع<Input value={c.signer_name || ''} onChange={e => set({ signer_name: e.target.value })} /></label>
+              <label className="space-y-1 text-sm">صفة الموقِّع<Input value={c.signer_title || ''} onChange={e => set({ signer_title: e.target.value })} /></label>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <ImageSlot label="شعار الشركة" url={c.logo_url} hint="ارفع شعار الشركة لعرضه أعلى الصفحة" folder="letterheads" name={`letterhead-${slug}`} onChange={u => set({ logo_url: u })} onUploading={onUploading} />
+              <div className="space-y-1.5">
+                <ImageSlot label="العلامة المائية" url={c.watermark_url} hint="يُستخدم شعار الشركة تلقائيًا عند توفره" folder="letterheads" name={`watermark-${slug}`} onChange={u => set({ watermark_url: u })} onUploading={onUploading} />
+                <label className="flex items-center gap-2 text-xs text-muted-foreground">الشفافية
+                  <input type="range" min={2} max={40} step={1} disabled={c.show_watermark === false} value={Math.round((Number(c.watermark_opacity) || 0.06) * 100)} onChange={e => set({ watermark_opacity: Number(e.target.value) / 100 })} className="min-w-0 flex-1 accent-primary" />
+                  <span className="w-8 tabular-nums">{Math.round((Number(c.watermark_opacity) || 0.06) * 100)}%</span>
+                </label>
+              </div>
+              <ImageSlot label="الختم" url={c.stamp_url} hint="صورة PNG بخلفية شفافة" folder="letterheads" name={`stamp-${slug}`} onChange={u => set({ stamp_url: u })} onUploading={onUploading} />
+              <ImageSlot label="صورة التوقيع" url={c.signature_url} hint="صورة PNG بخلفية شفافة" folder="letterheads" name={`signature-${slug}`} onChange={u => set({ signature_url: u })} onUploading={onUploading} />
+            </div>
+            <label className="flex items-center gap-2 rounded-lg bg-muted/40 p-3 text-sm"><Switch checked={c.show_watermark !== false} onCheckedChange={v => set({ show_watermark: v })} />إظهار العلامة المائية</label>
+          </TabsContent>
+        </Tabs>
+        <TemplatePreview company={c} selected={selected} />
       </div>
-      <div className="flex flex-wrap items-center gap-3">
-        <label className="flex items-center gap-2 text-sm"><Switch checked={c.show_watermark !== false} onCheckedChange={v => set({ show_watermark: v })} />إظهار شعار الخلفية</label>
-        <label className="flex items-center gap-2 text-sm"><Switch checked={!!c.is_default} onCheckedChange={v => set({ is_default: v })} />الشركة الافتراضية</label>
-        <div className="ms-auto flex gap-2">
-          <Button variant="outline" onClick={onCancel}>إلغاء</Button>
-          <Button onClick={save} disabled={busy}>{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}حفظ</Button>
-        </div>
-      </div>
-    </div>
+    </section>
   );
 }
 
@@ -166,6 +295,7 @@ export default function Correspondence() {
     backup.clear(); open(null); return true;
   };
   const [editingCompany, setEditingCompany] = useState<Partial<LetterheadCompany> | null>(null);
+  const [editAssets, setEditAssets] = useState(false);
   const [q, setQ] = useState('');
   const [saving, setSaving] = useState(false);
   const [mode, setMode] = usePersistedState<LetterPrintMode>('correspondence.mode', 'full');
@@ -194,7 +324,7 @@ export default function Correspondence() {
     if (!c) return;
     const suffix = m === 'full' ? '' : ` (${PRINT_MODE_LABELS[m]})`;
     const w = preparePrintWindow(`مراسلة ${l.reference_number}`);
-    writePrintWindow(w, renderLetterHtml(c, noStamp ? { ...l, with_stamp: false } : l, window.location.origin, { ...LETTER_LAYOUT, mode: m, yearOnlyDate }), { title: m === 'background' ? `ترويسة ${c.name}` : `مراسلة ${l.reference_number} - ${l.subject || ''}${suffix}`.trim(), showDownloadPdf: true, showShare: true, autoPrint: false });
+    writePrintWindow(w, renderLetterHtml(c, noStamp ? { ...l, with_stamp: false } : l, window.location.origin, { ...LETTER_LAYOUT, mode: m, yearOnlyDate }), { title: m === 'background' ? `ورق مراسلات ${c.name}` : `مراسلة ${l.reference_number} - ${l.subject || ''}${suffix}`.trim(), showDownloadPdf: true, showShare: true, autoPrint: false });
   };
 
   const save = async (andPrint: LetterPrintMode | false = false) => {
@@ -211,6 +341,23 @@ export default function Correspondence() {
   };
 
   const err = (companiesQ.error || lettersQ.error) as Error | null;
+
+  if (editingCompany) {
+    return (
+      <div dir="rtl" className="mx-auto max-w-[1500px] p-4 text-right md:p-6">
+        <CompanyEditor company={editingCompany} initialTab={editAssets ? 'assets' : undefined} onCancel={() => { setEditingCompany(null); setEditAssets(false); }}
+          onSaved={c => {
+            setEditingCompany(null);
+            setEditAssets(false);
+            qc.setQueryData<LetterheadCompany[]>(['letterhead-companies'], previous => [...(previous || []).filter(item => item.id !== c.id), c]);
+            qc.invalidateQueries({ queryKey: ['letterhead-companies'] });
+            setCompanyId(c.id);
+            if (draft && draft.company_id !== c.id) open(null);
+            setQ('');
+          }} />
+      </div>
+    );
+  }
 
   return (
     <div dir="rtl" className="mx-auto max-w-[1800px] space-y-6 p-4 text-right md:p-6 [&_button]:cursor-pointer [&_button]:transition-all [&_button]:duration-200 [&_[role=combobox]]:cursor-pointer">
@@ -235,11 +382,6 @@ export default function Correspondence() {
           <Button size="sm" onClick={() => { const v = backup.stored!.value; setCompanyId(v.company_id); setBaseline(''); setDraft(v); backup.dismiss(); }}>استعادة</Button>
           <Button size="sm" variant="ghost" onClick={backup.clear}>تجاهل</Button>
         </div>
-      )}
-
-      {editingCompany && (
-        <CompanyEditor company={editingCompany} onCancel={() => setEditingCompany(null)}
-          onSaved={c => { setEditingCompany(null); qc.setQueryData<LetterheadCompany[]>(['letterhead-companies'], previous => [...(previous || []).filter(item => item.id !== c.id), c]); qc.invalidateQueries({ queryKey: ['letterhead-companies'] }); setCompanyId(c.id); setDraft(current => current?.company_id === c.id ? current : null); setQ(''); }} />
       )}
 
       {!company ? (
@@ -274,9 +416,9 @@ export default function Correspondence() {
           <span className="break-words font-semibold">{company.name}</span>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" disabled={!company} onClick={() => setEditingCompany(company!)}><Pencil className="h-4 w-4" />بيانات الشركة</Button>
-          <Button variant="outline" onClick={() => setEditingCompany({})}><Building2 className="h-4 w-4" />شركة جديدة</Button>
-          <Button variant="outline" disabled={!company} title="طباعة أوراق الترويسة الرسمية فارغة للكتابة عليها لاحقاً" onClick={() => company && print({ ...emptyLetter(company), company_id: company.id }, 'background')}><Printer className="h-4 w-4" />ترويسة فارغة</Button>
+          <Button variant="outline" onClick={() => setEditingCompany(company)}><LayoutTemplate className="h-4 w-4" />قالب المراسلة</Button>
+          <Button variant="outline" onClick={async () => { if (!draft || await closeDraft()) setEditingCompany({}); }}><Building2 className="h-4 w-4" />شركة جديدة</Button>
+          <Button variant="outline" title="طباعة أوراق مراسلات فارغة للكتابة عليها لاحقًا" onClick={() => print(emptyLetter(company), 'background')}><Printer className="h-4 w-4" />ورق مراسلات فارغ</Button>
         </div>
       </div>
 
@@ -296,15 +438,17 @@ export default function Correspondence() {
 
       {draft && company ? (
         <div className="grid grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-          <section className="min-w-0 space-y-4 rounded-2xl border border-border bg-card p-4 shadow-sm md:p-6">
-            <div className="flex items-center justify-between">
+          <section className="min-w-0 space-y-4 rounded-2xl border border-border bg-card p-4 shadow-sm md:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-4">
               <h2 className="flex items-center gap-2 font-bold"><FileText className="h-4 w-4 text-primary" />{draft.id ? `تعديل المراسلة ${draft.reference_number}` : 'مراسلة جديدة'}</h2>
               <div className="flex items-center gap-2">
                 {dirty && <span className="text-xs text-amber-700 dark:text-amber-400" title="محفوظة مؤقتاً على هذا الجهاز">● غير محفوظة</span>}
                 <Button variant="ghost" size="sm" onClick={closeDraft}><X className="h-4 w-4" />إغلاق</Button>
               </div>
             </div>
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-3 rounded-xl border border-border bg-muted/25 p-3 sm:p-4">
+              <h3 className="text-sm font-bold">بيانات المراسلة</h3>
+              <div className="grid gap-3 sm:grid-cols-2">
               <label className="space-y-1 text-sm">الرقم الإشاري <span className="text-xs text-muted-foreground">(قابل للتعديل)</span>
                 <div className="flex gap-1">
                   <Input dir="ltr" value={draft.reference_number} onChange={e => set({ reference_number: e.target.value })} className="min-w-0 flex-1 text-center font-bold tabular-nums" placeholder={`${company.reference_prefix || ''}1`} />
@@ -312,29 +456,33 @@ export default function Correspondence() {
                 </div>
               </label>
               <label className="space-y-1 text-sm">التاريخ<Input type="date" value={draft.letter_date} onChange={e => set({ letter_date: e.target.value })} /></label>
+              </div>
+              <label className="block space-y-1 text-sm">الموجَّه إليه<Input value={draft.recipient || ''} onChange={e => set({ recipient: e.target.value })} placeholder="السيد الأستاذ/ ... المحترم" /></label>
+              <label className="block space-y-1 text-sm">الموضوع<Input placeholder="اكتب عنوان المراسلة" value={draft.subject || ''} onChange={e => set({ subject: e.target.value })} /></label>
             </div>
-            <label className="block space-y-1 text-sm">الموجَّه إليه<Input value={draft.recipient || ''} onChange={e => set({ recipient: e.target.value })} placeholder="السيد الأستاذ/ ... المحترم" /></label>
-            <label className="block space-y-1 text-sm">التحية<Input value={draft.greeting || ''} onChange={e => set({ greeting: e.target.value })} /></label>
-            <label className="block space-y-1 text-sm">الموضوع<Input placeholder="اكتب عنوانًا واضحًا للمراسلة" value={draft.subject || ''} onChange={e => set({ subject: e.target.value })} /></label>
-            <div className="space-y-1.5 text-sm">
-              <div className="font-semibold">نص المراسلة</div>
+            <div className="space-y-3 text-sm">
+              <label className="block space-y-1 text-sm">التحية<Input value={draft.greeting || ''} onChange={e => set({ greeting: e.target.value })} /></label>
+              <h3 className="font-bold">نص المراسلة</h3>
               <LetterBodyEditor key={draft.id || 'new'} value={draft.body} onChange={body => set({ body })} font={company.font_family}
                 companyNames={[company.name, ...companies.map(c => c.name)]}
                 onLetter={parts => { const prev = draft; set(Object.fromEntries(Object.entries(parts).filter(([k, v]) => k === 'body' || v)) as Partial<Letter>); return () => setDraft(prev); }} />
+              <label className="block space-y-1 text-sm">الختام<Input value={draft.closing || ''} onChange={e => set({ closing: e.target.value })} /></label>
             </div>
-            <label className="block space-y-1 text-sm">الختام<Input value={draft.closing || ''} onChange={e => set({ closing: e.target.value })} /></label>
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-3 rounded-xl border border-border bg-muted/25 p-3 sm:p-4">
+              <h3 className="text-sm font-bold">التوقيع والختم</h3>
+              <div className="grid gap-3 sm:grid-cols-2">
               <label className="space-y-1 text-sm">الموقِّع<Input value={draft.signer_name || ''} onChange={e => set({ signer_name: e.target.value })} /></label>
               <label className="space-y-1 text-sm">الصفة<Input value={draft.signer_title || ''} onChange={e => set({ signer_title: e.target.value })} /></label>
-            </div>
-            <div className="flex flex-wrap gap-4 rounded-lg bg-muted/40 p-2.5 text-sm">
+              </div>
+              <div className="flex flex-wrap gap-4 text-sm">
               <label className={cn('flex items-center gap-2', !company.stamp_url && 'opacity-50')} title={company.stamp_url ? '' : 'ارفع صورة الختم من بيانات الشركة'}>
                 <Switch disabled={!company.stamp_url} checked={draft.with_stamp !== false && !!company.stamp_url} onCheckedChange={v => set({ with_stamp: v })} />مختومة (الختم)
               </label>
               <label className={cn('flex items-center gap-2', !company.signature_url && 'opacity-50')} title={company.signature_url ? '' : 'ارفع صورة التوقيع من بيانات الشركة'}>
                 <Switch disabled={!company.signature_url} checked={draft.with_signature !== false && !!company.signature_url} onCheckedChange={v => set({ with_signature: v })} />صورة التوقيع
               </label>
-              {(!company.stamp_url || !company.signature_url) && <button type="button" className="text-xs text-primary underline-offset-2 hover:underline" onClick={() => setEditingCompany(company)}>رفع الختم/التوقيع من بيانات الشركة</button>}
+              {(!company.stamp_url || !company.signature_url) && <button type="button" className="text-xs text-primary underline-offset-2 hover:underline" onClick={() => { setEditAssets(true); setEditingCompany(company); }}>رفع الختم أو التوقيع</button>}
+              </div>
             </div>
             <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-3">
               <Button variant="outline" disabled={saving} onClick={() => save(false)}>{saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}حفظ</Button>
@@ -374,7 +522,7 @@ export default function Correspondence() {
             : !list.length ? <div className="flex flex-col items-center rounded-2xl border border-dashed border-primary/30 bg-card px-5 py-14 text-center">
               <span className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-primary/10 text-primary"><Mail className="h-8 w-8" /></span>
               <h3 className="text-lg font-bold">{q.trim() ? 'لا توجد نتائج مطابقة' : company ? 'ابدأ مراسلتك الأولى' : 'أضف شركتك للبدء'}</h3>
-              <p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">{q.trim() ? 'جرّب رقمًا إشاريًا أو اسم مستلم أو موضوعًا آخر.' : company ? 'أنشئ خطابًا رسميًا بترويسة شركتك، مع معاينة مباشرة قبل الطباعة.' : 'أدخل بيانات الشركة وشعارها لتجهيز ترويسة مراسلاتك الرسمية.'}</p>
+              <p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">{q.trim() ? 'جرّب رقمًا إشاريًا أو اسم مستلم أو موضوعًا آخر.' : company ? 'أنشئ مراسلة بهوية شركتك وراجعها قبل الطباعة.' : 'أدخل بيانات الشركة وشعارها لتجهيز قالب مراسلاتك.'}</p>
               <Button className="mt-5" variant={q.trim() ? 'outline' : 'default'} onClick={() => q.trim() ? setQ('') : company ? open(emptyLetter(company, allLetters)) : setEditingCompany({})}>{q.trim() ? <X className="h-4 w-4" /> : <FilePlus2 className="h-4 w-4" />}{q.trim() ? 'مسح البحث' : company ? 'إنشاء مراسلة' : 'إضافة شركة'}</Button>
             </div>
             : (

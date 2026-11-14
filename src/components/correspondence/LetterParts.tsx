@@ -5,9 +5,9 @@ import { ChevronDown, Printer } from 'lucide-react';
 import { PRINT_MODE_LABELS, type LetterPrintMode } from '@/services/correspondence';
 
 export const MODE_HINT: Record<LetterPrintMode, string> = {
-  full: 'الترويسة والكتابة معاً على ورق أبيض',
-  background: 'الترويسة فقط لتجهيز أوراق رسمية مطبوعة مسبقاً',
-  text: 'الكتابة فقط فوق ورقة مطبوعة الترويسة — اطبع بمقياس 100% وبدون هوامش',
+  full: 'القالب ونص المراسلة على ورق أبيض',
+  background: 'قالب المراسلة لتجهيز أوراق رسمية فارغة',
+  text: 'نص المراسلة على ورق رسمي مطبوع مسبقًا. اضبط المقياس على 100% والهوامش على صفر.',
 };
 
 /** زر طباعة بثلاثة أوضاع */
