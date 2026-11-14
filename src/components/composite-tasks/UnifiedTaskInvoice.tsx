@@ -2380,7 +2380,8 @@ export function UnifiedTaskInvoice({
   tfoot { display: table-footer-group !important; page-break-inside: avoid !important; break-inside: avoid !important; }
   tfoot tr { display: table-row !important; }
   img { page-break-inside: avoid !important; break-inside: avoid !important; }
-  td img { position: relative; z-index: 1; max-width: 100% !important; height: auto !important; object-fit: contain !important; }
+  td img:not(.invoice-fit-photo) { position: relative; z-index: 1; max-width: 100% !important; height: auto !important; object-fit: contain !important; }
+  td img.invoice-fit-photo { position: relative; z-index: 1; width: auto !important; max-width: 100% !important; object-fit: contain !important; margin: 0 auto !important; }
   td:has(img) { background-color: #fff !important; }
 
   /* Keep each billboard tbody together without chaining them to adjacent elements */
@@ -2796,7 +2797,7 @@ export function UnifiedTaskInvoice({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[94dvh] w-[calc(100vw-1rem)] max-w-[96vw] flex-col overflow-hidden p-0 xl:max-w-7xl">
+      <DialogContent className="flex h-[94dvh] w-[calc(100vw-1rem)] max-w-[96vw] flex-col overflow-hidden bg-background text-foreground p-0 xl:max-w-7xl">
         <DialogHeader className="shrink-0 border-b border-primary/15 bg-card/95 p-3 backdrop-blur-xl sm:p-4">
           <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
             <div className="flex min-w-0 items-center gap-3">
@@ -2825,7 +2826,7 @@ export function UnifiedTaskInvoice({
                       checked={showServiceBreakdown}
                       onCheckedChange={setShowServiceBreakdown}
                     />
-                    <Label htmlFor={`${controlId}-showServiceBreakdown`} className="text-xs sm:text-sm cursor-pointer">
+                    <Label htmlFor={`${controlId}-showServiceBreakdown`} className="text-foreground text-xs sm:text-sm cursor-pointer">
                       <span className="hidden sm:inline">تفصيل الطباعة والتركيب</span>
                       <span className="sm:hidden">تفصيل</span>
                     </Label>
@@ -2837,7 +2838,7 @@ export function UnifiedTaskInvoice({
                         checked={showPriceDetails}
                         onCheckedChange={setShowPriceDetails}
                       />
-                      <Label htmlFor={`${controlId}-showPriceDetails`} className="text-xs sm:text-sm cursor-pointer">
+                      <Label htmlFor={`${controlId}-showPriceDetails`} className="text-foreground text-xs sm:text-sm cursor-pointer">
                         <span className="hidden sm:inline">تفاصيل السعر</span>
                         <span className="sm:hidden">السعر</span>
                       </Label>
@@ -2855,7 +2856,7 @@ export function UnifiedTaskInvoice({
                         }
                       }}
                     />
-                    <Label htmlFor={`${controlId}-showInstalledImages`} className="text-xs sm:text-sm cursor-pointer">
+                    <Label htmlFor={`${controlId}-showInstalledImages`} className="text-foreground text-xs sm:text-sm cursor-pointer">
                       <span className="hidden sm:inline">صور التركيب</span>
                       <span className="sm:hidden">التركيب</span>
                     </Label>
@@ -2869,7 +2870,7 @@ export function UnifiedTaskInvoice({
                         checked={showBackFaceImages}
                         onCheckedChange={setShowBackFaceImages}
                       />
-                      <Label htmlFor={`${controlId}-showBackFaceImages`} className="text-xs sm:text-sm cursor-pointer">
+                      <Label htmlFor={`${controlId}-showBackFaceImages`} className="text-foreground text-xs sm:text-sm cursor-pointer">
                         <span className="hidden sm:inline">الوجه الخلفي</span>
                         <span className="sm:hidden">خلفي</span>
                       </Label>
@@ -2879,7 +2880,7 @@ export function UnifiedTaskInvoice({
               )}
               {invoiceType === 'installation_team' && Object.keys(installationTeamBuckets).length > 1 && (
                 <div className="flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-border/35 bg-background/60 px-2.5">
-                  <Label className="text-xs sm:text-sm">الفرقة</Label>
+                  <Label className="text-foreground text-xs sm:text-sm">الفرقة</Label>
                   <Select value={selectedInstallationTeam} onValueChange={handleInstallationTeamChange}>
                     <SelectTrigger className="h-8 w-[140px] cursor-pointer text-xs sm:w-[220px]">
                       <SelectValue placeholder="اختر الفرقة" />
@@ -2901,7 +2902,7 @@ export function UnifiedTaskInvoice({
                     checked={showCosts}
                     onCheckedChange={setShowCosts}
                   />
-                  <Label htmlFor={`${controlId}-showCosts`} className="text-xs sm:text-sm cursor-pointer flex items-center gap-1">
+                  <Label htmlFor={`${controlId}-showCosts`} className="text-foreground text-xs sm:text-sm cursor-pointer flex items-center gap-1">
                     {showCosts ? <Eye className="h-3 w-3 sm:h-4 sm:w-4" /> : <EyeOff className="h-3 w-3 sm:h-4 sm:w-4" />}
                     <span className="hidden sm:inline">{showCosts ? 'إظهار التكلفة' : 'إخفاء التكلفة'}</span>
                     <span className="sm:hidden">التكلفة</span>
@@ -2916,7 +2917,7 @@ export function UnifiedTaskInvoice({
                     checked={showTasksBreakdown}
                     onCheckedChange={setShowTasksBreakdown}
                   />
-                  <Label htmlFor={`${controlId}-showTasksBreakdown`} className="text-xs sm:text-sm cursor-pointer">
+                  <Label htmlFor={`${controlId}-showTasksBreakdown`} className="text-foreground text-xs sm:text-sm cursor-pointer">
                     <span className="hidden sm:inline">تفصيل المهام</span>
                     <span className="sm:hidden">التفصيل</span>
                   </Label>
@@ -2929,7 +2930,7 @@ export function UnifiedTaskInvoice({
                   checked={showSignatureSection}
                   onCheckedChange={setShowSignatureSection}
                 />
-                <Label htmlFor={`${controlId}-showSignatureSection`} className="text-xs sm:text-sm cursor-pointer">
+                <Label htmlFor={`${controlId}-showSignatureSection`} className="text-foreground text-xs sm:text-sm cursor-pointer">
                   <span className="hidden sm:inline">الختم والتوقيع</span>
                   <span className="sm:hidden">التوقيع</span>
                 </Label>
@@ -2941,7 +2942,7 @@ export function UnifiedTaskInvoice({
                   checked={hideReprintLabels}
                   onCheckedChange={setHideReprintLabels}
                 />
-                <Label htmlFor={`${controlId}-hideReprintLabels`} className="text-xs sm:text-sm cursor-pointer">
+                <Label htmlFor={`${controlId}-hideReprintLabels`} className="text-foreground text-xs sm:text-sm cursor-pointer">
                   <span className="hidden sm:inline">إخفاء عبارات إعادة الطباعة</span>
                   <span className="sm:hidden">إخفاء إعادة</span>
                 </Label>
@@ -3448,10 +3449,11 @@ export function UnifiedTaskInvoice({
                                           {displayImage ? (
                                             <img
                                               src={displayImage}
+                                              className="invoice-fit-photo"
                                               alt={item.face === 'a' ? "صورة الوجه الأمامي" : "صورة الوجه الخلفي"}
                                               style={{
-                                                width: '100%', height: '42px', maxHeight: '46px',
-                                                objectFit: 'cover', borderRadius: '4px',
+                                                width: 'auto', maxWidth: '100%', height: '46px',
+                                                objectFit: 'contain', borderRadius: '4px',
                                                 border: '1px solid #cbd5e1', boxShadow: '0 1px 2px rgba(0,0,0,0.06)',
                                                 display: 'block', margin: '0 auto',
                                               }}
@@ -3463,7 +3465,6 @@ export function UnifiedTaskInvoice({
                                         </td>
                                       );
                                     } else if (isFirst) {
-                                      const cellH = faceCount > 1 ? '68px' : '44px';
                                       const maxCellH = faceCount > 1 ? '72px' : '48px';
 
                                       return (
@@ -3471,10 +3472,11 @@ export function UnifiedTaskInvoice({
                                           {photoA ? (
                                             <img
                                               src={photoA}
+                                              className="invoice-fit-photo"
                                               alt={isOriginal ? "صورة التركيب الأصلي" : (showInstalledImages ? "صورة التركيب" : "صورة اللوحة")}
                                               style={{
-                                                width: '100%', height: cellH, maxHeight: maxCellH,
-                                                objectFit: 'cover', borderRadius: '4px',
+                                                width: 'auto', maxWidth: '100%', height: maxCellH,
+                                                objectFit: 'contain', borderRadius: '4px',
                                                 border: '1px solid #cbd5e1', boxShadow: '0 1px 3px rgba(0,0,0,0.08)',
                                                 display: 'block', margin: '0 auto',
                                               }}
@@ -3852,12 +3854,14 @@ export function UnifiedTaskInvoice({
                                     return displayImage ? (
                                       <img
                                         src={displayImage}
+                                        className="invoice-fit-photo"
                                         alt={showInstalledImages && installedImageA ? "صورة التركيب" : "صورة اللوحة"}
                                         style={{
-                                          width: '100%',
-                                          maxHeight: '80px',
-                                          height: 'auto',
+                                          width: 'auto',
+                                          maxWidth: '100%',
+                                          height: '80px',
                                           objectFit: 'contain',
+                                          margin: '0 auto',
                                           borderRadius: '0',
                                           border: 'none',
                                           outline: 'none',
