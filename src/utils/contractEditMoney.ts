@@ -37,11 +37,14 @@ export function allocateMoney(total: number, weights: number[]): number[] {
 }
 
 export function validateContractInstallments(rows: Array<{ amount: number; dueDate: string }>, total: number): string | null {
-  if (!rows.length) return 'يجب إضافة دفعة واحدة على الأقل';
+  const totalCents = Math.round((Number(total) || 0) * 100);
+  if (!rows.length) {
+    return totalCents === 0 ? null : 'يجب إضافة دفعة واحدة على الأقل';
+  }
   if (rows.some(r => !Number.isFinite(Number(r.amount)) || Number(r.amount) < 0 || !/^\d{4}-\d{2}-\d{2}$/.test(r.dueDate) || !Number.isFinite(Date.parse(r.dueDate)))) {
     return 'راجع مبالغ الدفعات وتواريخ استحقاقها';
   }
-  if (Math.round(rows.reduce((s, r) => s + Number(r.amount), 0) * 100) !== Math.round(total * 100)) {
+  if (Math.round(rows.reduce((s, r) => s + Number(r.amount), 0) * 100) !== totalCents) {
     return 'مجموع الدفعات لا يساوي إجمالي العقد؛ أعد توزيع الدفعات قبل الحفظ';
   }
   return null;

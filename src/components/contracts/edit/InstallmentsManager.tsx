@@ -215,7 +215,12 @@ export function InstallmentsManager({
   React.useEffect(() => {
     const previous = previousScheduleInputs.current;
     previousScheduleInputs.current = { total: finalTotal, start: startDate, end: endDate };
-    if (!autoCalculate || finalTotal <= 0 || !startDate || !installments.length) return;
+    if (!autoCalculate || !startDate || !installments.length) return;
+    if (previous.total > 0 && finalTotal <= 0) {
+      onClearAll?.();
+      return;
+    }
+    if (finalTotal <= 0) return;
     // Loading a saved contract is not a request to replace its saved schedule.
     if (!previous.start || previous.total <= 0) return;
     if (Math.abs(previous.total - finalTotal) < 0.01 && previous.start === startDate && previous.end === endDate) return;
@@ -1243,22 +1248,52 @@ export function InstallmentsManager({
             </div>
           </div>
           
+          {finalTotal <= 0 && installments.length === 0 && (
+            <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 text-xs flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 flex-shrink-0" />
+              <span>قيمة العقد 0 د.ل — بدون دفعات (لا يتطلب جدول سداد ويمكن الحفظ مباشرة).</span>
+            </div>
+          )}
+
           {!isBalanced && installments.length > 0 && (
             <div className="space-y-2 mt-2">
-              <div className="p-2 rounded-lg bg-destructive/10 border border-destructive/30 text-destructive text-sm flex items-center gap-2">
-                <AlertCircle className="h-4 w-4 flex-shrink-0" />
-                <span>تحذير: لن يتم حفظ العقد حتى تتساوى الدفعات مع الإجمالي!</span>
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleDistribute}
-                className="w-full border-amber-500/50 text-amber-600 hover:bg-amber-500/10"
-              >
-                <Calculator className="h-4 w-4 mr-2" />
-                إعادة التوزيع تلقائياً
-              </Button>
+              {finalTotal <= 0 ? (
+                <>
+                  <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-400 text-xs flex items-center gap-2">
+                    <AlertCircle className="h-4 w-4 flex-shrink-0" />
+                    <span>قيمة العقد 0 د.ل — سيتم مسح الدفعات تلقائياً عند الحفظ (بدون دفعات).</span>
+                  </div>
+                  {onClearAll && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={onClearAll}
+                      className="w-full border-amber-500/50 text-amber-600 hover:bg-amber-500/10"
+                    >
+                      <Trash2 className="h-4 w-4 mr-2" />
+                      مسح الدفعات (بدون دفعات)
+                    </Button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="p-2 rounded-lg bg-destructive/10 border border-destructive/30 text-destructive text-sm flex items-center gap-2">
+                    <AlertCircle className="h-4 w-4 flex-shrink-0" />
+                    <span>تحذير: لن يتم حفظ العقد حتى تتساوى الدفعات مع الإجمالي!</span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleDistribute}
+                    className="w-full border-amber-500/50 text-amber-600 hover:bg-amber-500/10"
+                  >
+                    <Calculator className="h-4 w-4 mr-2" />
+                    إعادة التوزيع تلقائياً
+                  </Button>
+                </>
+              )}
             </div>
           )}
         </div>

@@ -23,9 +23,13 @@ describe('Contract editing: monetary round trips', () => {
     expect(allocateMoney(1, [0, 0])).toEqual([0.5, 0.5]);
     expect(() => allocateMoney(NaN, [1])).toThrow();
   });
-  it('requires exact installment totals and valid nonnegative amounts', () => {
+  it('requires exact installment totals and allows empty installments when contract total is 0', () => {
     const row = { amount: 10, dueDate: '2026-09-08' };
     expect(validateContractInstallments([row], 10)).toBeNull();
+    expect(validateContractInstallments([], 0)).toBeNull();
+    expect(validateContractInstallments([{ ...row, amount: 0 }], 0)).toBeNull();
+    expect(validateContractInstallments([], 10)).not.toBeNull();
+    expect(validateContractInstallments([row], 0)).not.toBeNull();
     expect(validateContractInstallments([row], 10.01)).not.toBeNull();
     expect(validateContractInstallments([{ ...row, amount: NaN }], 10)).not.toBeNull();
     expect(validateContractInstallments([{ ...row, amount: -1 }], -1)).not.toBeNull();

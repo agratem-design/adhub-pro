@@ -9,6 +9,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { calculateTotalRemainingDebt, filterCompositeRelatedPrintedInvoices } from '@/components/billing/BillingUtils';
+import { computeFriendRentalsWithEffectiveUsed } from '@/lib/canonicalCustomerLedger';
 
 export interface CustomerFinancialData {
   // إجمالي الديون (العقود + الفواتير + أوامر العمل + الديون السابقة)
@@ -152,7 +153,7 @@ async function fetchCustomerFinancials(customerId: string): Promise<Omit<Custome
   if (customerRes.data?.linked_friend_company_id) {
     const [friendCompanyRes, rentalsRes] = await Promise.all([
       supabase.from('friend_companies').select('name').eq('id', customerRes.data.linked_friend_company_id).maybeSingle(),
-      supabase.from('friend_billboard_rentals').select('*').eq('friend_company_id', customerRes.data.linked_friend_company_id),
+      supabase.from('friend_billboard_rentals').select('*, billboards:billboard_id(Billboard_Name)').eq('friend_company_id', customerRes.data.linked_friend_company_id),
     ]);
 
     if (friendCompanyRes.data) {
@@ -168,23 +169,20 @@ async function fetchCustomerFinancials(customerId: string): Promise<Omit<Custome
   let friendRentalTotal = 0;
 
   // 1. إضافة من جدول friend_billboard_rentals
-  dbFriendRentals.forEach((rental) => {
-    const rentalCost = Number(rental.friend_rental_cost) || Number(rental.customer_rental_price) || 0;
-    const usedAsPayment = Number(rental.used_as_payment) || 0;
-    const remainingAmount = Math.max(0, rentalCost - usedAsPayment);
+  computeFriendRentalsWithEffectiveUsed(dbFriendRentals, payments).forEach(({ rental, remainingAmount }) => {
+    const contractNum = Number(rental.contract_number);
+    const startDate = rental.start_date || '';
+    const billboardId = rental.billboard_id;
+
+    if (contractNum && billboardId) {
+      addedFriendBillboardRentals.add(`${Number(contractNum)}_${String(billboardId).trim()}`);
+    }
+    if (contractNum && !isNaN(contractNum)) {
+      addedFriendRentalGroups.add(`${contractNum}_${startDate}`);
+    }
 
     if (remainingAmount > 0) {
       friendRentalTotal += remainingAmount;
-      const contractNum = Number(rental.contract_number);
-      const startDate = rental.start_date || '';
-      const billboardId = rental.billboard_id;
-
-      if (contractNum && billboardId) {
-        addedFriendBillboardRentals.add(`${Number(contractNum)}_${String(billboardId).trim()}`);
-      }
-      if (contractNum && !isNaN(contractNum)) {
-        addedFriendRentalGroups.add(`${contractNum}_${startDate}`);
-      }
     }
   });
 

@@ -2705,7 +2705,13 @@ export default function ContractEdit() {
   };
 
   const distributeByDurationPeriods = React.useCallback((count: number) => {
-    if (finalTotal <= 0) {
+    if (money(finalTotal) === 0) {
+      setInstallments([]);
+      setInstallmentsLoaded(false);
+      toast.info('قيمة العقد 0 د.ل — تم ضبط العقد بدون دفعات');
+      return;
+    }
+    if (finalTotal < 0) {
       toast.info('لا يمكن توزيع الدفعات بدون إجمالي صحيح');
       return;
     }
@@ -2803,7 +2809,13 @@ export default function ContractEdit() {
   }) => {
     const { firstPayment, firstPaymentType, interval, numPayments, lastPaymentDate, firstPaymentDate, firstAtSigning = true } = config;
     
-    if (finalTotal <= 0) {
+    if (money(finalTotal) === 0) {
+      setInstallments([]);
+      setInstallmentsLoaded(false);
+      toast.info('قيمة العقد 0 د.ل — تم ضبط العقد بدون دفعات');
+      return;
+    }
+    if (finalTotal < 0) {
       toast.info('لا يمكن توزيع الدفعات بدون إجمالي صحيح');
       return;
     }
@@ -3000,8 +3012,8 @@ export default function ContractEdit() {
     toast.success(`تم تطبيق التوزيع غير المتساوي: ${payments.length} دفعات`);
   }, []);
 
-  const validateInstallments = () => {
-    const message = validateContractInstallments(installments, finalTotal);
+  const validateInstallments = (rows = installments) => {
+    const message = validateContractInstallments(rows, finalTotal);
     return { isValid: !message, message: message || '' };
   };
 
@@ -3030,7 +3042,15 @@ export default function ContractEdit() {
       if (discountAmount < historicalDiscount || discountAmount > combinedDiscountBase) { toast.error('الخصم يتجاوز قيمة الإيجار القابلة للخصم أو يلغي خصماً تاريخياً محفوظاً'); return; }
       const pendingSwapError = validatePendingSwaps(pendingSwaps, selected);
       if (pendingSwapError) { setWorkspaceSection('boards'); toast.error(pendingSwapError); return; }
-      const validation = validateInstallments();
+      // عند جعل قيمة العقد صفراً تُعتمد الحالة «بدون دفعات» تلقائياً دون إجبار المستخدم على مسح الدفعات السابقة يدوياً
+      const effectiveInstallments =
+        money(finalTotal) === 0 && installments.some((inst) => Math.abs(Number(inst?.amount ?? 0)) > 0.001)
+          ? []
+          : installments;
+      if (effectiveInstallments !== installments) {
+        setInstallments([]);
+      }
+      const validation = validateInstallments(effectiveInstallments);
       if (!validation.isValid) {
         toast.error(validation.message);
         return;
@@ -3087,7 +3107,7 @@ export default function ContractEdit() {
 
       // ✅ CORRECTED: Fixed calculation structure for database storage
       // ✅ Installments: احفظ نوع/وصف/تاريخ كل دفعة لضمان ظهورها في الطباعة
-      const installmentsForSaving = (installments || []).map((inst, idx) => {
+      const installmentsForSaving = (effectiveInstallments || []).map((inst, idx) => {
         // ✅ NEW: الدفعة الأولى "عند التوقيع"، الثانية "عند التركيب"
         const defaultPaymentType = idx === 0 ? 'عند التوقيع' : (idx === 1 ? 'عند التركيب' : 'شهري');
         const paymentType = String(inst?.paymentType || '').trim() || defaultPaymentType;
@@ -3228,8 +3248,10 @@ export default function ContractEdit() {
       (updates as any).friend_rental_operating_fee_enabled = friendRentalOperatingFeeEnabled;
       (updates as any).friend_rental_operating_fee_rate = friendRentalOperatingFeeRate;
 
-      // Also save individual payments for backward compatibility
-      if (installmentsForSaving.length > 0) updates['Payment 1'] = { amount: installmentsForSaving[0]?.amount || 0, type: installmentsForSaving[0]?.paymentType || 'عند التوقيع' };
+      // Also save individual payments for backward compatibility (and clear Payment 1 when zero-total has no installments)
+      updates['Payment 1'] = installmentsForSaving.length > 0
+        ? { amount: installmentsForSaving[0]?.amount || 0, type: installmentsForSaving[0]?.paymentType || 'عند التوقيع' }
+        : null;
       updates['Payment 2'] = String(installmentsForSaving[1]?.amount || 0);
       updates['Payment 3'] = String(installmentsForSaving[2]?.amount || 0);
 
@@ -3373,6 +3395,7 @@ export default function ContractEdit() {
   const pendingBillboardChanges = addedSinceBaseline.length > 0 || removedSinceBaseline.length > 0;
   const zeroPricedAddedNames = addedSinceBaseline
     .filter((id) => {
+      if (billboardPriceOverrides[id] !== undefined) return false;
       const row: any = unifiedPricingByBillboard.get(id);
       return row && !row.isReplacement && Number(row.baseRentalPrice || 0) <= 0;
     })
@@ -3413,7 +3436,7 @@ export default function ContractEdit() {
     { key: 'boards', label: 'لوحات العقد', hint: `${selected.length} لوحة`, icon: CeIconBoards },
     { key: 'catalog', label: 'إضافة لوحات', hint: 'بحث وخريطة', icon: CeIconAdd },
     { key: 'pricing', label: 'الأسعار والدفعات', hint: `${finalTotal.toLocaleString('ar-LY')} ${ceCurrency}`, icon: CeIconMoney },
-    { key: 'payments', label: 'توزيع الدفعات', hint: `${installments.length} دفعات`, icon: CeIconMoney },
+    { key: 'payments', label: 'توزيع الدفعات', hint: money(finalTotal) === 0 && installments.length === 0 ? 'بدون دفعات' : `${installments.length} دفعات`, icon: CeIconMoney },
     { key: 'friends', label: 'إيجارات الشركات', hint: 'لوحات صديقة', icon: CeIconFriends },
     { key: 'designs', label: 'التصاميم والخريطة', hint: 'تصاميم اللوحات', icon: CeIconDesign },
     { key: 'addenda', label: 'ملاحق العقد', hint: 'الإضافات بعد التركيب', icon: FileText },
@@ -3872,7 +3895,13 @@ export default function ContractEdit() {
             )}
 
             </div>
-            <ContractAddenda contractNumber={Number(contractNumber)} refreshKey={reloadKey} onPrint={handlePrintAmendment} onAdd={() => setWorkspaceSection('catalog')} />
+            <ContractAddenda
+              contractNumber={Number(contractNumber)}
+              refreshKey={reloadKey}
+              billboardNames={Object.fromEntries(billboards.map(b => [String((b as any).ID ?? (b as any).id), String((b as any).Billboard_Name || (b as any).name || (b as any).ID || (b as any).id)]))}
+              onPrint={handlePrintAmendment}
+              onAdd={() => setWorkspaceSection('catalog')}
+            />
             </div>
  {/* اختيار اللوحات مع الخريطة */}
             {createPortal(
@@ -4102,7 +4131,7 @@ export default function ContractEdit() {
               />
             </EditGroup>
 
-            <EditGroup id="contract-payments" title="الدفعات" description="جدول السداد يجب أن يطابق إجمالي العقد">
+            <EditGroup id="contract-payments" title="الدفعات" description={money(finalTotal) === 0 ? 'قيمة العقد 0 د.ل — بدون دفعات' : 'جدول السداد يجب أن يطابق إجمالي العقد'}>
             <InstallmentsManager
               savedPeriodTemplate={installmentPeriodTemplate}
               onPeriodTemplateChange={setInstallmentPeriodTemplate}

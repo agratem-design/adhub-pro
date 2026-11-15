@@ -16,6 +16,9 @@ export async function saveContractEditAtomic(contractNumber: string, updates: Re
     if (error.message?.includes('CONTRACT_VERSION_CONFLICT')) throw new Error('تغيّر العقد منذ فتح الصفحة. أعد تحميله قبل الحفظ.');
     if (error.code === 'PGRST202') throw new Error('يلزم تطبيق تحديث قاعدة البيانات الخاص بحفظ العقود قبل استخدام الحفظ الجديد.');
     if (error.message?.includes('INSTALLED_BILLBOARD_REQUIRES_PAUSE')) throw new Error('اللوحة مركبة؛ استخدم الإيقاف لحفظ تكاليف التركيب والطباعة على الزبون.');
+    if (error.message?.includes('INVALID_INSTALLMENTS')) throw new Error('بيانات الدفعات غير صالحة.');
+    if (error.message?.includes('INSTALLMENTS_MISMATCH')) throw new Error('مجموع الدفعات لا يساوي إجمالي العقد.');
+    if (error.message?.includes('INVALID_TOTAL')) throw new Error('إجمالي العقد غير صالح.');
     throw new Error(error.message || error.code || 'فشل حفظ التعديلات');
   }
   const custName = (updates['Customer Name'] ?? updates.customer_name) as string | undefined;

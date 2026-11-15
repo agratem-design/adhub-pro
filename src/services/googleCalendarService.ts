@@ -28,7 +28,7 @@ export interface GoogleCalendarEvent {
   allDay: boolean;
   alertTime?: string; // e.g. '12:00'
   location?: string;
-  contractNumber?: number;
+  contractNumber?: number | string;
   invoiceNumber?: string;
   /** عنوان الفاتورة إن وُجد (invoice_name) */
   invoiceName?: string;

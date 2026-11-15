@@ -51,6 +51,16 @@ const greet = (name?: string) => `السلام عليكم ورحمة الله و
 const daysAr = (n: number) => n === 1 ? 'يوم واحد' : n === 2 ? 'يومان' : n <= 10 ? `${n} أيام` : `${n} يوماً`;
 const overdueText = (e: GoogleCalendarEvent) => e.isOverdue ? ` (متأخرة ${daysAr(e.daysRemainingOrOverdue)})` : e.daysRemainingOrOverdue === 0 ? ' (اليوم)' : '';
 const dateCaption = (e: GoogleCalendarEvent) => e.type === 'invoice' ? 'تاريخ الفاتورة' : e.type === 'contract_end' ? 'تاريخ الانتهاء' : e.type === 'contract_start' ? 'تاريخ البدء' : 'تاريخ الاستحقاق';
+const formatContractRef = (contractNumber?: number | string | null) => {
+  if (!contractNumber) return '';
+  const s = String(contractNumber).trim();
+  if (s.includes(',')) {
+    const parts = s.split(',').map(p => p.trim()).filter(Boolean);
+    return ` — عقود #${parts.join('، #')}`;
+  }
+  return ` — عقد #${s}`;
+};
+
 /** عنوان البند في رسالة الزبون */
 const messageTitle = (e: GoogleCalendarEvent) => {
   const ad = e.adType && e.type !== 'invoice' ? ` (${e.adType})` : '';
@@ -60,7 +70,7 @@ const messageTitle = (e: GoogleCalendarEvent) => {
 };
 /** عنوان الفاتورة في رسالة الزبون بدون رقمها: الخدمة الفعلية من البنود إن عُرفت، ثم عنوان الفاتورة */
 const invoiceMessageTitle = (e: GoogleCalendarEvent) => {
-  const contract = e.contractNumber ? ` — عقد #${e.contractNumber}` : '';
+  const contract = formatContractRef(e.contractNumber);
   const ad = e.adType ? ` (${e.adType})` : '';
   const base = e.invoiceName ? (e.invoiceName.startsWith('فاتورة') ? e.invoiceName : `فاتورة «${e.invoiceName}»`)
     : e.serviceLabel ? `فاتورة ${e.serviceLabel}`
@@ -78,7 +88,7 @@ export function alertLabel(e: GoogleCalendarEvent): string {
     case 'contract_start': return `بدء عقد #${e.contractNumber}${ad}`;
     default: {
       const num = e.invoiceNumber ? ` رقم ${e.invoiceNumber}` : '';
-      const contract = e.contractNumber ? ` — عقد #${e.contractNumber}` : '';
+      const contract = formatContractRef(e.contractNumber);
       if (e.invoiceName?.startsWith('فاتورة')) return `${e.invoiceName}${num}${contract}`;
       return (e.invoiceName ? `فاتورة «${e.invoiceName}»${num}` : `فاتورة${num}`) + contract;
     }
@@ -107,36 +117,42 @@ function messageFor(e: GoogleCalendarEvent): string {
  */
 function buildTaskInvoiceEvents(customers: CustomerAccountOverdue[]): GoogleCalendarEvent[] {
   const today = new Date(); today.setHours(0, 0, 0, 0);
-  const build = (o: { id: string; tag: string; number: string; name: string; date: string; customerId?: string | null; customerName?: string | null; amount: number; contract?: number | null; adType?: string }): GoogleCalendarEvent | null => {
+  const build = (o: { id: string; tag: string; number: string; name: string; date: string; customerId?: string | null; customerName?: string | null; amount: number; contract?: number | string | null; adType?: string }): GoogleCalendarEvent | null => {
     if (o.amount <= 0.5 || !o.date || !Number.isFinite(Date.parse(o.date))) return null;
     const d = new Date(o.date); d.setHours(0, 0, 0, 0);
     const diff = Math.ceil((today.getTime() - d.getTime()) / 86_400_000);
+    const contractDesc = o.contract
+      ? (String(o.contract).includes(',') ? `أرقام العقود: #${String(o.contract).split(',').join('، #')}` : `رقم العقد: #${o.contract}`)
+      : '';
     return {
       id: o.id, tag: o.tag, type: 'invoice', title: `${o.name}: ${o.customerName || ''} - ${fmt(o.amount)}`,
-      description: [`${o.name}${o.number ? ` رقم ${o.number}` : ''}`, `العميل: ${o.customerName || ''}`, o.contract ? `رقم العقد: #${o.contract}` : '', `المبلغ المتبقي: ${fmt(o.amount)}`].filter(Boolean).join('\n'),
+      description: [`${o.name}${o.number ? ` رقم ${o.number}` : ''}`, `العميل: ${o.customerName || ''}`, contractDesc, `المبلغ المتبقي: ${fmt(o.amount)}`].filter(Boolean).join('\n'),
       startDate: o.date.slice(0, 10), allDay: false,
       invoiceNumber: o.number, invoiceName: o.name, customerId: o.customerId, customerName: o.customerName || 'عميل غير محدد',
       contractNumber: o.contract ?? undefined, adType: o.adType || undefined, amount: o.amount, daysRemainingOrOverdue: diff, isOverdue: diff > 0, isContractActive: true,
       statusText: diff > 0 ? `متأخرة ${diff} يوم` : 'حديثة',
     };
   };
-  const firstContract = (s: string | null) => {
-    const n = Number(String(s || '').split(',')[0]);
-    return Number.isFinite(n) && n > 0 ? n : null;
+  const cleanContract = (s: string | null) => {
+    if (!s) return null;
+    const parts = String(s).split(',').map(p => p.trim()).filter(Boolean);
+    if (!parts.length) return null;
+    if (parts.length === 1 && !isNaN(Number(parts[0]))) return Number(parts[0]);
+    return parts.join(',');
   };
   const events = customers.flatMap(c => c.invoices).map(inv => {
     if (inv.type === 'printed') {
       return build({
         id: `pinv-${inv.invoiceId}`, tag: `[ADHUB:PINV:${inv.invoiceId}]`, number: inv.invoiceNumber || '', name: 'فاتورة طباعة',
         date: inv.createdAt, customerId: inv.customerId, customerName: inv.customerName,
-        amount: inv.amount, contract: firstContract(inv.contractNumber), adType: inv.adType,
+        amount: inv.amount, contract: cleanContract(inv.contractNumber), adType: inv.adType,
       });
     }
     if (inv.type === 'composite') {
       return build({
         id: `ct-${inv.invoiceId}`, tag: `[ADHUB:CT:${inv.invoiceId}]`, number: (inv.invoiceNumber || '').replace(/^أمر عمل #/, ''), name: inv.invoiceTitle || 'فاتورة أعمال',
         date: inv.createdAt, customerId: inv.customerId, customerName: inv.customerName,
-        amount: inv.amount, contract: firstContract(inv.contractNumber), adType: inv.adType,
+        amount: inv.amount, contract: cleanContract(inv.contractNumber), adType: inv.adType,
       });
     }
     return null; // فواتير المبيعات تأتي من أحداث التقويم (وسومها INV)

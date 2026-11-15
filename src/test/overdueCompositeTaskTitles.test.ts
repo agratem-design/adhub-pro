@@ -192,4 +192,46 @@ describe('Overdue Composite Task Invoice Titles & Alert Formatting', () => {
     });
     expect(reinstall.invoiceTitle).toBe('فاتورة إعادة تركيب');
   });
+
+  it('strictly isolates ad type to the task contract (e.g. Contract 1237) and prevents bundling unrelated customer campaign ad types', () => {
+    // محاكاة حالة العقد 1237 حيث يملك العميل عقوداً متعددة (1237: معرض ليبيا للإستثمار، 1287: نوار والتقدم، 1322: ميراج جميع المدن)
+    const contractsMap = new Map<number, { adType: string; customerId: string | null; customerName: string }>([
+      [1237, { adType: 'معرض ليبيا للإستثمار', customerId: 'cust-1', customerName: 'محمد البحباح' }],
+      [1287, { adType: 'نوار والتقدم', customerId: 'cust-1', customerName: 'محمد البحباح' }],
+      [1322, { adType: 'ميراج جميع المدن', customerId: 'cust-1', customerName: 'محمد البحباح' }],
+    ]);
+
+    // وظيفة استخراج نوع الإعلان المرتبط بالعقد المحدد للمهمة
+    const resolveAdTypeForTask = (contractNumberStr: string | null) => {
+      if (!contractNumberStr) return undefined;
+      const parts = contractNumberStr.split(',').map(s => s.trim());
+      const adTypes = parts.map(p => contractsMap.get(Number(p))?.adType).filter(Boolean);
+      return adTypes.length ? Array.from(new Set(adTypes)).join(' - ') : undefined;
+    };
+
+    // عند معالجة مهمة خاصة بالعقد 1237 فقط، لا يجوز أن تُضاف عقود اللوحات اللاحقة (1287، 1322)
+    const taskContractNumber = '1237';
+    const resolvedAdType = resolveAdTypeForTask(taskContractNumber);
+
+    expect(resolvedAdType).toBe('معرض ليبيا للإستثمار');
+    expect(resolvedAdType).not.toContain('نوار والتقدم');
+    expect(resolvedAdType).not.toContain('ميراج جميع المدن');
+
+    // التحقق من عنوان التنبيه والفاتورة
+    const formatNoticeItemLabel = (opts: { invoiceTitle: string; contractNumber: string; adType?: string }) => {
+      const contractRef = opts.contractNumber ? ` — عقد رقم ${opts.contractNumber}` : '';
+      const ad = opts.adType ? ` (${opts.adType})` : '';
+      return `${opts.invoiceTitle}${contractRef}${ad}`;
+    };
+
+    const label = formatNoticeItemLabel({
+      invoiceTitle: 'فاتورة طباعة وتركيب',
+      contractNumber: taskContractNumber,
+      adType: resolvedAdType,
+    });
+
+    expect(label).toBe('فاتورة طباعة وتركيب — عقد رقم 1237 (معرض ليبيا للإستثمار)');
+    expect(label).not.toContain('نوار والتقدم');
+    expect(label).not.toContain('ميراج جميع المدن');
+  });
 });

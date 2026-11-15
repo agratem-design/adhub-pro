@@ -3,6 +3,9 @@
 import { supabase } from "@/integrations/supabase/client";
 import { calculateTotalRemainingDebt, filterCompositeRelatedPrintedInvoices } from "@/components/billing/BillingUtils";
 import { getCurrentOperationInstallationCost } from "@/lib/compositeTaskOperation";
+import { mergeCompositeOperations, operationKeyOf } from "@/lib/compositeCosts";
+import { loadInstallationOperationIds } from "@/services/installationOperation";
+import { computeFriendRentalsWithEffectiveUsed } from "@/lib/canonicalCustomerLedger";
 
 export interface UnpaidInvoice {
   invoiceId: string;
@@ -139,21 +142,27 @@ export async function loadCustomerOverdueInvoices(
   const realInstallMap = new Map<string, number>();
   /** آخر تاريخ تركيب فعلي لكل مهمة تركيب (يُعتمد تاريخاً لفاتورة أمر العمل إن وُجد) */
   const latestInstallDateMap = new Map<string, string>();
+  /** بيانات مهمة التركيب وهوية العملية لدمج صفوف الفرق في فاتورة واحدة (كما في كشف الحساب) */
+  const installTaskInfo = new Map<string, any>();
+  let operationIds: Record<string, string> = {};
 
   if (ctInstallTaskIds.length > 0) {
-    const [installItemsRes, installTasksRes] = await Promise.all([
+    const [installItemsRes, installTasksRes, opIds] = await Promise.all([
       supabase
         .from('installation_task_items')
         .select('task_id, customer_installation_cost, reinstall_count, customer_original_install_cost, customer_reinstall_cost, installation_date, completed_at, billboard:billboards!installation_task_items_billboard_id_fkey(Contract_Number)')
         .in('task_id', ctInstallTaskIds),
       supabase
         .from('installation_tasks')
-        .select('id, contract_ids, contract_id')
-        .in('id', ctInstallTaskIds)
+        .select('id, contract_ids, contract_id, task_type, reinstallation_number')
+        .in('id', ctInstallTaskIds),
+      loadInstallationOperationIds().catch(() => ({} as Record<string, string>)),
     ]);
 
     const installItems = installItemsRes.data || [];
     const installTasksData = installTasksRes.data || [];
+    operationIds = opIds;
+    installTasksData.forEach((it: any) => installTaskInfo.set(it.id, it));
 
     // تكلفة التركيب من بنود المهمة (احتياطي فقط عند غياب customer_total).
     // إعادة التركيب تُفوتر بتكلفة إعادة التركيب وحدها؛ التركيب الأصلي فُوتر سابقاً.
@@ -171,30 +180,49 @@ export async function loadCustomerOverdueInvoices(
 
     const installTaskToContracts = new Map<string, Set<number>>();
     installTasksData.forEach((it: any) => {
-      const ids = it.contract_ids || (it.contract_id ? [it.contract_id] : []);
+      const ids = (it.contract_ids && it.contract_ids.length > 0)
+        ? it.contract_ids
+        : (it.contract_id ? [it.contract_id] : []);
       if (ids && ids.length > 0) {
-        installTaskToContracts.set(it.id, new Set(ids.map(Number)));
+        installTaskToContracts.set(it.id, new Set(ids.map(Number).filter(Boolean)));
       }
     });
 
+    // لا نعتمد على جدول اللوحات كعقود للمهمة إلا كاحتياطي أخير للمهام التي لا تملك أي عقد مسجل
+    // لأن جدول اللوحات يحمل العقد الحالي اللحظي للوحة (وقد تكون أُجرت لاحقاً لعقود أخرى لنفس الزبون)
     installItems.forEach((row: any) => {
       const taskId = row.task_id as string;
       const contractNo = row.billboard?.Contract_Number;
       if (taskId && contractNo) {
-        if (!installTaskToContracts.has(taskId)) {
-          installTaskToContracts.set(taskId, new Set());
+        const existingSet = installTaskToContracts.get(taskId);
+        if (!existingSet || existingSet.size === 0) {
+          if (!installTaskToContracts.has(taskId)) {
+            installTaskToContracts.set(taskId, new Set());
+          }
+          installTaskToContracts.get(taskId)!.add(Number(contractNo));
         }
-        installTaskToContracts.get(taskId)!.add(Number(contractNo));
       }
     });
 
     (initialCompositeRes.data || []).forEach((ct: any) => {
       const set = ct.installation_task_id ? installTaskToContracts.get(ct.installation_task_id) : undefined;
       const derived = set ? Array.from(set) : [];
-      const existing = ct.contract_id ? [ct.contract_id] : [];
-      const combined = [...new Set([...existing, ...derived])].filter(Boolean);
-      if (combined.length > 0) {
-        compositeTaskToContracts.set(ct.id, combined);
+      const existing = ct.contract_id ? [Number(ct.contract_id)] : [];
+      // إذا كان لأمر العمل أو لمهمة التركيب عقد صريح محدد، نلتزم به ولا نخلطه بعقود أخرى
+      let combined: number[] = [];
+      if (existing.length > 0) {
+        const it = ct.installation_task_id ? installTaskInfo.get(ct.installation_task_id) : null;
+        if (it?.contract_ids && it.contract_ids.length > 1) {
+          combined = [...new Set([...existing, ...derived])];
+        } else {
+          combined = existing;
+        }
+      } else {
+        combined = derived;
+      }
+      const cleanCombined = combined.filter(Boolean);
+      if (cleanCombined.length > 0) {
+        compositeTaskToContracts.set(ct.id, cleanCombined);
       }
     });
   }
@@ -372,23 +400,53 @@ export async function loadCustomerOverdueInvoices(
   }
 
   // 3. إضافة أوامر العمل غير المسددة بالكامل
-  for (const ct of initialCompositeRes.data || []) {
-    // تاريخ الفاتورة = آخر تركيب فعلي إن وُجد، وإلا تاريخ إنشاء أمر العمل
-    const createdAt = (ct.installation_task_id && latestInstallDateMap.get(ct.installation_task_id)) || (ct.created_at as string);
-    const diffDays = Math.ceil((today.getTime() - new Date(createdAt).getTime()) / (1000 * 60 * 60 * 24));
-    const realInstallTotal = ct.installation_task_id && realInstallMap.has(ct.installation_task_id)
-      ? realInstallMap.get(ct.installation_task_id)!
+  // عملية واحدة (تركيب/إعادة تركيب بعدة فرق) = فاتورة واحدة، بنفس مفتاح الدمج في صفحة المهام وكشف الحساب
+  const compositeRows: any[] = initialCompositeRes.data || [];
+  const compositeById = new Map<string, any>(compositeRows.map((r: any) => [r.id, r]));
+  const operationRows = mergeCompositeOperations(compositeRows, (t: any) => {
+    const it = t.installation_task_id ? installTaskInfo.get(t.installation_task_id) : null;
+    const keyRow = {
+      ...t,
+      task_type: it?.task_type ?? t.task_type,
+      reinstallation_number: it?.reinstallation_number ?? null,
+      contract_ids: [...new Set([t.contract_id, it?.contract_id, ...((it?.contract_ids as number[]) || [])].map(Number).filter(Boolean))],
+    };
+    const opId = t.installation_task_id ? operationIds[t.installation_task_id] || null : null;
+    return `${t.customer_id || t.customer_name}|${operationKeyOf(keyRow, opId)}`;
+  });
+
+  // المتبقي لصف واحد (فرقة واحدة)
+  const rowRemaining = (row: any): number => {
+    const rowRealInstall = row.installation_task_id && realInstallMap.has(row.installation_task_id)
+      ? realInstallMap.get(row.installation_task_id)!
       : null;
     // customer_total هو الإجمالي المعتمد (نفسه المستخدم في كشف حساب الزبون)
-    const storedTotal = Number(ct.customer_total) || 0;
-    const total = storedTotal > 0 || realInstallTotal === null
+    const storedTotal = Number(row.customer_total) || 0;
+    const total = storedTotal > 0 || rowRealInstall === null
       ? storedTotal
-      : (realInstallTotal + (Number(ct.customer_print_cost) || 0) + (Number(ct.customer_cutout_cost) || 0) - (Number(ct.discount_amount) || 0));
-    const paid = Number(ct.paid_amount) || 0;
-    const amount = Math.max(0, total - paid);
+      : (rowRealInstall + (Number(row.customer_print_cost) || 0) + (Number(row.customer_cutout_cost) || 0) - (Number(row.discount_amount) || 0));
+    return total - (Number(row.paid_amount) || 0);
+  };
+
+  for (const ct of operationRows) {
+    const members: any[] = ct.operation_task_ids.map((id: string) => compositeById.get(id)).filter(Boolean);
+    // تاريخ الفاتورة = آخر تركيب فعلي إن وُجد، وإلا تاريخ إنشاء أمر العمل
+    const createdAt = members
+      .map((m: any) => (m.installation_task_id && latestInstallDateMap.get(m.installation_task_id)) || (m.created_at as string))
+      .filter(Boolean)
+      .sort()
+      .pop() || (ct.created_at as string);
+    const diffDays = Math.ceil((today.getTime() - new Date(createdAt).getTime()) / (1000 * 60 * 60 * 24));
+    const hasRealInstall = members.some((m: any) => m.installation_task_id && realInstallMap.has(m.installation_task_id));
+    const realInstallTotal = hasRealInstall
+      ? members.reduce((s: number, m: any) => s + (m.installation_task_id && realInstallMap.has(m.installation_task_id)
+        ? realInstallMap.get(m.installation_task_id)!
+        : (Number(m.customer_installation_cost) || 0)), 0)
+      : null;
+    const amount = Math.max(0, members.reduce((s: number, m: any) => s + rowRemaining(m), 0));
     if (amount <= 0.5) continue;
 
-    const rawTaskContracts = compositeTaskToContracts.get(ct.id) || (ct.contract_id ? [ct.contract_id] : []);
+    const rawTaskContracts = [...new Set(members.flatMap((m: any) => compositeTaskToContracts.get(m.id) || (m.contract_id ? [m.contract_id] : [])))];
     
     // Filter contracts to only keep those belonging to this customer
     const taskContracts = rawTaskContracts.filter(cNum => {
@@ -516,7 +574,7 @@ export async function loadCustomerOverdueInvoices(
       supabase.from('cutout_tasks').select('id, customer_id, invoice_id, is_composite, installation_task_id').in('customer_id', customerIds),
       supabase.from('customers').select('id, name, linked_friend_company_id').in('id', customerIds),
       supabase.from('friend_companies').select('id, name'),
-      supabase.from('friend_billboard_rentals').select('*')
+      supabase.from('friend_billboard_rentals').select('*, billboards:billboard_id(Billboard_Name)')
     ]);
 
     const byCustomer = <T extends { customer_id: string | null }>(rows: T[] | null) => {
@@ -568,23 +626,20 @@ export async function loadCustomerOverdueInvoices(
       if (linkedFriendCompanyId) {
         // 1. إضافة من جدول friend_billboard_rentals
         const dbFriendRentals = friendRentalsList.filter((r: any) => r.friend_company_id === linkedFriendCompanyId);
-        dbFriendRentals.forEach((rental: any) => {
-          const rentalCost = Number(rental.friend_rental_cost) || Number(rental.customer_rental_price) || 0;
-          const usedAsPayment = Number(rental.used_as_payment) || 0;
-          const remainingAmount = Math.max(0, rentalCost - usedAsPayment);
-          
+        computeFriendRentalsWithEffectiveUsed(dbFriendRentals, payments).forEach(({ rental, remainingAmount }) => {
+          const contractNum = Number(rental.contract_number);
+          const startDate = rental.start_date || '';
+          const billboardId = rental.billboard_id;
+
+          if (contractNum && billboardId) {
+            addedFriendBillboardRentals.add(`${Number(contractNum)}_${String(billboardId).trim()}`);
+          }
+          if (contractNum && !isNaN(contractNum)) {
+            addedFriendRentalGroups.add(`${contractNum}_${startDate}`);
+          }
+
           if (remainingAmount > 0) {
             friendRentals += remainingAmount;
-            const contractNum = Number(rental.contract_number);
-            const startDate = rental.start_date || '';
-            const billboardId = rental.billboard_id;
-            
-            if (contractNum && billboardId) {
-              addedFriendBillboardRentals.add(`${Number(contractNum)}_${String(billboardId).trim()}`);
-            }
-            if (contractNum && !isNaN(contractNum)) {
-              addedFriendRentalGroups.add(`${contractNum}_${startDate}`);
-            }
           }
         });
         

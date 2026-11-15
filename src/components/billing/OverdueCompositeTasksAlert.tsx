@@ -93,34 +93,52 @@ export function OverdueCompositeTasksAlert() {
         });
 
         const installTaskToContracts = new Map<string, Set<number>>();
+        const installTaskById = new Map<string, any>();
         
         // 1. Map from installation tasks table
         installTasksData.forEach((it: any) => {
-          const ids = it.contract_ids || (it.contract_id ? [it.contract_id] : []);
+          installTaskById.set(it.id, it);
+          const ids = (it.contract_ids && it.contract_ids.length > 0)
+            ? it.contract_ids
+            : (it.contract_id ? [it.contract_id] : []);
           if (ids && ids.length > 0) {
-            installTaskToContracts.set(it.id, new Set(ids.map(Number)));
+            installTaskToContracts.set(it.id, new Set(ids.map(Number).filter(Boolean)));
           }
         });
 
-        // 2. Map from installation task items
+        // 2. Map from installation task items (احتياطي فقط للمهام التي لا تملك أي عقد مسجل)
         installItems.forEach((row: any) => {
           const taskId = row.task_id as string;
           const contractNo = row.billboard?.Contract_Number;
           if (taskId && contractNo) {
-            if (!installTaskToContracts.has(taskId)) {
-              installTaskToContracts.set(taskId, new Set());
+            const existingSet = installTaskToContracts.get(taskId);
+            if (!existingSet || existingSet.size === 0) {
+              if (!installTaskToContracts.has(taskId)) {
+                installTaskToContracts.set(taskId, new Set());
+              }
+              installTaskToContracts.get(taskId)!.add(Number(contractNo));
             }
-            installTaskToContracts.get(taskId)!.add(Number(contractNo));
           }
         });
 
         (tasks || []).forEach(t => {
           const set = t.installation_task_id ? installTaskToContracts.get(t.installation_task_id) : undefined;
           const derived = set ? Array.from(set) : [];
-          const existing = taskToContractsMap.get(t.id) || [];
-          const combined = [...new Set([...existing, ...derived])].filter(Boolean);
-          if (combined.length > 0) {
-            taskToContractsMap.set(t.id, combined);
+          const existing = t.contract_id ? [Number(t.contract_id)] : (taskToContractsMap.get(t.id) || []);
+          let combined: number[] = [];
+          if (existing.length > 0) {
+            const it = t.installation_task_id ? installTaskById.get(t.installation_task_id) : null;
+            if (it?.contract_ids && it.contract_ids.length > 1) {
+              combined = [...new Set([...existing, ...derived])];
+            } else {
+              combined = existing;
+            }
+          } else {
+            combined = derived;
+          }
+          const cleanCombined = combined.filter(Boolean);
+          if (cleanCombined.length > 0) {
+            taskToContractsMap.set(t.id, cleanCombined);
           }
         });
       }

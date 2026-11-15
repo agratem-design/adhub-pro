@@ -39,6 +39,8 @@ export async function loadDistributionTargets(customerId: string, editingPayment
     return m(editingPayments.filter(p => p[field] != null && set.has(String(p[field]))).reduce((s, p) => s + (Number(p.amount) || 0), 0));
   };
 
+  const contractAdMap = new Map((contractsR.data || []).map((c: any) => [Number(c.Contract_Number), c['Ad Type']]));
+
   const out: DistTarget[] = [];
   for (const c of (contractsR.data || []) as any[]) {
     const total = m(Number(c.Total) || 0);
@@ -111,10 +113,13 @@ export async function loadDistributionTargets(customerId: string, editingPayment
     if (remaining <= 0.009 && alloc <= 0) continue;
     const first = list[0];
     const contracts = [...new Set(list.flatMap(t => [t.contract_id, ...(t.contract_ids || [])]).map(Number).filter(Boolean))];
+    const taskAdTypes = [...new Set(contracts.map(cid => contractAdMap.get(cid)).filter(Boolean))];
+    const taskAdTypeStr = taskAdTypes.join(' - ');
     out.push({
       key: `composite:${k}`, id: first.id, type: 'composite_task',
       displayName: getOperationLabel({ ...first, contractIds: contracts }),
-      subtitle: `${contracts.map(n => '#' + n).join('، ')} · ${[...new Set(list.map(t => t.teamName).filter(Boolean))].join('، ')}`,
+      adType: taskAdTypeStr || undefined,
+      subtitle: [taskAdTypeStr, contracts.map(n => '#' + n).join('، '), ...new Set(list.map(t => t.teamName).filter(Boolean))].filter(Boolean).join(' · '),
       contractNumber: first.contract_id, totalAmount: total, paidAmount: p, remainingAmount: remaining,
       selected: alloc > 0, allocatedAmount: alloc, date: String(first.created_at || ''), subTasks, groupKey: k,
     });

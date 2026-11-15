@@ -1,4 +1,5 @@
 import { printUnifiedDocument, escHtml, docMoney, docDate } from '@/lib/unifiedDocument';
+import { computeFriendRentalsWithEffectiveUsed } from '@/lib/canonicalCustomerLedger';
 import { CustomerStampEditor } from '@/components/customers/CustomerStampEditor';
 // @ts-nocheck
 import { usePersistedState } from '@/hooks/usePersistedState';
@@ -570,7 +571,7 @@ export default function Customers() {
         fcRes,
         cutRes
       ] = await Promise.all([
-        supabase.from('customer_payments').select('id, amount, contract_number, customer_id, customer_name, entry_type, paid_at, sales_invoice_id, printed_invoice_id, purchase_invoice_id, distributed_payment_id, notes').order('paid_at', { ascending: false }).range(0, 9999),
+        supabase.from('customer_payments').select('id, amount, contract_number, customer_id, customer_name, entry_type, method, paid_at, sales_invoice_id, printed_invoice_id, purchase_invoice_id, distributed_payment_id, notes').order('paid_at', { ascending: false }).range(0, 9999),
         supabase.from('Contract').select('Contract_Number, "Customer Name", "Ad Type", Total, "Contract Date", "End Date", customer_id, friend_rental_data, base_rent, fee, billboard_ids, print_cost, installation_cost').range(0, 9999),
         supabase.from('customers').select('id, name, phone, email, company, is_supplier, is_customer, supplier_type, linked_friend_company_id, pricing_category').order('name', { ascending: true }).range(0, 9999),
         supabase.from('sales_invoices').select('id, customer_id, total_amount').range(0, 9999),
@@ -579,7 +580,7 @@ export default function Customers() {
         supabase.from('customer_general_discounts').select('id, customer_id, discount_value').eq('status', 'active'),
         supabase.from('composite_tasks').select('id, customer_id, combined_invoice_id, print_task_id, customer_total').range(0, 9999),
         supabase.from('print_tasks').select('id, invoice_id').range(0, 9999),
-        supabase.from('friend_billboard_rentals').select('id, friend_company_id, friend_rental_cost, customer_rental_price, used_as_payment, contract_number, start_date, billboard_id').range(0, 9999),
+        supabase.from('friend_billboard_rentals').select('id, friend_company_id, friend_rental_cost, customer_rental_price, used_as_payment, contract_number, start_date, billboard_id, billboards:billboard_id(Billboard_Name)').range(0, 9999),
         supabase.from('friend_companies').select('id, name'),
         supabase.from('cutout_tasks').select('id, invoice_id').range(0, 9999),
       ]);
@@ -902,23 +903,20 @@ export default function Customers() {
       if (linkedFriendCompanyId) {
         // 1. إضافة من جدول friend_billboard_rentals
         const dbFriendRentals = friendBillboardRentalsByCompanyId.get(linkedFriendCompanyId) || [];
-        dbFriendRentals.forEach(rental => {
-          const rentalCost = Number(rental.friend_rental_cost) || Number(rental.customer_rental_price) || 0;
-          const usedAsPayment = Number(rental.used_as_payment) || 0;
-          const remainingAmount = Math.max(0, rentalCost - usedAsPayment);
-          
+        computeFriendRentalsWithEffectiveUsed(dbFriendRentals, customerPayments).forEach(({ rental, remainingAmount }) => {
+          const contractNum = Number(rental.contract_number);
+          const startDate = rental.start_date || '';
+          const billboardId = rental.billboard_id;
+
+          if (contractNum && billboardId) {
+            addedFriendBillboardRentals.add(`${Number(contractNum)}_${String(billboardId).trim()}`);
+          }
+          if (contractNum && !isNaN(contractNum)) {
+            addedFriendRentalGroups.add(`${contractNum}_${startDate}`);
+          }
+
           if (remainingAmount > 0) {
             friendRentals += remainingAmount;
-            const contractNum = Number(rental.contract_number);
-            const startDate = rental.start_date || '';
-            const billboardId = rental.billboard_id;
-            
-            if (contractNum && billboardId) {
-              addedFriendBillboardRentals.add(`${Number(contractNum)}_${String(billboardId).trim()}`);
-            }
-            if (contractNum && !isNaN(contractNum)) {
-              addedFriendRentalGroups.add(`${contractNum}_${startDate}`);
-            }
           }
         });
         

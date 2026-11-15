@@ -20,6 +20,8 @@ import ExpenseReceiptPrintDialog from '@/components/billing/ExpenseReceiptPrintD
 import { OperatingDuesPrintDialog } from '@/components/billing/OperatingDuesPrintDialog';
 import { calculateOperatingFees, operatingFeeAccruals } from '@/lib/operatingFees';
 import { groupPaymentSources, normalizeWithdrawal, type PaymentSource } from '@/lib/paymentSources';
+import { SuggestiveCombobox } from '@/components/ui/SuggestiveCombobox';
+import { useFinancialSuggestions } from '@/hooks/useFinancialSuggestions';
 
 interface Contract {
   id: string;
@@ -163,6 +165,7 @@ export default function OperatingExpenses() {
   const canEditSection = canEditAuth('expenses');
   const navigate = useNavigate();
   const { confirm: systemConfirm } = useSystemDialog();
+  const { receivers, recordRecentReceiver } = useFinancialSuggestions();
   const [contracts, setContracts] = useState<Contract[]>([]);
   const [withdrawals, setWithdrawals] = useState<Withdrawal[]>([]);
   const [paymentSources, setPaymentSources] = useState<Record<string, PaymentSource>>({});
@@ -844,6 +847,7 @@ export default function OperatingExpenses() {
         };
 
         setWithdrawals(prev => [newWithdrawal, ...prev]);
+        if (withdrawalReceiverName) recordRecentReceiver(withdrawalReceiverName);
         toast.success('تم إضافة السحب بنجاح');
       }
       
@@ -1750,10 +1754,13 @@ export default function OperatingExpenses() {
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <label className="text-xs font-bold text-muted-foreground block mb-1">اسم المستلم</label>
-                <Input
+                <SuggestiveCombobox
+                  type="receiver"
                   placeholder="اسم المستلم"
                   value={withdrawalReceiverName}
-                  onChange={(e) => setWithdrawalReceiverName(e.target.value)}
+                  onChange={setWithdrawalReceiverName}
+                  options={receivers}
+                  inputClassName="h-9"
                 />
               </div>
               <div>

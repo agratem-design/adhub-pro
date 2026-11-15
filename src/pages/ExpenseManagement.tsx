@@ -18,6 +18,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { toast } from '@/components/ui/sonner';
+import { SuggestiveCombobox } from '@/components/ui/SuggestiveCombobox';
+import { useFinancialSuggestions } from '@/hooks/useFinancialSuggestions';
 import { 
   TrendingDown, 
   Users, 
@@ -165,6 +167,7 @@ const paymentMethods = [
 export default function ExpenseManagement() {
   const navigate = useNavigate();
   const { settings: expensePrintSettings } = usePrintSettingsByType(DOCUMENT_TYPES.EXPENSE_INVOICE);
+  const { receivers, recordRecentReceiver } = useFinancialSuggestions();
 
 
   
@@ -758,6 +761,7 @@ export default function ExpenseManagement() {
         toast.success('تم إضافة المصروف بنجاح');
       }
 
+      if (expenseData.receiver_name) recordRecentReceiver(expenseData.receiver_name);
       setShowExpenseDialog(false);
       setEditingExpense(null);
       setSelectedCustodyAccountId('');
@@ -1935,9 +1939,17 @@ export default function ExpenseManagement() {
                         )}
                         <div>
                             <Label>اسم المستلم</Label>
-                            <Input value={editingExpense ? editingExpense.receiver_name : newExpense.receiver_name}
-                              onChange={(e) => editingExpense ? setEditingExpense({...editingExpense, receiver_name: e.target.value}) : setNewExpense({...newExpense, receiver_name: e.target.value})}
-                              placeholder="اسم المستلم" />
+                            <SuggestiveCombobox
+                              type="receiver"
+                              value={editingExpense ? editingExpense.receiver_name : newExpense.receiver_name}
+                              onChange={(val) =>
+                                editingExpense
+                                  ? setEditingExpense({ ...editingExpense, receiver_name: val })
+                                  : setNewExpense({ ...newExpense, receiver_name: val })
+                              }
+                              options={receivers}
+                              placeholder="اسم المستلم"
+                            />
                         </div>
 
                         <div>

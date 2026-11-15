@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { amendmentChangeLines, buildFormalAmendmentPages, buildAmendmentHistoryPages, contractDocumentHeading, type ContractAmendment } from '@/utils/contractAmendments';
+import { amendmentChangeLines, buildFormalAmendmentPages, buildAmendmentHistoryPages, contractDocumentHeading, inferAmendmentReason, type ContractAmendment } from '@/utils/contractAmendments';
 
 const version = (number: number, changes: ContractAmendment['changes']): ContractAmendment => ({
   id: `version-${number}`, contract_number: 1294, amendment_number: number,
@@ -52,4 +52,92 @@ it('paginates formal amendment details and escapes customer text', () => {
   expect(html).not.toContain('top:530px;bottom:150px;background:white');
   expect(html).not.toContain('top:530px;bottom:150px;background:#fff');
   expect(buildFormalAmendmentPages([], '/bg.svg', 1294, 'د.ل')).toBe('');
+});
+
+describe('readable amendment reasons and filtered per-board diffs', () => {
+  const billboardNames = { '21': 'TR-TC0021', '58': 'TR-HA0058', '89': 'TR-HA0089', '1236': 'SJ1236' };
+
+  it('explains paused billboard replacement and omits unchanged board prices', () => {
+    const row: ContractAmendment = {
+      id: 'a1',
+      contract_number: 1191,
+      amendment_number: 1,
+      created_at: '2026-11-09T19:52:57Z',
+      total_before: 148500,
+      total_after: 148500,
+      changes: [
+        { field: 'billboard_ids', before: '58,21,89', after: '58,89,1236' },
+        {
+          field: 'billboard_prices',
+          before: [
+            { billboardId: '58', finalPrice: 49500 },
+            { billboardId: '21', finalPrice: 49500 },
+            { billboardId: '89', finalPrice: 49500 },
+          ],
+          after: [
+            { billboardId: '58', finalPrice: 49500 },
+            { billboardId: '89', finalPrice: 49500 },
+            { billboardId: '1236', finalPrice: 10200, startDate: '2026-11-09', endDate: '2027-01-23', _replacement_of: 'pause-id' },
+          ],
+        },
+        { field: 'billboards_count', before: 3, after: 3 },
+      ],
+    };
+
+    expect(inferAmendmentReason(row, { billboardNames })).toContain('استبدال لوحة موقوفة: TR-TC0021 (#21) ← SJ1236 (#1236)');
+
+    const lines = amendmentChangeLines(row.changes, { billboardNames });
+    expect(lines.some(l => l.label === 'عدد اللوحات')).toBe(false);
+    const priceLine = lines.find(l => l.label === 'أسعار اللوحات ومددها');
+    expect(priceLine?.before).toContain('TR-TC0021 (#21)');
+    expect(priceLine?.before).not.toContain('TR-HA0058');
+    expect(priceLine?.after).toContain('SJ1236 (#1236)');
+  });
+
+  it('filters noise fields, equivalent 12-month duration, and formats object payments clearly', () => {
+    const row: ContractAmendment = {
+      id: 'a2',
+      contract_number: 1191,
+      amendment_number: 2,
+      created_at: '2026-11-15T20:20:19Z',
+      total_before: 148500,
+      total_after: 151500,
+      changes: [
+        { field: 'Duration', before: '12 شهر', after: 'سنة كاملة' },
+        { field: 'design_data', before: [{ a: 1 }], after: [{ a: 1 }, { a: 2 }] },
+        { field: 'friend_rental_data', before: null, after: [{ billboardId: '89' }] },
+        { field: 'fee', before: '4329', after: '3369' },
+        { field: 'installments_data', before: [{ amount: 1 }, { amount: 2 }, { amount: 3 }, { amount: 4 }], after: [{ amount: 76000 }, { amount: 75500 }] },
+        { field: 'Payment 1', before: { type: 'عند التوقيع', amount: 29700 }, after: { type: 'عند التوقيع', amount: 76000 } },
+        {
+          field: 'billboard_prices',
+          before: [{ billboardId: '58', finalPrice: 49500 }, { billboardId: '89', finalPrice: 49500 }, { billboardId: '1236', finalPrice: 10200 }],
+          after: [{ billboardId: '58', finalPrice: 51000 }, { billboardId: '89', finalPrice: 51000 }, { billboardId: '1236', finalPrice: 10200 }],
+        },
+        { field: 'Total', before: 148500, after: 151500 },
+      ],
+    };
+
+    const reason = inferAmendmentReason(row, { billboardNames });
+    expect(reason).toContain('تعديل أسعار/مدد اللوحات');
+    expect(reason).toContain('تعديل جدول الدفعات');
+    expect(reason).toContain('+');
+
+    const lines = amendmentChangeLines(row.changes, { billboardNames });
+    expect(lines.some(l => l.label === 'مدة العقد')).toBe(false);
+    expect(lines.some(l => l.label === 'تصاميم اللوحات')).toBe(false);
+    expect(lines.some(l => l.label === 'إيجارات الشركات الصديقة')).toBe(false);
+    expect(lines.some(l => l.label === 'رسوم التشغيل')).toBe(false);
+    expect(lines.some(l => l.label === 'توزيع الدفعات')).toBe(false);
+
+    const standalonePaymentLines = amendmentChangeLines([
+      { field: 'Payment 1', before: { type: 'عند التوقيع', amount: 29700 }, after: { type: 'عند التوقيع', amount: 76000 } },
+    ]);
+    expect(standalonePaymentLines[0].before).not.toBe('بيانات محفوظة');
+    expect(standalonePaymentLines[0].after).toContain('عند التوقيع');
+
+    const html = buildFormalAmendmentPages([row], '/bg.svg', 1191, 'د.ل', { billboardNames });
+    expect(html).toContain('سبب الملحق:');
+    expect(html).not.toContain('تصاميم اللوحات');
+  });
 });

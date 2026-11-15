@@ -10,13 +10,21 @@ import { Textarea } from '@/components/ui/textarea';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
-import { FileText, Layers, Loader2, Receipt, Scale, Sparkles, Wallet, Wrench, X } from 'lucide-react';
+import { FileText, Layers, Loader2, Receipt, Scale, Search, Sparkles, Wallet, Wrench, X } from 'lucide-react';
 import { buildReceiptAllocations } from '@/lib/distributionPayload';
 import { validateDistribution } from '@/lib/distributionValidation';
-import { allocateOldestFirst, allocateProportional } from '@/lib/smartAllocation';
+import {
+  allocateOldestFirst,
+  allocateProportional,
+  getTargetAllocationCap,
+  setTargetAllocation,
+  toggleTargetAllocation,
+} from '@/lib/smartAllocation';
 import { hasSideDistributions, loadDistributionTargets, loadSideData, type DistTarget, type SideData } from '@/services/distributionTargets';
 import { Plus, Trash2, Users } from 'lucide-react';
 import { ReceiptImagesField } from '@/components/billing/ReceiptImagesField';
+import { SuggestiveCombobox } from '@/components/ui/SuggestiveCombobox';
+import { useFinancialSuggestions } from '@/hooks/useFinancialSuggestions';
 
 type Props = {
   open: boolean; onOpenChange: (open: boolean) => void; customerId: string; customerName: string; onSuccess: () => void;
@@ -44,6 +52,18 @@ const groupDigits = (raw: string) => {
   return int.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + dec;
 };
 
+/** تسوية النصوص العربية للبحث (إزالة التشكيل وتوحيد الألف والياء والتاء المربوطة والأرقام) */
+const normalizeArabicSearch = (text: string) => {
+  return String(text || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+};
+
 function Money({ value, onChange, max, label, className, disabled }: { value: number; onChange: (v: number) => void; max?: number; label: string; className?: string; disabled?: boolean }) {
   const [text, setText] = useState(value ? groupDigits(String(value)) : '');
   useEffect(() => {
@@ -66,7 +86,7 @@ function Money({ value, onChange, max, label, className, disabled }: { value: nu
           try { el.setSelectionRange(pos, pos); } catch { /* تجاهل */ }
         });
         const v = m(Number(t.replace(/,/g, '')) || 0);
-        if (max !== undefined && v > max) setText(groupDigits(String(max)));
+        if (max !== undefined && v > max) setText(max > 0 ? groupDigits(String(max)) : '');
         onChange(max !== undefined ? Math.min(v, max) : v);
       }}
       className={cn('h-9 text-center tabular-nums', className)} />
@@ -101,9 +121,12 @@ export function SmartDistributeDialog(props: Props) {
   const [location, setLocation] = useState('');
   const [collectionDate, setCollectionDate] = useState('');
   const [commission, setCommission] = useState(0);
+  const { banks, receivers, recordRecentBank, recordRecentReceiver } = useFinancialSuggestions();
   const [transferFee, setTransferFee] = useState(0);
   const [saveCredit, setSaveCredit] = useState(true);
   const [filter, setFilter] = useState<'all' | DistTarget['type']>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedAdType, setSelectedAdType] = useState('all');
   const [saving, setSaving] = useState(false);
   const requestId = useRef(uuid());
   const groupId = useRef(uuid());
@@ -118,6 +141,7 @@ export function SmartDistributeDialog(props: Props) {
     requestId.current = uuid();
     groupId.current = uuid();
     setTargets(null); setError(null); setFilter('all');
+    setSearchQuery(''); setSelectedAdType('all');
     setSideOn(false); setSide(null); setEmpRows([]); setCustodyRows([]); setExpRows([]); setExpEmployee(''); setExpTotal(0);
     const first = editingPayments[0] || {};
     setDate(String(first.paid_at || new Date().toISOString()).slice(0, 10));
@@ -189,7 +213,34 @@ export function SmartDistributeDialog(props: Props) {
   const allocated = m((targets || []).filter(t => t.selected).reduce((s, t) => s + t.allocatedAmount, 0));
   const remaining = m(amount - allocated);
   const due = m((targets || []).reduce((s, t) => s + t.remainingAmount, 0));
-  const visible = (targets || []).filter(t => filter === 'all' || t.type === filter);
+
+  const uniqueAdTypes = useMemo(() => {
+    const set = new Set<string>();
+    (targets || []).forEach(t => {
+      const ad = t.adType?.trim();
+      if (ad) set.add(ad);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'ar'));
+  }, [targets]);
+
+  const matchesSearch = (t: DistTarget) => {
+    if (selectedAdType !== 'all') {
+      const targetAd = normalizeArabicSearch(t.adType || '');
+      const filterAd = normalizeArabicSearch(selectedAdType);
+      if (!targetAd.includes(filterAd)) return false;
+    }
+    if (!searchQuery.trim()) return true;
+    const q = normalizeArabicSearch(searchQuery);
+    const ad = normalizeArabicSearch(t.adType || '');
+    const sub = normalizeArabicSearch(t.subtitle || '');
+    const name = normalizeArabicSearch(t.displayName || '');
+    const cNum = t.contractNumber ? normalizeArabicSearch(String(t.contractNumber)) : '';
+    const idStr = normalizeArabicSearch(String(t.id || ''));
+    return ad.includes(q) || sub.includes(q) || name.includes(q) || cNum.includes(q) || idStr.includes(q);
+  };
+
+  const inScope = (t: DistTarget) => (filter === 'all' || t.type === filter) && matchesSearch(t);
+  const visible = (targets || []).filter(inScope);
   const counts = useMemo(() => (targets || []).reduce((acc, t) => { acc[t.type] = (acc[t.type] || 0) + 1; return acc; }, {} as Record<string, number>), [targets]);
 
   const errors = targets ? validateDistribution({
@@ -209,21 +260,15 @@ export function SmartDistributeDialog(props: Props) {
   if (friendRental && amount > rentalBalance + 0.01) errors.unshift(`المبلغ أكبر من رصيد إيجار اللوحات (${fmt(rentalBalance)})`);
   if (viaIntermediary && (!collector.trim() || !receiver.trim() || !location.trim() || !collectionDate)) errors.push('أكمل بيانات الوسيط');
 
-  const setAlloc = (key: string, v: number) => setTargets(prev => prev && prev.map(t => t.key !== key ? t : { ...t, allocatedAmount: m(Math.min(v, t.remainingAmount)), selected: v > 0 }));
-  const toggle = (key: string, on: boolean) => setTargets(prev => prev && prev.map(t => {
-    if (t.key !== key) return t;
-    if (!on) return { ...t, selected: false, allocatedAmount: 0 };
-    const free = m(amount - allocated);
-    return { ...t, selected: true, allocatedAmount: m(Math.max(0, Math.min(t.remainingAmount, free > 0 ? free : t.remainingAmount))) };
-  }));
+  const setAlloc = (key: string, v: number) => setTargets(prev => prev && setTargetAllocation(prev, key, v, amount));
+  const toggle = (key: string, on: boolean) => setTargets(prev => prev && toggleTargetAllocation(prev, key, on, amount));
   const apply = (map: Map<string, number>) => setTargets(prev => prev && prev.map(t => {
-    const inScope = filter === 'all' || t.type === filter;
-    if (!inScope) return t;
+    if (!inScope(t)) return t;
     const v = map.get(t.key) || 0;
     return { ...t, selected: v > 0, allocatedAmount: v };
   }));
   const scopeTargets = () => visible.map(t => ({ key: t.key, remaining: t.remainingAmount, date: t.date }));
-  const outOfScope = m((targets || []).filter(t => t.selected && !(filter === 'all' || t.type === filter)).reduce((s, t) => s + t.allocatedAmount, 0));
+  const outOfScope = m((targets || []).filter(t => t.selected && !inScope(t)).reduce((s, t) => s + t.allocatedAmount, 0));
 
   const save = async () => {
     if (!targets || saving) return;
@@ -258,6 +303,9 @@ export function SmartDistributeDialog(props: Props) {
         },
       });
       if (rpcError) throw rpcError;
+      if (sourceBank) recordRecentBank(sourceBank);
+      if (destinationBank) recordRecentBank(destinationBank);
+      if (receiver) recordRecentReceiver(receiver);
       toast.success(editMode ? 'تم تحديث التوزيع' : 'تم حفظ الدفعة وتوزيعها');
       onSuccess();
       onOpenChange(false);
@@ -302,8 +350,22 @@ export function SmartDistributeDialog(props: Props) {
               </div>
               {method === 'تحويل بنكي' && (
                 <div className="grid grid-cols-2 gap-2">
-                  <Input placeholder="المصرف المحوِّل" value={sourceBank} onChange={e => setSourceBank(e.target.value)} className="h-9" />
-                  <Input placeholder="المصرف المستلم" value={destinationBank} onChange={e => setDestinationBank(e.target.value)} className="h-9" />
+                  <SuggestiveCombobox
+                    type="bank"
+                    placeholder="المصرف المحوِّل"
+                    value={sourceBank}
+                    onChange={setSourceBank}
+                    options={banks}
+                    inputClassName="h-9"
+                  />
+                  <SuggestiveCombobox
+                    type="bank"
+                    placeholder="المصرف المستلم"
+                    value={destinationBank}
+                    onChange={setDestinationBank}
+                    options={banks}
+                    inputClassName="h-9"
+                  />
                 </div>
               )}
               <Input placeholder={method === 'تحويل بنكي' ? 'رقم الحوالة' : method === 'شيك' ? 'رقم الشيك' : 'المرجع (اختياري)'} value={reference} onChange={e => setReference(e.target.value)} className="h-9" />
@@ -315,7 +377,14 @@ export function SmartDistributeDialog(props: Props) {
                 {viaIntermediary && (
                   <div className="mt-3 grid grid-cols-2 gap-2">
                     <Input placeholder="المحصِّل" value={collector} onChange={e => setCollector(e.target.value)} className="h-9" />
-                    <Input placeholder="المستلم" value={receiver} onChange={e => setReceiver(e.target.value)} className="h-9" />
+                    <SuggestiveCombobox
+                      type="receiver"
+                      placeholder="المستلم"
+                      value={receiver}
+                      onChange={setReceiver}
+                      options={receivers}
+                      inputClassName="h-9"
+                    />
                     <Input placeholder="مكان التسليم" value={location} onChange={e => setLocation(e.target.value)} className="h-9" />
                     <Input type="date" value={collectionDate} onChange={e => setCollectionDate(e.target.value)} className="h-9" />
                     <div><div className="text-[11px] text-muted-foreground">عمولة الوسيط</div><Money label="عمولة الوسيط" value={commission} onChange={setCommission} /></div>
@@ -444,24 +513,113 @@ export function SmartDistributeDialog(props: Props) {
                   ))}
                 </div>
                 <div className="ms-auto flex flex-wrap gap-1.5">
-                  <Button size="sm" onClick={() => apply(allocateOldestFirst(scopeTargets(), m(amount - outOfScope)))} disabled={amount <= 0}><Sparkles className="h-4 w-4" />توزيع ذكي (الأقدم أولاً)</Button>
-                  <Button size="sm" variant="outline" onClick={() => apply(allocateProportional(scopeTargets(), m(amount - outOfScope)))} disabled={amount <= 0}><Scale className="h-4 w-4" />بالتناسب</Button>
+                  <Button size="sm" onClick={() => apply(allocateOldestFirst(scopeTargets(), m(Math.max(0, amount - outOfScope))))} disabled={amount <= 0}><Sparkles className="h-4 w-4" />توزيع ذكي (الأقدم أولاً)</Button>
+                  <Button size="sm" variant="outline" onClick={() => apply(allocateProportional(scopeTargets(), m(Math.max(0, amount - outOfScope))))} disabled={amount <= 0}><Scale className="h-4 w-4" />بالتناسب</Button>
                   <Button size="sm" variant="ghost" onClick={() => apply(new Map())}><X className="h-4 w-4" />مسح</Button>
                 </div>
               </div>
 
+              {/* شريط البحث وتصفية نوع إعلان العقود */}
+              <div className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/20 px-4 py-2.5">
+                <div className="relative min-w-[220px] flex-1">
+                  <Search className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground pointer-events-none" />
+                  <Input
+                    placeholder="البحث بنوع إعلان العقود، رقم العقد، البيان..."
+                    value={searchQuery}
+                    onChange={e => setSearchQuery(e.target.value)}
+                    className="h-9 pr-9 pl-8 text-xs bg-background"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground p-0.5"
+                      aria-label="مسح نص البحث"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {uniqueAdTypes.length > 0 && (
+                  <Select value={selectedAdType} onValueChange={setSelectedAdType}>
+                    <SelectTrigger className="h-9 w-[190px] text-xs bg-background shrink-0">
+                      <SelectValue placeholder="نوع الإعلان" />
+                    </SelectTrigger>
+                    <SelectContent align="end">
+                      <SelectItem value="all">كل أنواع الإعلانات ({uniqueAdTypes.length})</SelectItem>
+                      {uniqueAdTypes.map(ad => (
+                        <SelectItem key={ad} value={ad}>
+                          {ad}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+
+                {(searchQuery || selectedAdType !== 'all') && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => { setSearchQuery(''); setSelectedAdType('all'); }}
+                    className="h-9 px-2 text-xs text-muted-foreground hover:text-foreground shrink-0"
+                  >
+                    <X className="h-3.5 w-3.5 ml-1" />
+                    إلغاء الفلتر
+                  </Button>
+                )}
+
+                <div className="flex items-center gap-2 ms-auto shrink-0 text-xs text-muted-foreground">
+                  <span className="tabular-nums">
+                    {visible.length} من {targets.length}
+                  </span>
+                </div>
+              </div>
+
               <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-4">
-                {!visible.length && <div className="rounded-xl border border-dashed border-border p-10 text-center text-muted-foreground">لا توجد مستحقات مفتوحة{filter !== 'all' ? ' في هذا القسم' : ''}</div>}
+                {!visible.length && (
+                  <div className="rounded-xl border border-dashed border-border p-10 text-center text-muted-foreground space-y-2">
+                    <p>لا توجد مستحقات مطابقة{searchQuery || selectedAdType !== 'all' ? ' لنتائج البحث والتصفية' : (filter !== 'all' ? ' في هذا القسم' : '')}</p>
+                    {(searchQuery || selectedAdType !== 'all') && (
+                      <Button size="sm" variant="outline" onClick={() => { setSearchQuery(''); setSelectedAdType('all'); }}>
+                        مسح معايير البحث
+                      </Button>
+                    )}
+                  </div>
+                )}
                 {visible.map(t => {
                   const Icon = TYPE_META[t.type].icon;
+                  const rowCap = getTargetAllocationCap(t, targets, amount);
                   const pct = t.totalAmount > 0 ? Math.min(100, Math.round(((t.paidAmount + (t.selected ? t.allocatedAmount : 0)) / t.totalAmount) * 100)) : 0;
                   return (
                     <div key={t.key} className={cn('flex flex-wrap items-center gap-3 rounded-xl border p-3 transition-colors', t.selected ? 'border-primary/60 bg-primary/5' : 'border-border bg-card')}>
                       <Checkbox checked={t.selected} onCheckedChange={c => toggle(t.key, !!c)} aria-label={`تحديد ${t.displayName}`} className="h-5 w-5" />
                       <Icon className="h-5 w-5 shrink-0 text-muted-foreground" />
                       <div className="min-w-[180px] flex-1">
-                        <div className="flex flex-wrap items-center gap-2"><b>{t.displayName}</b>{t.subTasks && t.subTasks.length > 1 && <span className="flex items-center gap-1 rounded bg-muted px-1.5 text-[11px]"><Layers className="h-3 w-3" />{t.subTasks.length} فرق</span>}</div>
-                        {t.subtitle && <div className="text-xs text-muted-foreground">{t.subtitle}</div>}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <b>{t.displayName}</b>
+                          {t.adType && (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedAdType(selectedAdType === t.adType ? 'all' : t.adType!)}
+                              title={`تصفية حسب نوع الإعلان: ${t.adType}`}
+                              className={cn(
+                                "rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer",
+                                selectedAdType === t.adType
+                                  ? "bg-primary text-primary-foreground border-primary"
+                                  : "bg-primary/10 border-primary/20 text-primary hover:bg-primary/20"
+                              )}
+                            >
+                              {t.adType}
+                            </button>
+                          )}
+                          {t.subTasks && t.subTasks.length > 1 && (
+                            <span className="flex items-center gap-1 rounded bg-muted px-1.5 text-[11px]">
+                              <Layers className="h-3 w-3" />{t.subTasks.length} فرق
+                            </span>
+                          )}
+                        </div>
+                        {t.subtitle && <div className="text-xs text-muted-foreground mt-0.5">{t.subtitle}</div>}
                         <div className="mt-1.5 flex items-center gap-2">
                           <div className="h-1.5 w-32 overflow-hidden rounded-full bg-muted"><div className={cn('h-full', pct >= 100 ? 'bg-emerald-500' : 'bg-primary')} style={{ width: `${pct}%` }} /></div>
                           <span className="text-[11px] tabular-nums text-muted-foreground">{pct}%</span>
@@ -473,9 +631,11 @@ export function SmartDistributeDialog(props: Props) {
                         <div><div className="text-muted-foreground">المتبقي</div><div className="font-semibold text-destructive">{fmt(t.remainingAmount)}</div></div>
                       </div>
                       <div className="flex items-center gap-1">
-                        <Money label={`مبلغ ${t.displayName}`} value={t.allocatedAmount} max={t.remainingAmount} onChange={v => setAlloc(t.key, v)} className="w-[120px]" />
-                        <Button size="sm" variant="outline" className="h-9" title="ما يتسع له المتبقي من مبلغ الدفعة بعد بقية البنود"
-                          onClick={() => setAlloc(t.key, amount > 0 ? m(Math.max(0, Math.min(t.remainingAmount, amount - (allocated - t.allocatedAmount)))) : t.remainingAmount)}>كامل</Button>
+                        <Money label={`مبلغ ${t.displayName}`} value={t.allocatedAmount} max={rowCap} onChange={v => setAlloc(t.key, v)} className="w-[120px]" />
+                        <Button size="sm" variant="outline" className="h-9"
+                          disabled={amount > 0 && rowCap <= 0 && t.allocatedAmount === 0}
+                          title={amount > 0 && rowCap <= 0 && t.allocatedAmount === 0 ? 'تم توزيع كامل المبلغ المدخل' : 'ما يتسع له المتبقي من مبلغ الدفعة بعد بقية البنود'}
+                          onClick={() => setAlloc(t.key, rowCap)}>كامل</Button>
                       </div>
                     </div>
                   );

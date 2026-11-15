@@ -3,6 +3,8 @@ import {
   buildCanonicalCustomerLedger,
   RawCustomerFinancialSources,
   formatStatementContractLabel,
+  resolveFriendRentalCost,
+  computeFriendRentalsWithEffectiveUsed,
 } from '../lib/canonicalCustomerLedger';
 
 describe('Canonical Customer Financial Engine & Complete Reconciliation Suite', () => {
@@ -496,5 +498,110 @@ describe('Canonical Customer Financial Engine & Complete Reconciliation Suite', 
     expect(displayedFriendRows.length).toBe(5);
     const sumDisplayedOffsets = displayedFriendRows.reduce((sum, e) => sum + e.displayReduction, 0);
     expect(sumDisplayedOffsets).toBe(131000);
+  });
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  // 5. حماية تكلفة الصديق الصفرية ومنع خصم مقايضة اللوحات مرتين
+  // ─────────────────────────────────────────────────────────────────────────────
+  it('FRIEND-ZERO-01: keeps explicit zero friend_rental_cost without falling back to customer_rental_price', () => {
+    expect(resolveFriendRentalCost({ friend_rental_cost: 0, customer_rental_price: 55500 })).toBe(0);
+    expect(resolveFriendRentalCost({ friend_rental_cost: '0.00', customer_rental_price: '55500.00' })).toBe(0);
+    expect(resolveFriendRentalCost({ friend_rental_cost: null, customer_rental_price: 55500 })).toBe(55500);
+  });
+
+  it('FRIEND-BARTER-02: reconciles Taher Jahd case without phantom 55,500 credit or double-deducting HA1170 barter payment', () => {
+    const fixture: RawCustomerFinancialSources = {
+      contracts: [
+        { Contract_Number: 1128, 'Contract Date': '2025-08-19', Total: 15000, 'Ad Type': 'المركز العربي' },
+        { Contract_Number: 1262, 'Contract Date': '2026-06-15', Total: 35000, 'Ad Type': 'شركة الإطار' },
+        { Contract_Number: 1195, 'Contract Date': '2026-01-27', Total: 0, 'Ad Type': 'ميراج هيلتون' },
+      ],
+      payments: [
+        { id: 'p-1', amount: 15000, entry_type: 'payment', method: 'نقدي', contract_number: 1128, paid_at: '2026-09-13' },
+        { id: 'p-2', amount: 20000, entry_type: 'payment', method: 'نقدي', contract_number: 1262, paid_at: '2026-09-13' },
+        {
+          id: 'p-3',
+          amount: 9000,
+          entry_type: 'payment',
+          method: 'مقايضة',
+          contract_number: 1262,
+          notes: 'مقايضة من إيجار لوحة: HA1170',
+          paid_at: '2026-06-16',
+        },
+      ],
+      friendBillboardRentals: [
+        {
+          id: 'fr-1191',
+          contract_number: 1191,
+          billboard_id: 89,
+          friend_rental_cost: 35000,
+          customer_rental_price: 51000,
+          used_as_payment: 35000,
+          billboards: { Billboard_Name: 'TR-HA0089' },
+        },
+        {
+          id: 'fr-1251',
+          contract_number: 1251,
+          billboard_id: 1170,
+          friend_rental_cost: 9000,
+          customer_rental_price: 11000,
+          used_as_payment: 0,
+          billboards: { Billboard_Name: 'HA1170' },
+        },
+        {
+          id: 'fr-1020',
+          contract_number: 1020,
+          billboard_id: 66,
+          friend_rental_cost: 0,
+          customer_rental_price: 55500,
+          used_as_payment: 0,
+          billboards: { Billboard_Name: 'TR-HA0066' },
+        },
+      ],
+    };
+
+    const result = buildCanonicalCustomerLedger(fixture);
+
+    expect(result.totals.totalCustomerCharges).toBe(50000);
+    expect(result.totals.cashPayments).toBe(44000);
+    expect(result.totals.friendCompanyOffsets).toBe(0);
+    expect(result.totals.finalBalance).toBe(6000);
+    expect(result.totals.repaymentPercentage).toBe(88);
+    expect(result.endingBalance).toBe(6000);
+  });
+
+  it('FRIEND-BARTER-03: absorbs historical barter payments into db used_as_payment pool before deducting unused renewal rows', () => {
+    const rentals = [
+      {
+        id: 'old-1211',
+        contract_number: 1211,
+        billboard_id: 839,
+        friend_rental_cost: 5000,
+        used_as_payment: 5000,
+        billboards: { Billboard_Name: 'MSMS-839' },
+      },
+      {
+        id: 'new-1293',
+        contract_number: 1293,
+        billboard_id: 839,
+        friend_rental_cost: 4500,
+        used_as_payment: 0,
+        billboards: { Billboard_Name: 'MSMS-839' },
+      },
+    ];
+    const payments = [
+      {
+        id: 'pay-barter',
+        amount: 5000,
+        entry_type: 'payment',
+        method: 'مقايضة',
+        contract_number: 1249,
+        notes: 'مقايضة من إيجار لوحة: MSMS-839',
+      },
+    ];
+
+    const computed = computeFriendRentalsWithEffectiveUsed(rentals, payments);
+    expect(computed[0].remainingAmount).toBe(0);
+    expect(computed[1].remainingAmount).toBe(4500);
   });
 });

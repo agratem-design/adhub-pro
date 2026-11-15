@@ -250,10 +250,17 @@ export function CompositeTaskInvoicePrint({ task }: CompositeTaskInvoicePrintPro
       }, 0);
       
       // جلب معلومات جميع العقود (أرقام العقود وأنواع الإعلان)
-      // ✅ الاعتماد على عقود اللوحات الفعلية من installation_task_items (بدلاً من contract_ids الفارغة)
+      // أولوية: عقد أمر العمل ومهمة التركيب الصريح ← اللوحات كاحتياطي فقط عند غياب العقد المسجل
       let uniqueContractIds: number[] = [];
 
-      if (task.installation_task_id) {
+      const rawContractIds = installResult.data?.contract_ids && (installResult.data.contract_ids as number[]).length > 0
+        ? (installResult.data.contract_ids as number[])
+        : [installResult.data?.contract_id || task.contract_id];
+
+      uniqueContractIds = [...new Set(rawContractIds.filter((id): id is number => id != null && typeof id === 'number'))];
+
+      // احتياطي فقط إذا لم يتوفر أي عقد مسجل في أمر العمل أو مهمة التركيب
+      if (uniqueContractIds.length === 0 && task.installation_task_id) {
         const { data: installContracts } = await supabase
           .from('installation_task_items')
           .select('billboard:billboards!installation_task_items_billboard_id_fkey(Contract_Number)')
@@ -265,14 +272,6 @@ export function CompositeTaskInvoicePrint({ task }: CompositeTaskInvoicePrintPro
           if (n) set.add(Number(n));
         });
         uniqueContractIds = Array.from(set);
-      }
-
-      if (uniqueContractIds.length === 0) {
-        const rawContractIds = installResult.data?.contract_ids && (installResult.data.contract_ids as number[]).length > 0
-          ? (installResult.data.contract_ids as number[])
-          : [installResult.data?.contract_id || task.contract_id];
-
-        uniqueContractIds = [...new Set(rawContractIds.filter((id): id is number => id != null && typeof id === 'number'))];
       }
       
       if (uniqueContractIds.length > 0) {

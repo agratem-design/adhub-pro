@@ -114,19 +114,19 @@ export function ItemsTabsSection({ items, setItems, onSelect, onAmountChange, re
           <div className="relative flex-1">
             <Search className="absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
             <Input 
-              placeholder="البحث بالرقم، البيان، أو التفاصيل..." 
+              placeholder="البحث بنوع إعلان العقود، رقم العقد، البيان..." 
               value={globalSearch} 
               onChange={(e) => setGlobalSearch(e.target.value)} 
               className="pr-8 h-8 text-xs bg-background" 
             />
           </div>
-          {uniqueAdTypes.length > 1 && (
+          {uniqueAdTypes.length > 0 && (
             <Select value={contractAdTypeFilter} onValueChange={setContractAdTypeFilter}>
-              <SelectTrigger className="h-8 text-xs w-[120px] bg-background">
+              <SelectTrigger className="h-8 text-xs w-[140px] bg-background">
                 <SelectValue placeholder="نوع الإعلان" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">كل الإعلانات</SelectItem>
+                <SelectItem value="all">كل الإعلانات ({uniqueAdTypes.length})</SelectItem>
                 {uniqueAdTypes.map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}
               </SelectContent>
             </Select>

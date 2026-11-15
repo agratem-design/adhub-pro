@@ -384,7 +384,7 @@ export default function CustomerAccount() {
             <p className={cn('mt-1 text-3xl font-bold tabular-nums', balance > 0.01 ? 'text-destructive' : 'text-emerald-500')}>{fmt(Math.abs(balance))} <span className="text-sm font-normal text-muted-foreground">د.ل</span></p>
             <Progress value={totals.repaymentPercentage} className="mt-3 h-1.5" />
             <p className="mt-1.5 text-xs text-muted-foreground">نسبة السداد {Math.round(totals.repaymentPercentage)}% (النقد + الخصومات والمقاصات ÷ المستحقات)</p>
-            {debtItems.length > 0 && (
+            {balance > 0.01 && debtItems.length > 0 && (
               <div className="mt-3 space-y-1 border-t border-border/60 pt-2">
                 <p className="text-xs font-semibold text-muted-foreground">المتبقي موزّع على:</p>
                 {(showAllDebts ? debtItems : debtItems.slice(0, 5)).map(d => (
@@ -397,6 +397,11 @@ export default function CustomerAccount() {
                 ))}
                 {debtItems.length > 5 && (
                   <button type="button" className="text-xs text-primary hover:underline" onClick={() => setShowAllDebts(v => !v)}>{showAllDebts ? 'إخفاء' : `عرض الكل (${debtItems.length})`}</button>
+                )}
+                {round2(debtItems.reduce((s, d) => s + d.remaining, 0) - balance) > 0.01 && (
+                  <p className="pt-1 text-[11px] text-muted-foreground">
+                    يُغطى فرق {fmt(round2(debtItems.reduce((s, d) => s + d.remaining, 0) - balance))} د.ل من الخصومات/المقاصات أو الدفعات غير المخصصة
+                  </p>
                 )}
               </div>
             )}

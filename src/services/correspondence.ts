@@ -27,6 +27,12 @@ export interface LetterheadCompany {
   /** إظهار السجل التجاري / رقم الترخيص في الرأس (افتراضياً نعم إن وُجدت القيمة) */
   show_register?: boolean;
   show_license?: boolean;
+  /** إظهار اسم الشركة (والاسم الإنجليزي) أسفل الشعار في قوالب الترويسة */
+  show_company_name?: boolean;
+  /** خط اسم الشركة أسفل الشعار (إن تُرك فارغاً يُستخدم خط الكتابة) */
+  company_name_font?: string | null;
+  /** حجم خط اسم الشركة بالنقطة pt (إن تُرك فارغاً يُستخدم الحجم التلقائي) */
+  company_name_size?: number | null;
   brand_color: string;
   font_family: string;
   /** خط الأرقام (إن تُرك فارغاً يُستخدم خط الكتابة) */
@@ -93,13 +99,24 @@ export async function loadCompanies(): Promise<LetterheadCompany[]> {
 
 /** إعدادات الترويسة الإضافية تُحفظ JSON في system_settings (لا تحتاج أعمدة جديدة) */
 const TEMPLATE_KEY = 'letterhead_template:';
-type LetterheadExtras = Pick<LetterheadCompany, 'template' | 'secondary_color' | 'logo_side' | 'license_number' | 'show_register' | 'show_license'>;
-const EXTRA_KEYS: (keyof LetterheadExtras)[] = ['template', 'secondary_color', 'logo_side', 'license_number', 'show_register', 'show_license'];
+type LetterheadExtras = Pick<LetterheadCompany, 'template' | 'secondary_color' | 'logo_side' | 'license_number' | 'show_register' | 'show_license' | 'show_company_name' | 'company_name_font' | 'company_name_size'>;
+const EXTRA_KEYS: (keyof LetterheadExtras)[] = ['template', 'secondary_color', 'logo_side', 'license_number', 'show_register', 'show_license', 'show_company_name', 'company_name_font', 'company_name_size'];
 function parseExtras(raw: unknown): LetterheadExtras {
   let v: any = raw;
   if (typeof raw === 'string') { try { v = raw.trim().startsWith('{') ? JSON.parse(raw) : { t: raw }; } catch { v = { t: raw }; } }
   v = v || {};
-  return { template: v.t || null, secondary_color: v.s || null, logo_side: v.logoSide === 'right' ? 'right' : 'left', license_number: v.ln || null, show_register: v.sr !== false, show_license: v.sl !== false };
+  const size = Number(v.cns);
+  return {
+    template: v.t || null,
+    secondary_color: v.s || null,
+    logo_side: v.logoSide === 'right' ? 'right' : 'left',
+    license_number: v.ln || null,
+    show_register: v.sr !== false,
+    show_license: v.sl !== false,
+    show_company_name: v.scn !== false,
+    company_name_font: v.cnf || null,
+    company_name_size: Number.isFinite(size) && size >= 8 && size <= 32 ? size : null,
+  };
 }
 
 async function upsert(table: string, payload: Record<string, any>, id: string | undefined, fallbackCols: string[]) {
@@ -117,15 +134,26 @@ async function upsert(table: string, payload: Record<string, any>, id: string | 
 }
 
 export async function saveCompany(c: Partial<LetterheadCompany>): Promise<LetterheadCompany & { _warning?: string | null }> {
-  const { template, secondary_color, logo_side, license_number, show_register, show_license, ...rest } = c;
+  const { template, secondary_color, logo_side, license_number, show_register, show_license, show_company_name, company_name_font, company_name_size, ...rest } = c;
   const payload = { ...rest, updated_at: new Date().toISOString() };
   const { data, error, warning } = await upsert('letterhead_companies', payload, c.id, STAMP_COMPANY_COLS);
   if (error) throw new Error(error.message);
   if (data.is_default) await (supabase as any).from('letterhead_companies').update({ is_default: false }).neq('id', data.id);
   let templateWarning: string | null = null;
-  const extras: LetterheadExtras = { template: template || 'classic', secondary_color: secondary_color || null, logo_side: logo_side === 'right' ? 'right' : 'left', license_number: (license_number || '').trim() || null, show_register: show_register !== false, show_license: show_license !== false };
+  const parsedSize = Number(company_name_size);
+  const extras: LetterheadExtras = {
+    template: template || 'classic',
+    secondary_color: secondary_color || null,
+    logo_side: logo_side === 'right' ? 'right' : 'left',
+    license_number: (license_number || '').trim() || null,
+    show_register: show_register !== false,
+    show_license: show_license !== false,
+    show_company_name: show_company_name !== false,
+    company_name_font: (company_name_font || '').trim() || null,
+    company_name_size: Number.isFinite(parsedSize) && parsedSize >= 8 && parsedSize <= 32 ? parsedSize : null,
+  };
   if (EXTRA_KEYS.some(k => c[k] !== undefined)) {
-    const value = JSON.stringify({ t: extras.template, s: extras.secondary_color, logoSide: extras.logo_side, ln: extras.license_number, sr: extras.show_register, sl: extras.show_license });
+    const value = JSON.stringify({ t: extras.template, s: extras.secondary_color, logoSide: extras.logo_side, ln: extras.license_number, sr: extras.show_register, sl: extras.show_license, scn: extras.show_company_name, cnf: extras.company_name_font, cns: extras.company_name_size });
     const { error: tErr } = await (supabase as any).from('system_settings').upsert({ setting_key: TEMPLATE_KEY + data.id, setting_value: value }, { onConflict: 'setting_key' });
     if (tErr) templateWarning = `تعذّر حفظ إعدادات قالب المراسلة: ${tErr.message}`;
   }
@@ -601,6 +629,11 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   const classicHeaderPositions = classic && !logoOnRight;
   const font = company.font_family || 'Tajawal';
   const numFont = company.number_font || font;
+  const showCompanyName = company.show_company_name !== false;
+  const companyNameFont = (company.company_name_font || '').replace(/['"\\;{}<>]/g, '').trim() || font;
+  const activeIdentityFont = showCompanyName ? companyNameFont : font;
+  const parsedNameSize = Number(company.company_name_size);
+  const customNameSize = Number.isFinite(parsedNameSize) && parsedNameSize >= 8 && parsedNameSize <= 32 ? parsedNameSize : null;
   const [y, mo, d] = String(letter.letter_date || '').slice(0, 10).split('-');
   const customLogo = abs(company.logo_url, origin);
   const wmUrl = abs(company.watermark_url, origin) || customLogo;
@@ -628,10 +661,10 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   const phones = (company.phones || []).map(p => String(p ?? '').trim()).filter(Boolean);
   const addresses = (company.addresses || []).map(a => String(a ?? '').trim()).filter(Boolean);
   const email = String(company.email ?? '').trim();
-  const doranFace = [font, numFont].includes('Doran')
+  const doranFace = [font, numFont, activeIdentityFont].includes('Doran')
     ? `<style>${[['Light', 300], ['Regular', 400], ['Medium', 500], ['Bold', 700], ['ExtraBold', 800]].map(([n, w]) => `@font-face{font-family:'Doran';src:url('${origin}/Doran-${n}.otf') format('opentype');font-weight:${w};font-display:block}`).join('')}</style>`
     : '';
-  const fontLink = [...new Set([font, numFont])].filter(f => !LOCAL_FONTS.has(f)).map(f => `<link href="https://fonts.googleapis.com/css2?family=${encodeURIComponent(f).replace(/%20/g, '+')}:wght@400;500;700;800&display=swap" rel="stylesheet">`).join('');
+  const fontLink = [...new Set([font, numFont, activeIdentityFont])].filter(f => !LOCAL_FONTS.has(f)).map(f => `<link href="https://fonts.googleapis.com/css2?family=${encodeURIComponent(f).replace(/%20/g, '+')}:wght@400;500;700;800&display=swap" rel="stylesheet">`).join('');
 
   const ids = headerIds(company);
   const licenseRow = ids.register ? LICENSE_CY : 104.5;
@@ -640,11 +673,10 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   const headerLbl = (cy: number, label: string) => `<div class="abs tpl-lbl" style="${box(468 - headerOffset, 567 - headerOffset, cy)}">${label}</div>`;
   const headerValue = (cy: number, value: string) => `<div class="abs template-value" style="${headerBox(cy)}">${esc(value)}</div>`;
   const classicLogo = customLogo ? `<img class="logo-img" src="${esc(customLogo)}" alt="${esc(company.name)}"/>` : `<div class="logo-svg">${logoSvg}</div>`;
-  const identity = `<div class="template-identity${customLogo ? ' has-logo' : ''}">
-    ${customLogo ? `<img src="${esc(customLogo)}" alt=""/>` : ''}
-    <div class="identity-name">${esc(company.name)}</div>
-    ${company.name_en ? `<div class="identity-english" dir="ltr">${esc(company.name_en)}</div>` : ''}
-  </div>`;
+  const identity = (customLogo || showCompanyName) ? `<div class="template-identity${customLogo ? ' has-logo' : ''}${!showCompanyName ? ' logo-only' : ''}">
+    ${customLogo ? `<img src="${esc(customLogo)}" alt="${showCompanyName ? '' : esc(company.name)}"/>` : ''}
+    ${showCompanyName ? `<div class="identity-name">${esc(company.name)}</div>${company.name_en ? `<div class="identity-english" dir="ltr">${esc(company.name_en)}</div>` : ''}` : ''}
+  </div>` : '';
   const classicHeader = `<div class="layer">${classicFrame(color, !!ids.register)}</div>
     ${classicLogo}
     ${ids.register ? `<div class="abs meta-bg" style="${box(370, 481, 104.5)}">${esc(ids.register)}</div>` : ''}
@@ -839,7 +871,7 @@ ${fontLink}${doranFace}
   .classic-base-without-labels { clip-path: polygon(0 0, 100% 0, 100% 4.5%, 60% 4.5%, 60% 14%, 100% 14%, 100% 100%, 0 100%); }
   .logo-on-right .logo-svg, .logo-on-right .logo-img, .logo-on-right .template-identity { left: auto; right: 28pt; }
   .logo-on-right .logo-img, .logo-on-right .template-identity img { object-position: right center; }
-  .logo-on-right .template-identity { text-align: right; }
+  .logo-on-right .template-identity { direction: rtl; align-items: flex-start; text-align: right; }
   .abs { position: absolute; white-space: nowrap; overflow: hidden; }
   x-n, .meta, .meta-bg, .contact { font-family: '${numFont}', '${font}', sans-serif; }
   .meta, .meta-bg { text-align: center; font-size: 11pt; font-weight: 800; letter-spacing: .4pt; direction: ltr; }
@@ -850,11 +882,12 @@ ${fontLink}${doranFace}
   .template-date { display: grid; grid-template-columns: 24pt 10pt 24pt 10pt 36pt; justify-content: center; }
   .date-separators { color: #807b80; font-weight: 400; }
   .template-rule { background: #dddadd; }
-  .template-identity { position: absolute; left: 28pt; top: 35pt; width: 270pt; height: 92pt; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; text-align: left; }
-  .template-identity img { width: 100%; height: 52pt; object-fit: contain; object-position: left center; }
-  .identity-name { max-width: 100%; font-size: 21pt; line-height: 1.24; font-weight: 800; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-  .has-logo .identity-name { font-size: 13pt; -webkit-line-clamp: 1; margin-top: 4pt; }
-  .identity-english { max-width: 100%; color: #575157; font-size: 9.5pt; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .template-identity { position: absolute; left: 28pt; top: 33pt; width: 270pt; height: 96pt; display: flex; flex-direction: column; direction: ltr; align-items: flex-start; justify-content: center; text-align: left; }
+  .template-identity img { width: 100%; height: 52pt; min-height: 30pt; flex-shrink: 1; object-fit: contain; object-position: left center; }
+  .template-identity.logo-only img { height: 82pt; }
+  .identity-name { max-width: 100%; direction: rtl; font-family: '${activeIdentityFont}', '${font}', 'Tajawal', sans-serif; font-size: ${customNameSize ?? 21}pt; line-height: 1.24; font-weight: 800; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .has-logo .identity-name { font-size: ${customNameSize ?? 13}pt; -webkit-line-clamp: 1; margin-top: 4pt; }
+  .identity-english { max-width: 100%; font-family: '${activeIdentityFont}', '${font}', 'Tajawal', sans-serif; color: #575157; font-size: 9.5pt; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .contact { direction: ltr; text-align: left; font-size: 9.5pt; letter-spacing: .7pt; max-width: 182pt; }
   .addr { text-align: right; font-size: 9pt; line-height: 13.5pt; white-space: nowrap; max-width: 210pt; overflow: hidden; }
   .foot { position: absolute; display: flex; direction: rtl; align-items: center; font-family: '${font}', 'Tajawal', sans-serif; font-weight: 500; color: #2a2728; }

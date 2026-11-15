@@ -20,6 +20,8 @@ import {
 } from 'lucide-react';
 import ExpenseReceiptPrintDialog from '@/components/billing/ExpenseReceiptPrintDialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { SuggestiveCombobox } from '@/components/ui/SuggestiveCombobox';
+import { useFinancialSuggestions } from '@/hooks/useFinancialSuggestions';
 import {
   BarChart, Bar, LineChart, Line, PieChart as RechartsPieChart, Pie, Cell,
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer
@@ -96,6 +98,7 @@ export default function EmployeeDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const goToExpenses = () => navigate('/admin/expenses');
+  const { receivers, recordRecentReceiver } = useFinancialSuggestions();
   
   const [employee, setEmployee] = useState<Employee | null>(null);
   const [manualTasks, setManualTasks] = useState<ManualTask[]>([]);
@@ -1891,9 +1894,11 @@ export default function EmployeeDetail() {
                 <div className="grid grid-cols-2 gap-4">
                   <div className="grid gap-2">
                     <label className="text-sm font-medium">اسم المستلم</label>
-                    <Input
+                    <SuggestiveCombobox
+                      type="receiver"
                       value={receiverName}
-                      onChange={(e) => setReceiverName(e.target.value)}
+                      onChange={setReceiverName}
+                      options={receivers}
                       placeholder="اسم المستلم"
                     />
                   </div>
@@ -1999,9 +2004,11 @@ export default function EmployeeDetail() {
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <label className="text-sm font-medium">اسم المستلم</label>
-                <Input
+                <SuggestiveCombobox
+                  type="receiver"
                   value={receiverName}
-                  onChange={(e) => setReceiverName(e.target.value)}
+                  onChange={setReceiverName}
+                  options={receivers}
                   placeholder="اسم المستلم"
                 />
               </div>

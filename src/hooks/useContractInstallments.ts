@@ -358,6 +358,9 @@ export const useContractInstallments = ({
   // Validate installments
   const validateInstallments = () => {
     if (installments.length === 0) {
+      if (Math.round((Number(finalTotal) || 0) * 100) === 0) {
+        return { isValid: true, message: '' };
+      }
       return { isValid: false, message: 'يرجى إضافة دفعات للعقد' };
     }
 

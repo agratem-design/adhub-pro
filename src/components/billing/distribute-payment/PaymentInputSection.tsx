@@ -6,6 +6,8 @@ import { Button } from '@/components/ui/button';
 import { DollarSign, Upload, X, Loader2, Image as ImageIcon, ClipboardPaste, Plus, Banknote, FileText, Building2, CreditCard } from 'lucide-react';
 import { uploadImage } from '@/services/imageUploadService';
 import { toast } from 'sonner';
+import { SuggestiveCombobox } from '@/components/ui/SuggestiveCombobox';
+import { useFinancialSuggestions } from '@/hooks/useFinancialSuggestions';
 
 /** Parse transfer_image_url which can be a single URL string or JSON array */
 export function parseImageUrls(raw: string): string[] {
@@ -63,6 +65,7 @@ export function PaymentInputSection({
 }: PaymentInputSectionProps) {
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const { banks } = useFinancialSuggestions();
 
   // Parse current URLs from the serialized string
   const imageUrls = parseImageUrls(transferImageUrl);
@@ -227,11 +230,25 @@ export function PaymentInputSection({
         <div className="space-y-2 p-2.5 bg-blue-50 dark:bg-blue-950/20 rounded-lg border border-blue-200 dark:border-blue-800">
           <div className="space-y-1.5">
             <Label className="text-xs font-semibold text-blue-700 dark:text-blue-400">المصرف المحول منه</Label>
-            <Input value={sourceBank} onChange={(e) => setSourceBank(e.target.value)} placeholder="مصرف الجمهورية" className="h-8 bg-background text-xs" />
+            <SuggestiveCombobox
+              type="bank"
+              value={sourceBank}
+              onChange={setSourceBank}
+              options={banks}
+              placeholder="مصرف الجمهورية"
+              inputClassName="h-8 bg-background text-xs"
+            />
           </div>
           <div className="space-y-1.5">
             <Label className="text-xs font-semibold text-blue-700 dark:text-blue-400">المصرف المحول إليه</Label>
-            <Input value={destinationBank} onChange={(e) => setDestinationBank(e.target.value)} placeholder="مصرف التجارة" className="h-8 bg-background text-xs" />
+            <SuggestiveCombobox
+              type="bank"
+              value={destinationBank}
+              onChange={setDestinationBank}
+              options={banks}
+              placeholder="مصرف التجارة"
+              inputClassName="h-8 bg-background text-xs"
+            />
           </div>
           <div className="space-y-1.5">
             <Label className="text-xs font-semibold text-blue-700 dark:text-blue-400">رقم العملية</Label>

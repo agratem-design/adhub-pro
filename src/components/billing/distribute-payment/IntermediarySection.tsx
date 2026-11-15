@@ -4,6 +4,8 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { ChevronDown, UserCheck } from 'lucide-react';
 import { useState } from 'react';
+import { SuggestiveCombobox } from '@/components/ui/SuggestiveCombobox';
+import { useFinancialSuggestions } from '@/hooks/useFinancialSuggestions';
 
 interface IntermediarySectionProps {
   collectedViaIntermediary: boolean;
@@ -37,6 +39,7 @@ export function IntermediarySection({
   inputAmountNum,
 }: IntermediarySectionProps) {
   const [isOpen, setIsOpen] = useState(collectedViaIntermediary);
+  const { receivers } = useFinancialSuggestions();
   const netAmount = inputAmountNum - (parseFloat(intermediaryCommission) || 0) - (parseFloat(transferFee) || 0);
 
   return (
@@ -71,7 +74,14 @@ export function IntermediarySection({
               </div>
               <div className="space-y-1">
                 <Label className="text-xs">المسلم له <span className="text-destructive">*</span></Label>
-                <Input value={receiverName} onChange={(e) => setReceiverName(e.target.value)} placeholder="اسم المستلم" className="h-8 text-xs" />
+                <SuggestiveCombobox
+                  type="receiver"
+                  value={receiverName}
+                  onChange={setReceiverName}
+                  options={receivers}
+                  placeholder="اسم المستلم"
+                  inputClassName="h-8 text-xs"
+                />
               </div>
             </div>
             <div className="grid grid-cols-2 gap-2">

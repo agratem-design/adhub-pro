@@ -18,6 +18,124 @@ export function formatStatementContractLabel(
 }
 
 /**
+ * حساب تكلفة إيجار اللوحة الصديقة دون استبدال القيمة الصفرية الصريحة بسعر الزبون
+ */
+export function resolveFriendRentalCost(rental: {
+  friend_rental_cost?: number | string | null;
+  customer_rental_price?: number | string | null;
+}): number {
+  if (
+    rental.friend_rental_cost !== null &&
+    rental.friend_rental_cost !== undefined &&
+    rental.friend_rental_cost !== ''
+  ) {
+    return Number(rental.friend_rental_cost) || 0;
+  }
+  return Number(rental.customer_rental_price) || 0;
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesFriendRentalTarget(note: string, rental: any): boolean {
+  const target = note.includes('مقايضة من إيجار لوحة:')
+    ? note.split('مقايضة من إيجار لوحة:')[1].trim()
+    : note.trim();
+  if (!target) return false;
+
+  const contractNum = Number(rental.contract_number);
+  const contractMatch = target.match(/عقد\s*#?(\d+)/);
+  if (contractMatch) {
+    return contractNum > 0 && contractNum === Number(contractMatch[1]);
+  }
+
+  const bbName = String(
+    rental.billboards?.Billboard_Name || rental.billboard_name || ''
+  ).trim();
+  if (bbName) {
+    const tokenPattern = new RegExp(`(?:^|[\\s:،\\-])${escapeRegExp(bbName)}(?:$|[\\s,،\\-—)])`);
+    if (tokenPattern.test(target) || target === bbName) return true;
+  }
+
+  const bbId = rental.billboard_id != null ? String(rental.billboard_id).trim() : '';
+  if (bbId) {
+    const idPattern = new RegExp(`(?:^|\\s)#${escapeRegExp(bbId)}(?:$|[\\s,،\\-—)])`);
+    if (idPattern.test(target) || target === bbId) return true;
+  }
+
+  return false;
+}
+
+/**
+ * حساب المتبقي الفعلي لكل إيجار لوحة صديقة مع احتساب دفعات المقايضة التاريخية
+ * التي لم يُحدَّث فيها حقل used_as_payment دون أي خصم مزدوج.
+ */
+export function computeFriendRentalsWithEffectiveUsed<T extends Record<string, any>>(
+  rentals: T[],
+  payments: any[] = []
+): Array<{ rental: T; rentalCost: number; effectiveUsed: number; remainingAmount: number }> {
+  const costs = rentals.map((r) => Math.max(0, resolveFriendRentalCost(r)));
+  const dbUsed = rentals.map((r, i) => Math.min(costs[i], Math.max(0, Number(r.used_as_payment) || 0)));
+  const remainingDbPool = [...dbUsed];
+  const extraUsed = new Array<number>(rentals.length).fill(0);
+
+  const barterPayments = (payments || []).filter((p) => {
+    const entryType = p?.entry_type || 'payment';
+    const isCredit =
+      entryType === 'receipt' ||
+      entryType === 'payment' ||
+      entryType === 'account_payment' ||
+      entryType === 'general_credit';
+    if (!isCredit) return false;
+    const amt = Number(p?.amount) || 0;
+    if (amt <= 0) return false;
+    const note = String(p?.notes || '');
+    if (!note.includes('مقايضة من إيجار')) return false;
+    return !p?.method || p.method === 'مقايضة';
+  });
+
+  barterPayments.forEach((p) => {
+    let remainingPay = Number(p.amount) || 0;
+    const note = String(p.notes || '');
+    const matchedIndices = rentals
+      .map((r, idx) => (matchesFriendRentalTarget(note, r) ? idx : -1))
+      .filter((idx) => idx >= 0);
+
+    if (matchedIndices.length === 0) return;
+
+    // استهلاك الرصيد المُسجّل مسبقاً في used_as_payment أولاً لتفادي الخصم المزدوج
+    for (const idx of matchedIndices) {
+      if (remainingPay <= 0) break;
+      const pool = remainingDbPool[idx];
+      if (pool <= 0) continue;
+      const take = Math.min(pool, remainingPay);
+      remainingDbPool[idx] -= take;
+      remainingPay -= take;
+    }
+
+    // أي فائض غير مسجل في used_as_payment يُخصم من الرصيد المتاح للإيجار المطابق
+    if (remainingPay > 0.001) {
+      for (const idx of matchedIndices) {
+        if (remainingPay <= 0.001) break;
+        const cap = Math.max(0, costs[idx] - dbUsed[idx] - extraUsed[idx]);
+        if (cap <= 0) continue;
+        const take = Math.min(cap, remainingPay);
+        extraUsed[idx] += take;
+        remainingPay -= take;
+      }
+    }
+  });
+
+  return rentals.map((rental, i) => {
+    const rentalCost = costs[i];
+    const effectiveUsed = Math.min(rentalCost, dbUsed[i] + extraUsed[i]);
+    const remainingAmount = Math.max(0, Math.round((rentalCost - effectiveUsed) * 100) / 100);
+    return { rental, rentalCost, effectiveUsed, remainingAmount };
+  });
+}
+
+/**
  * ═══════════════════════════════════════════════════════════════════════════
  * 📁 Canonical Customer Financial Engine & Ledger Builder
  * ═══════════════════════════════════════════════════════════════════════════
@@ -721,22 +839,20 @@ export function buildCanonicalCustomerLedger(
     const addedFriendBillboardRentals = new Set<string>();
     const addedFriendRentalGroups = new Set<string>();
 
-    friendBillboardRentals.forEach((rental) => {
-      const rentalCost = Number(rental.friend_rental_cost) || Number(rental.customer_rental_price) || 0;
-      const usedAsPayment = Number(rental.used_as_payment) || 0;
-      const remainingAmount = Math.max(0, rentalCost - usedAsPayment);
-      if (remainingAmount <= 0) return;
-
+    computeFriendRentalsWithEffectiveUsed(friendBillboardRentals, payments).forEach(({ rental, remainingAmount }) => {
       const contractNum = Number(rental.contract_number);
       const startDateStr = rental.start_date || '';
       const billboardId = rental.billboard_id;
 
+      // تسجيل اللوحة والعقد قبل التحقق من المتبقي لمنع إعادة إضافتها من friend_rental_data
       if (contractNum && billboardId) {
         addedFriendBillboardRentals.add(`${contractNum}_${String(billboardId).trim()}`);
       }
       if (contractNum && !isNaN(contractNum)) {
         addedFriendRentalGroups.add(`${contractNum}_${startDateStr}`);
       }
+
+      if (remainingAmount <= 0) return;
 
       friendRentalsTotal += remainingAmount;
       const rDate = rental.start_date || rental.created_at || '';

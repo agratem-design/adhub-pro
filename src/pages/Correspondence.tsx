@@ -135,7 +135,7 @@ function TemplatePreview({ company, selected }: { company: Partial<LetterheadCom
 }
 
 function CompanyEditor({ company, initialTab, onSaved, onCancel }: { company: Partial<LetterheadCompany>; initialTab?: 'assets'; onSaved: (c: LetterheadCompany) => void; onCancel: () => void }) {
-  const [c, setC] = useState<Partial<LetterheadCompany>>({ addresses: [], phones: [], brand_color: '#D4A72C', font_family: 'Tajawal', reference_prefix: '', show_watermark: true, ...company });
+  const [c, setC] = useState<Partial<LetterheadCompany>>({ addresses: [], phones: [], brand_color: '#D4A72C', font_family: 'Tajawal', reference_prefix: '', show_watermark: true, show_company_name: true, ...company });
   const [tab, setTab] = useState<string>(initialTab || (company.id ? 'template' : 'company'));
   const [busy, setBusy] = useState(false);
   const [uploads, setUploads] = useState(0);
@@ -237,13 +237,59 @@ function CompanyEditor({ company, initialTab, onSaved, onCancel }: { company: Pa
                 </Select>
               </label>
             </div>
+            <div className="space-y-3 rounded-xl border border-border bg-muted/20 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-sm font-medium">اسم الشركة أسفل الشعار</div>
+                  {isClassicTemplate(selected) && (
+                    <p className="mt-0.5 text-xs text-muted-foreground">يظهر هذا الاسم في القوالب (1 – 20)؛ القالب الكلاسيكي يعرض الشعار فقط.</p>
+                  )}
+                </div>
+                <label className="flex cursor-pointer items-center gap-2 text-sm">
+                  <Switch checked={c.show_company_name !== false} onCheckedChange={v => set({ show_company_name: v })} />
+                  إظهار الاسم
+                </label>
+              </div>
+              {c.show_company_name !== false && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="space-y-1 text-sm">خط اسم الشركة
+                    <Select value={c.company_name_font || '__same'} onValueChange={v => set({ company_name_font: v === '__same' ? null : v })}>
+                      <SelectTrigger className="h-10"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__same">نفس خط الكتابة</SelectItem>
+                        {[...new Set([...LETTER_FONTS, ...NUMBER_FONTS])].map(f => (
+                          <SelectItem key={f} value={f}><span style={{ fontFamily: f }}>{f}</span></SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </label>
+                  <label className="space-y-1 text-sm">حجم خط اسم الشركة
+                    <Select value={c.company_name_size ? String(c.company_name_size) : '__auto'} onValueChange={v => set({ company_name_size: v === '__auto' ? null : Number(v) })}>
+                      <SelectTrigger className="h-10"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__auto">تلقائي ({c.logo_url ? '13pt' : '21pt'})</SelectItem>
+                        {[10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24].map(sz => (
+                          <SelectItem key={sz} value={String(sz)}><span dir="ltr" className="tabular-nums">{sz}pt</span></SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </label>
+                </div>
+              )}
+            </div>
             <TemplatePicker company={c} selected={selected} onChange={id => set({ template: id })} />
           </TabsContent>
           <TabsContent value="assets" className="mt-0 space-y-4 p-4 sm:p-5">
-            <fieldset className="flex flex-wrap items-center gap-2 rounded-xl border border-border p-3">
+            <fieldset className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border p-3">
               <legend className="px-1 text-sm font-medium">موضع الشعار</legend>
-              <Button type="button" size="sm" variant={c.logo_side === 'right' ? 'default' : 'outline'} aria-pressed={c.logo_side === 'right'} onClick={() => set({ logo_side: 'right' })}>يمين الورقة</Button>
-              <Button type="button" size="sm" variant={c.logo_side !== 'right' ? 'default' : 'outline'} aria-pressed={c.logo_side !== 'right'} onClick={() => set({ logo_side: 'left' })}>يسار الورقة</Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="button" size="sm" variant={c.logo_side === 'right' ? 'default' : 'outline'} aria-pressed={c.logo_side === 'right'} onClick={() => set({ logo_side: 'right' })}>يمين الورقة</Button>
+                <Button type="button" size="sm" variant={c.logo_side !== 'right' ? 'default' : 'outline'} aria-pressed={c.logo_side !== 'right'} onClick={() => set({ logo_side: 'left' })}>يسار الورقة</Button>
+              </div>
+              <label className="flex cursor-pointer items-center gap-2 text-sm">
+                <Switch checked={c.show_company_name !== false} onCheckedChange={v => set({ show_company_name: v })} />
+                إظهار اسم الشركة أسفل الشعار
+              </label>
             </fieldset>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="space-y-1 text-sm">اسم الموقِّع<Input value={c.signer_name || ''} onChange={e => set({ signer_name: e.target.value })} /></label>

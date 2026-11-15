@@ -17,6 +17,8 @@ import { CustodyReceiptPrint } from '@/components/custody/CustodyReceiptPrint';
 import { CustodyStatementPrint } from '@/components/custody/CustodyStatementPrint';
 import { CustodySettlementDialog } from '@/components/custody/CustodySettlementDialog';
 import { EmployeeCustodyStatementPrint } from '@/components/custody/EmployeeCustodyStatementPrint';
+import { SuggestiveCombobox } from '@/components/ui/SuggestiveCombobox';
+import { useFinancialSuggestions } from '@/hooks/useFinancialSuggestions';
 
 interface Employee {
   id: string;
@@ -79,6 +81,7 @@ const getAccountInfo = (accountId: string, accounts: CustodyAccount[]) => {
 export default function CustodyManagement() {
   const { canEdit: canEditAuth } = useAuth();
   const canEditSection = canEditAuth('custody');
+  const { receivers, recordRecentReceiver } = useFinancialSuggestions();
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [accounts, setAccounts] = useState<CustodyAccount[]>([]);
   const [transactions, setTransactions] = useState<CustodyTransaction[]>([]);
@@ -302,6 +305,7 @@ export default function CustodyManagement() {
           .eq('id', editingTransaction.id);
 
         if (error) throw error;
+        if (receiverName) recordRecentReceiver(receiverName);
         toast.success('تم تعديل الحركة بنجاح');
       } else {
         // Insert new transaction
@@ -318,6 +322,7 @@ export default function CustodyManagement() {
           } as any);
 
         if (error) throw error;
+        if (receiverName) recordRecentReceiver(receiverName);
         toast.success('تم إضافة الحركة بنجاح');
       }
 
@@ -1599,9 +1604,11 @@ export default function CustodyManagement() {
 
             <div className="grid gap-2">
               <label className="text-sm font-medium">اسم المستلم</label>
-              <Input
+              <SuggestiveCombobox
+                type="receiver"
                 value={receiverName}
-                onChange={(e) => setReceiverName(e.target.value)}
+                onChange={setReceiverName}
+                options={receivers}
                 placeholder="اسم المستلم"
               />
             </div>
