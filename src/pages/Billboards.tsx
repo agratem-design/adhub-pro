@@ -7,7 +7,7 @@ import { useNavigate } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { MapPin, ChevronDown, ChevronUp, BarChart3, Map as MapIcon, Zap, Loader2, Sparkles, Camera, Maximize2, Minimize2 } from 'lucide-react';
+import { MapPin, ChevronDown, ChevronUp, BarChart3, Map as MapIcon, Zap, Loader2, Sparkles, Camera, Maximize2, Minimize2, Eye } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -74,6 +74,7 @@ export default function Billboards() {
   const [selectedCustomers, setSelectedCustomers] = usePersistedState<string[]>('billboards.customers', []);
   const [selectedContractNumbers, setSelectedContractNumbers] = usePersistedState<string[]>('billboards.contractNumbers', []);
   const [selectedOwnerCompanies, setSelectedOwnerCompanies] = usePersistedState<string[]>('billboards.ownerCompanies', []);
+  const [showHidden, setShowHidden] = usePersistedState<boolean>('billboards.showHidden', false);
   const [ownerCompanies, setOwnerCompanies] = useState<Array<{ id: string; name: string; brand_color?: string | null; logo_url?: string | null }>>([]);
   
   // ✅ Marketer: load billboard IDs from their customer's contracts
@@ -661,6 +662,7 @@ export default function Billboards() {
   // ✅ ENHANCED: Enhanced filtering with "منتهي" status support
   const filteredBillboards = useMemo(() => {
     const searched = enhancedSearchBillboards(billboards, searchQuery);
+    const hasHiddenStatusSelected = selectedStatuses.includes('مخفية من المتاح');
     const afterFilters = searched.filter((billboard) => {
       const statusValue = String(((billboard as any).Status ?? (billboard as any).status ?? '')).trim();
       const statusLower = statusValue.toLowerCase();
@@ -675,16 +677,16 @@ export default function Billboards() {
         return false;
       }
 
-      // ✅ استبعاد اللوحات الصديقة المخفية من فلتر "متاحة" (إلا إذا اختار المستخدم فلتر "مخفية من المتاح")
-      const isFriendHidden = !!(billboard as any).friend_company_id && (billboard as any).is_visible_in_available === false;
-      if (isFriendHidden && selectedStatuses.length === 0) {
+      // ✅ استبعاد اللوحات المخفية من المتاح (is_visible_in_available === false) عند البحث أو الفلترة، وتظهر فقط عند تفعيل ظهورها أو اختيار فلتر "مخفية من المتاح"
+      const isHiddenFromAvailable = (billboard as any).is_visible_in_available === false;
+      if (isHiddenFromAvailable && !showHidden && !hasHiddenStatusSelected) {
         return false;
       }
       
       const hasContract = !!(getCurrentContractNumber(billboard) && getCurrentContractNumber(billboard) !== '0');
       const contractExpired = isContractExpired((billboard as any).Rent_End_Date ?? (billboard as any).rent_end_date);
       
-      const isAvailable = isBillboardAvailable(billboard as any);
+      const isAvailable = isBillboardAvailable(billboard as any, showHidden);
       const isBooked = !isAvailable && (((statusLower === 'rented' || statusValue === 'مؤجر' || statusValue === 'محجوز') || hasContract) && !contractExpired);
       
       let isNearExpiry = false;
@@ -707,13 +709,11 @@ export default function Billboards() {
       const isDamaged = maintenanceStatus === 'متضررة اللوحة';
       const isRemovalStatus = isRemoved; // إزالة status
       
-      // ✅ NEW: Check if hidden from available
-      const isHiddenFromAvailable = (billboard as any).is_visible_in_available === false;
-      
       // ✅ NEW: Check if friend billboard
       const isFriendBillboard = !!(billboard as any).friend_company_id;
       
       const matchesStatus = selectedStatuses.length === 0 || selectedStatuses.some(s => (
+        (s === 'all') ||
         (s === 'متاحة' && isAvailable) ||
         (s === 'محجوز' && isBooked) ||
         (s === 'قريبة الانتهاء' && isNearExpiry) ||
@@ -799,7 +799,7 @@ export default function Billboards() {
     }
 
     return afterFilters;
-  }, [billboards, searchQuery, selectedStatuses, selectedCities, selectedSizes, selectedMunicipalities, selectedDistricts, selectedAdTypes, selectedCustomers, selectedContractNumbers, selectedOwnerCompanies, isContractExpired, isMarketer, marketerCustomerId, marketerBillboardIds, activeStatusesMap]);
+  }, [billboards, searchQuery, selectedStatuses, selectedCities, selectedSizes, selectedMunicipalities, selectedDistricts, selectedAdTypes, selectedCustomers, selectedContractNumbers, selectedOwnerCompanies, showHidden, isContractExpired, isMarketer, marketerCustomerId, marketerBillboardIds, activeStatusesMap]);
 
   // ✅ Build size rank map from DB sizes (sort_order) — handles variants like "3x8-T"
   const sizeRankMap = useMemo(() => {
@@ -991,16 +991,22 @@ export default function Billboards() {
   // ✅ NEW: Map billboards memo - shows maintenance and removal by default unless filtered
   const mapBillboards = useMemo(() => {
     const searched = enhancedSearchBillboards(billboards, searchQuery);
+    const hasHiddenStatusSelected = selectedStatuses.includes('مخفية من المتاح');
     const afterFilters = searched.filter((billboard) => {
       const statusValue = String(((billboard as any).Status ?? (billboard as any).status ?? '')).trim();
       const statusLower = statusValue.toLowerCase();
       const maintRaw = (billboard as any).maintenance_status ?? '';
       const maintenanceStatus = String(maintRaw).trim();
+
+      const isHiddenFromAvailable = (billboard as any).is_visible_in_available === false;
+      if (isHiddenFromAvailable && !showHidden && !hasHiddenStatusSelected) {
+        return false;
+      }
       
       const hasContract = !!(getCurrentContractNumber(billboard) && getCurrentContractNumber(billboard) !== '0');
       const contractExpired = isContractExpired((billboard as any).Rent_End_Date ?? (billboard as any).rent_end_date);
       
-      const isAvailable = isBillboardAvailable(billboard as any);
+      const isAvailable = isBillboardAvailable(billboard as any, showHidden);
       const isBooked = !isAvailable && (((statusLower === 'rented' || statusValue === 'مؤجر' || statusValue === 'محجوز') || hasContract) && !contractExpired);
       
       let isNearExpiry = false;
@@ -1023,10 +1029,10 @@ export default function Billboards() {
       const isRemoved = statusValue === 'إزالة' || statusLower === 'ازالة' || maintenanceStatus === 'removed' || maintenanceStatus === 'تمت الإزالة' || maintenanceStatus === 'تحتاج ازالة لغرض التطوير' || maintenanceStatus === 'لم يتم التركيب';
       const isRemovalStatus = isRemoved; // إزالة status
       
-      const isHiddenFromAvailable = (billboard as any).is_visible_in_available === false;
       const isFriendBillboard = !!(billboard as any).friend_company_id;
       
       const matchesStatus = selectedStatuses.length === 0 || selectedStatuses.some(s => (
+        (s === 'all') ||
         (s === 'متاحة' && isAvailable) ||
         (s === 'محجوز' && isBooked) ||
         (s === 'قريبة الانتهاء' && isNearExpiry) ||
@@ -1098,7 +1104,7 @@ export default function Billboards() {
     }
 
     return afterFilters;
-  }, [billboards, searchQuery, selectedStatuses, selectedCities, selectedSizes, selectedMunicipalities, selectedDistricts, selectedAdTypes, selectedCustomers, selectedContractNumbers, selectedOwnerCompanies, isContractExpired, isMarketer, marketerCustomerId, marketerBillboardIds, activeStatusesMap]);
+  }, [billboards, searchQuery, selectedStatuses, selectedCities, selectedSizes, selectedMunicipalities, selectedDistricts, selectedAdTypes, selectedCustomers, selectedContractNumbers, selectedOwnerCompanies, showHidden, isContractExpired, isMarketer, marketerCustomerId, marketerBillboardIds, activeStatusesMap]);
 
   const sortedMapBillboards = useMemo(() => {
     if (mapBillboards.length === 0) return [];
@@ -1138,7 +1144,7 @@ export default function Billboards() {
   // ✅ FIXED: Reset current page when filters change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, selectedStatuses, selectedCities, selectedSizes, selectedMunicipalities, selectedDistricts, selectedAdTypes, selectedCustomers, selectedContractNumbers, selectedOwnerCompanies]);
+  }, [searchQuery, selectedStatuses, selectedCities, selectedSizes, selectedMunicipalities, selectedDistricts, selectedAdTypes, selectedCustomers, selectedContractNumbers, selectedOwnerCompanies, showHidden]);
 
   // ✅ FIXED: Stable pagination handlers
   const handlePageChange = (page: number) => {
@@ -1483,6 +1489,8 @@ export default function Billboards() {
         selectedOwnerCompanies={selectedOwnerCompanies}
         setSelectedOwnerCompanies={setSelectedOwnerCompanies}
         ownerCompanies={ownerCompanies}
+        showHidden={showHidden}
+        setShowHidden={setShowHidden}
         billboards={billboards}
         isMapOpen={mapOpen}
       />
@@ -1739,6 +1747,18 @@ export default function Billboards() {
           </div>
           <h3 className="text-lg font-semibold text-foreground mb-1">لا توجد نتائج</h3>
           <p className="text-sm text-muted-foreground max-w-[300px]">حاول تغيير معايير البحث أو الفلاتر للعثور على اللوحات المطلوبة</p>
+          {!showHidden && !selectedStatuses.includes('مخفية من المتاح') && billboards.some((b: any) => b.is_visible_in_available === false) && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setShowHidden(true)}
+              className="mt-4 cursor-pointer gap-2 rounded-xl border-amber-500/40 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 transition-all duration-200"
+            >
+              <Eye className="h-4 w-4" />
+              إظهار اللوحات المخفية من المتاح
+            </Button>
+          )}
         </div>
       )}
 

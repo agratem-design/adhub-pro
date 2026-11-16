@@ -10,7 +10,7 @@ import MultiSelect from '@/components/ui/multi-select';
 import { 
   Filter, Search, LayoutGrid, MapPin, Maximize2, Building2, Megaphone, Users, FileText, X, 
   ChevronDown, ChevronUp, Sparkles, SlidersHorizontal, Check, RotateCcw,
-  CircleCheck, Clock, Ban, Wrench, EyeOff, Handshake, AlertTriangle
+  CircleCheck, Clock, Ban, Wrench, Eye, EyeOff, Handshake, AlertTriangle
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -43,6 +43,8 @@ interface BillboardFiltersProps {
   selectedOwnerCompanies?: string[];
   setSelectedOwnerCompanies?: (companies: string[]) => void;
   ownerCompanies?: OwnerCompanyOption[];
+  showHidden?: boolean;
+  setShowHidden?: (show: boolean) => void;
   cities: string[];
   billboardSizes: string[];
   billboardMunicipalities: string[];
@@ -156,6 +158,8 @@ export const BillboardFilters: React.FC<BillboardFiltersProps> = ({
   selectedOwnerCompanies = [],
   setSelectedOwnerCompanies,
   ownerCompanies = [],
+  showHidden = false,
+  setShowHidden,
   cities = [],
   billboardSizes = [],
   billboardMunicipalities = [],
@@ -220,6 +224,10 @@ export const BillboardFilters: React.FC<BillboardFiltersProps> = ({
       });
   }, [uniqueContractNumbers]);
 
+  const hiddenCount = React.useMemo(() => {
+    return (billboards || []).filter((b: any) => b.is_visible_in_available === false).length;
+  }, [billboards]);
+
   // حساب عدد الفلاتر النشطة
   const activeFiltersCount = [
     selectedStatuses.length > 0,
@@ -230,7 +238,8 @@ export const BillboardFilters: React.FC<BillboardFiltersProps> = ({
     selectedAdTypes.length > 0,
     selectedCustomers.length > 0,
     selectedContractNumbers.length > 0,
-    (selectedOwnerCompanies || []).length > 0
+    (selectedOwnerCompanies || []).length > 0,
+    !!showHidden
   ].filter(Boolean).length;
 
   // دالة إعادة تعيين جميع الفلاتر
@@ -245,6 +254,7 @@ export const BillboardFilters: React.FC<BillboardFiltersProps> = ({
     setSelectedCustomers([]);
     setSelectedContractNumbers([]);
     if (setSelectedOwnerCompanies) setSelectedOwnerCompanies([]);
+    if (setShowHidden) setShowHidden(false);
   };
 
   // ✅ التحقق من حالة فلتر سريع
@@ -357,6 +367,39 @@ export const BillboardFilters: React.FC<BillboardFiltersProps> = ({
               onClick={() => toggleQuickStatus(status.value)}
             />
           ))}
+
+          {setShowHidden && (
+            <>
+              <div className="h-5 w-px bg-border/70 mx-0.5 hidden sm:block" aria-hidden="true" />
+              <button
+                type="button"
+                onClick={() => setShowHidden(!showHidden)}
+                aria-pressed={!!showHidden}
+                title={showHidden ? 'إخفاء اللوحات المخفية من المتاح' : 'إظهار اللوحات المخفية من المتاح ضمن البحث والفلتر'}
+                className={cn(
+                  "inline-flex h-8 cursor-pointer select-none items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-all duration-200",
+                  showHidden
+                    ? "border-amber-500/60 bg-amber-500/15 text-amber-700 dark:text-amber-300 shadow-sm"
+                    : "border-dashed border-border bg-background/60 text-muted-foreground hover:bg-muted hover:text-foreground"
+                )}
+              >
+                {showHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                <span>إظهار المخفية</span>
+                {hiddenCount > 0 && (
+                  <Badge
+                    variant="secondary"
+                    className={cn(
+                      "h-4 min-w-4 px-1 text-[10px] rounded-full font-manrope font-bold",
+                      showHidden ? "bg-amber-500/20 text-amber-700 dark:text-amber-300" : "bg-foreground/10"
+                    )}
+                  >
+                    {hiddenCount}
+                  </Badge>
+                )}
+                {showHidden && <Check className="h-3.5 w-3.5" />}
+              </button>
+            </>
+          )}
         </div>
         
         {/* زر مسح الكل */}
@@ -799,6 +842,14 @@ export const BillboardFilters: React.FC<BillboardFiltersProps> = ({
             />
           )}
           
+          {showHidden && setShowHidden && (
+            <ActiveFilterBadge
+              label="إظهار المخفية من المتاح"
+              onRemove={() => setShowHidden(false)}
+              variant="warning"
+            />
+          )}
+
           {selectedStatuses.filter(s => s !== 'all').map(status => (
             <ActiveFilterBadge
               key={status}
