@@ -5,7 +5,7 @@
 import { 
   resolveBillboardAvailability, 
   isDateExpired as serviceIsDateExpired,
-  checkMaintenanceOrRemoval,
+  isBillboardAdminHidden,
   normalizeDateOnly
 } from '@/services/billboardAvailabilityService';
 
@@ -71,10 +71,8 @@ export const shouldShowContractInfo =(billboard: any): boolean => {
   return !isContractExpired(endDate);
 };
 
-export const isBillboardBlockedFromAvailability = (billboard: any): boolean => {
-  const check = checkMaintenanceOrRemoval(billboard);
-  return check.isRemoved || check.isMaintenance;
-};
+// المانع الوحيد = الإخفاء من المتاح (الإزالة مخفية افتراضياً، الصيانة لا تمنع)
+export const isBillboardBlockedFromAvailability = (billboard: any): boolean => isBillboardAdminHidden(billboard);
 
 export const isBillboardAvailable = (billboard: any, ignoreVisibility = false): boolean => {
   const resolution = resolveBillboardAvailability(billboard, (billboard as any)?.contracts || [], {

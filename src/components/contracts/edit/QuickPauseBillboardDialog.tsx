@@ -9,8 +9,9 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { PauseCircle, Loader2 } from 'lucide-react';
-import { calculateRemainingBillboardValue } from '@/utils/contractBillboardCalculations';
+import { calculateRemainingBillboardValue, roundPauseRefundUp } from '@/utils/contractBillboardCalculations';
 import { executeQuickPause } from '@/services/contractBillboardSwapService';
+import { isContractBoardInstalled } from '@/services/contractEditService';
 import { toast } from 'sonner';
 
 interface Props {
@@ -63,13 +64,19 @@ export function QuickPauseBillboardDialog({
   const [isExecuting, setIsExecuting] = useState(false);
 
   const [saved, setSaved] = useState<SavedPausePrice | null>(null);
+  // اللوحة غير المركّبة: الطباعة والتركيب لم يُنفَّذا فيُخصمان كاملين
+  const [installed, setInstalled] = useState(true);
   useEffect(() => {
     if (!open) return;
     let active = true;
     setPhysicallyRemoved(false); setSaved(null); setResolution('refund'); setNotes(''); setSwapOpen(false);
     (async () => {
-      const { data, error } = await supabase.from('Contract').select('*').eq('Contract_Number', contractNumber).single();
+      const [{ data, error }, isInstalled] = await Promise.all([
+        supabase.from('Contract').select('*').eq('Contract_Number', contractNumber).single(),
+        isContractBoardInstalled(contractNumber, Number(billboard.ID)).catch(() => true),
+      ]);
       if (!active) return;
+      setInstalled(isInstalled);
       if (error) { toast.error('تعذر تحميل السعر المحفوظ'); return; }
       const contractRecord = data as unknown as Record<string, unknown>;
       const price = parsePriceSnapshot(data.billboard_prices).find(p => priceId(p) === String(billboard.ID));
@@ -97,6 +104,11 @@ export function QuickPauseBillboardDialog({
       installCost: Number(saved?.installationCost || 0),
     });
   }, [saved, pauseDate, effectivePrice]);
+  // المبلغ الذي ستخصمه قاعدة البيانات فعلاً (مقرّب لأعلى 100)
+  const servicesCost = Math.min(effectivePrice, Number(saved?.printCost || 0) + Number(saved?.installationCost || 0));
+  const rentalBase = Math.max(0, effectivePrice - servicesCost);
+  const pauseRefund = roundPauseRefundUp(rentalBase, remainingCalc.remainingDays, remainingCalc.totalDays, installed ? 0 : servicesCost);
+  const pauseConsumed = Math.max(0, effectivePrice - pauseRefund);
 
   const handleExecute = async () => {
     if (!billboard || !saved || isExecuting || !pauseDate || pauseDate < saved.start || pauseDate > saved.end) return;
@@ -170,7 +182,7 @@ export function QuickPauseBillboardDialog({
             <Button variant={resolution === 'refund' ? 'default' : 'outline'} className="h-auto min-h-12 whitespace-normal cursor-pointer transition-all duration-200" onClick={() => setResolution('refund')}>دون بديل وخصم القيمة</Button>
             <Button variant={resolution === 'replace' ? 'default' : 'outline'} className="h-auto min-h-12 whitespace-normal cursor-pointer transition-all duration-200" disabled={physicallyRemoved} onClick={() => setResolution('replace')}>اختيار لوحة بديلة</Button>
           </div>
-          <p className="text-xs text-muted-foreground">{resolution === 'replace' ? 'تُحفظ اللوحة الأصلية في السجل، وتُنقل قيمة المدة المتبقية إلى البديلة وفق تسوية الاستبدال.' : 'تُستبعد اللوحة من اللوحات النشطة وتبقى في السجل؛ يُخصم الإيجار غير المستهلك وتبقى خدمات التركيب والطباعة المنفذة محسوبة.'} {physicallyRemoved ? 'ستُحفظ واقعة الإزالة الفعلية في العقد.' : 'الإزالة الفعلية تُوثّق عند إتمام مهمة الإزالة.'}</p>
+          <p className="text-xs text-muted-foreground">{resolution === 'replace' ? 'تُحفظ اللوحة الأصلية في السجل، وتُنقل قيمة المدة المتبقية إلى البديلة وفق تسوية الاستبدال.' : (installed ? 'تُستبعد اللوحة من اللوحات النشطة وتبقى في السجل؛ يُخصم الإيجار غير المستهلك وتبقى خدمات التركيب والطباعة المنفذة محسوبة.' : 'تُستبعد اللوحة من اللوحات النشطة وتبقى في السجل؛ اللوحة لم تُركَّب، فيُخصم الإيجار غير المستهلك مع الطباعة والتركيب.')} {physicallyRemoved ? 'ستُحفظ واقعة الإزالة الفعلية في العقد.' : 'الإزالة الفعلية تُوثّق عند إتمام مهمة الإزالة.'}</p>
           {resolution === 'refund' && <>
           {/* Pause Date */}
           <div className="space-y-1.5">
@@ -190,12 +202,13 @@ export function QuickPauseBillboardDialog({
           <div className="p-3 rounded-lg bg-primary/10 border border-emerald-500/20 text-xs space-y-1">
             <div className="flex justify-between items-center text-emerald-500 font-bold">
               <span>{resolution === 'refund' ? 'قيمة الخصم من العقد:' : 'قيمة المدة المتبقية للتسوية:'}</span>
-              <span className="text-sm">{Math.round(remainingCalc.remainingValue).toLocaleString('ar-LY')} {currencySymbol}</span>
+              <span className="text-sm">{pauseRefund.toLocaleString('ar-LY')} {currencySymbol}</span>
             </div>
             <div className="flex justify-between items-center text-muted-foreground text-[11px] pt-1">
-              <span>المبلغ المستهلك للأيام المنقضية ({remainingCalc.elapsedDays} يوم):</span>
-              <span>{Math.round(remainingCalc.consumedValue).toLocaleString('ar-LY')} {currencySymbol}</span>
+              <span>يبقى على الزبون ({remainingCalc.elapsedDays} يوم منقضٍ{installed && servicesCost > 0 ? ' + الخدمات المنفذة' : ''}):</span>
+              <span>{pauseConsumed.toLocaleString('ar-LY')} {currencySymbol}</span>
             </div>
+            <p className="text-[10px] text-muted-foreground pt-0.5">يُقرَّب المبلغ المخصوم لأعلى 100 {currencySymbol}.</p>
           </div>
 
           {resolution === 'refund' && <>

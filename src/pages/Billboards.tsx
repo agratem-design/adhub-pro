@@ -35,6 +35,8 @@ import { useBillboardActions } from '@/hooks/useBillboardActions';
 import { useBillboardExport } from '@/hooks/useBillboardExport';
 import { useBillboardContract } from '@/hooks/useBillboardContract';
 import { isBillboardAvailable } from '@/utils/contractUtils';
+import { checkMaintenanceOrRemoval } from '@/services/billboardAvailabilityService';
+import { buildBillboardStatusUpdate, isHiddenFromAvailable } from '@/lib/billboardStatusCatalog';
 import { smartArabicMatch } from '@/lib/arabicSearch';
 import { supabase } from '@/integrations/supabase/client';
 import { Billboard } from '@/types';
@@ -137,7 +139,15 @@ export default function Billboards() {
     status: '',
     type: '',
     description: '',
-    priority: 'normal'
+    priority: 'normal',
+    hideFromAvailable: false,
+  });
+  const maintenanceFormFrom = (b: any) => ({
+    status: b.maintenance_status || 'operational',
+    type: b.maintenance_type || '',
+    description: b.maintenance_notes || '',
+    priority: b.maintenance_priority || 'normal',
+    hideFromAvailable: isHiddenFromAvailable(b),
   });
 
   // Custom hooks
@@ -379,12 +389,7 @@ export default function Billboards() {
         const billboard = list.find((b: any) => String(b.ID) === String(billboardId));
         if (billboard) {
           setSelectedBillboard(billboard);
-          setMaintenanceForm({
-            status: billboard.maintenance_status || '',
-            type: billboard.maintenance_type || '',
-            description: billboard.maintenance_notes || '',
-            priority: billboard.maintenance_priority || 'normal'
-          });
+          setMaintenanceForm(maintenanceFormFrom(billboard));
           setIsMaintenanceDialogOpen(true);
         }
       }
@@ -477,23 +482,18 @@ export default function Billboards() {
     }
 
     try {
-      // تحديد القيم حسب حالة الصيانة
+      // الحالة للعرض فقط؛ الإخفاء من المتاح يُحفظ صراحةً من مفتاح الإخفاء
       const updateData: any = {
-        maintenance_status: maintenanceForm.status,
+        ...buildBillboardStatusUpdate({
+          status: maintenanceForm.status,
+          hide: maintenanceForm.hideFromAvailable,
+          billboard: selectedBillboard,
+        }),
         maintenance_date: new Date().toISOString(),
         maintenance_notes: maintenanceForm.description || null,
         maintenance_type: maintenanceForm.type || null,
         maintenance_priority: maintenanceForm.priority
       };
-
-      // ✅ إذا كانت حالة الصيانة "تحتاج ازالة لغرض التطوير" أو "لم يتم التركيب" أو "تمت الإزالة"، تغيير Status إلى "إزالة"
-      if (
-        maintenanceForm.status === 'تحتاج ازالة لغرض التطوير' ||
-        maintenanceForm.status === 'لم يتم التركيب' ||
-        maintenanceForm.status === 'removed'
-      ) {
-        updateData.Status = 'إزالة';
-      }
 
       const { error } = await supabase
         .from('billboards')
@@ -516,17 +516,18 @@ export default function Billboards() {
       }
 
       toast.success(
-        (maintenanceForm.status === 'تحتاج ازالة لغرض التطوير' || maintenanceForm.status === 'لم يتم التركيب')
-          ? 'تم تغيير حالة اللوحة إلى "إزالة" ولن تظهر في اللوحات المتاحة'
-          : 'تم تحديث حالة الصيانة بنجاح'
+        maintenanceForm.hideFromAvailable
+          ? 'تم حفظ حالة اللوحة — مخفية من المتاح'
+          : 'تم حفظ حالة اللوحة — ظاهرة في المتاح'
       );
-      
+
       setIsMaintenanceDialogOpen(false);
       setMaintenanceForm({
         status: '',
         type: '',
         description: '',
-        priority: 'normal'
+        priority: 'normal',
+        hideFromAvailable: false,
       });
       // ✅ تأجيل + startTransition لمنع تجميد الواجهة بعد إغلاق النافذة
       const _billboardIdToUpdate = selectedBillboard?.ID;
@@ -663,23 +664,18 @@ export default function Billboards() {
   const filteredBillboards = useMemo(() => {
     const searched = enhancedSearchBillboards(billboards, searchQuery);
     const hasHiddenStatusSelected = selectedStatuses.includes('مخفية من المتاح');
+    // اختيار فلتر إزالة صريح يُظهر لوحاته حتى لو كانت مخفية
+    const hasRemovalStatusSelected = selectedStatuses.some((s) => s === 'إزالة' || s === 'لم يتم التركيب' || s === 'تحتاج ازالة لغرض التطوير');
     const afterFilters = searched.filter((billboard) => {
       const statusValue = String(((billboard as any).Status ?? (billboard as any).status ?? '')).trim();
       const statusLower = statusValue.toLowerCase();
       const maintRaw = (billboard as any).maintenance_status ?? '';
       const maintenanceStatus = String(maintRaw).trim();
-      
-      // ✅ استبعاد اللوحات التي حالتها "إزالة" أو حالات صيانة خاصة فقط إذا لم يُختَر فلتر حالة
-      const isRemoved = statusValue === 'إزالة' || statusLower === 'ازالة' || maintenanceStatus === 'تحتاج ازالة لغرض التطوير' || maintenanceStatus === 'لم يتم التركيب';
-      
-      // إذا اختار المستخدم فلتر حالة معينة، لا نستبعد اللوحات - ندعهم يرونها حسب الفلتر
-      if (isRemoved && selectedStatuses.length === 0) {
-        return false;
-      }
 
-      // ✅ استبعاد اللوحات المخفية من المتاح (is_visible_in_available === false) عند البحث أو الفلترة، وتظهر فقط عند تفعيل ظهورها أو اختيار فلتر "مخفية من المتاح"
-      const isHiddenFromAvailable = (billboard as any).is_visible_in_available === false;
-      if (isHiddenFromAvailable && !showHidden && !hasHiddenStatusSelected) {
+      // الحالة للعرض فقط؛ الإخفاء من المتاح هو ما يُخفي (الإزالة مخفية افتراضياً)
+      const isRemoved = checkMaintenanceOrRemoval(billboard).isRemoved;
+      const hiddenFromAvailable = isHiddenFromAvailable(billboard);
+      if (hiddenFromAvailable && !showHidden && !hasHiddenStatusSelected && !hasRemovalStatusSelected) {
         return false;
       }
       
@@ -723,17 +719,17 @@ export default function Billboards() {
         (s === 'تحتاج ازالة لغرض التطوير' && needsRemoval) ||
         (s === 'قيد الصيانة' && isUnderMaintenance) ||
         (s === 'متضررة اللوحة' && isDamaged) ||
-        (s === 'مخفية من المتاح' && isHiddenFromAvailable) ||
+        (s === 'مخفية من المتاح' && hiddenFromAvailable) ||
         (s === 'لوحات صديقة' && isFriendBillboard) ||
         (s === 'ممزقة' && !!(activeStatusesMap[Number((billboard as any).ID || (billboard as any).id)] || []).some((x: any) => x.status_type === 'torn_ad'))
       ));
-      
+
       const matchesCity = selectedCities.length === 0 || selectedCities.includes((billboard as any).City || billboard.city || '');
       const sizeVal = String((billboard as any).Size || billboard.size || '').trim();
       const matchesSize = selectedSizes.length === 0 || selectedSizes.includes(sizeVal);
       const municipalityVal = String((billboard as any).Municipality || (billboard as any).municipality || '').trim();
       const matchesMunicipality = selectedMunicipalities.length === 0 || selectedMunicipalities.includes(municipalityVal);
-      
+
       // ✅ NEW: District filter
       const districtVal = String((billboard as any).District || (billboard as any).district || '').trim();
       const matchesDistrict = selectedDistricts.length === 0 || selectedDistricts.includes(districtVal);
@@ -1715,12 +1711,7 @@ export default function Billboards() {
               onDelete={(id) => deleteBillboard(id)}
               onMaintenance={(b: any) => {
                 setSelectedBillboard(b);
-                setMaintenanceForm({
-                  status: b.maintenance_status || '',
-                  type: b.maintenance_type || '',
-                  description: b.maintenance_notes || '',
-                  priority: b.maintenance_priority || 'normal'
-                });
+                setMaintenanceForm(maintenanceFormFrom(b));
                 setIsMaintenanceDialogOpen(true);
               }}
               hasActiveContractCheck={hasActiveContract}
@@ -1747,7 +1738,7 @@ export default function Billboards() {
           </div>
           <h3 className="text-lg font-semibold text-foreground mb-1">لا توجد نتائج</h3>
           <p className="text-sm text-muted-foreground max-w-[300px]">حاول تغيير معايير البحث أو الفلاتر للعثور على اللوحات المطلوبة</p>
-          {!showHidden && !selectedStatuses.includes('مخفية من المتاح') && billboards.some((b: any) => b.is_visible_in_available === false) && (
+          {!showHidden && !selectedStatuses.includes('مخفية من المتاح') && billboards.some((b: any) => isHiddenFromAvailable(b)) && (
             <Button
               type="button"
               variant="outline"

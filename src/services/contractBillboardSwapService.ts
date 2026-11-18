@@ -19,6 +19,11 @@ export interface InstantBillboardSwapParams {
   swapRequestId?: string;
   /** سبب التبديل (مثل: إزالة اللوحة، بناءً على رغبة الزبون) */
   reason?: string;
+  /**
+   * installation_error: تصحيح خطأ تركيب — استبدال في نفس الموضع بلا إيقاف ولا ملحق
+   * ولا أي أثر مالي في العقد، ويعود بند التركيب «قيد الانتظار» للوحة البديلة.
+   */
+  mode?: 'standard' | 'installation_error';
 }
 
 export interface InstantBillboardSwapResult {
@@ -91,6 +96,11 @@ function mapRpcErrorToUserMessage(code: string, rawMessage?: string): string {
       return 'ليس لديك صلاحية لتعديل هذا العقد.';
     case 'INVALID_INPUT':
       return 'بيانات التبديل غير مكتملة أو غير صالحة.';
+    case 'SIZE_MISMATCH':
+      return 'يجب اختيار لوحة بديلة بنفس المقاس.';
+    case 'PGRST202':
+    case '42883':
+      return 'ميزة «تصحيح خطأ التركيب» تحتاج تحديث قاعدة البيانات أولاً. لم يتم تطبيق أي تغيير.';
     default:
       if (rawMessage && !rawMessage.includes('P0001') && !rawMessage.includes('violates')) {
         return rawMessage;
@@ -213,16 +223,25 @@ export async function executeInstantBillboardSwap(
   }
 
   const stableSwapRequestId = params.swapRequestId || createRequestId();
+  const isInstallationError = params.mode === 'installation_error';
 
   try {
-    const { data: rpcRes, error: rpcErr } = await (supabase as any).rpc('replace_contract_billboard_lifecycle', {
-      p_contract_number: Number(contractNumber),
-      p_original_billboard_id: Number(originalBillboardId),
-      p_replacement_billboard_id: Number(replacementBillboardId),
-      p_user_id: userId || null,
-      p_swap_event_id: stableSwapRequestId || null,
-      p_reason: reason?.trim() || null,
-    });
+    const { data: rpcRes, error: rpcErr } = isInstallationError
+      ? await (supabase as any).rpc('swap_billboard_installation_error', {
+          p_contract_number: Number(contractNumber),
+          p_original_billboard_id: Number(originalBillboardId),
+          p_replacement_billboard_id: Number(replacementBillboardId),
+          p_request_id: stableSwapRequestId || null,
+          p_reason: reason?.trim() || null,
+        })
+      : await (supabase as any).rpc('replace_contract_billboard_lifecycle', {
+          p_contract_number: Number(contractNumber),
+          p_original_billboard_id: Number(originalBillboardId),
+          p_replacement_billboard_id: Number(replacementBillboardId),
+          p_user_id: userId || null,
+          p_swap_event_id: stableSwapRequestId || null,
+          p_reason: reason?.trim() || null,
+        });
 
     if (rpcErr) {
       console.error('RPC execute_instant_billboard_swap failed:', rpcErr);
@@ -245,8 +264,7 @@ export async function executeInstantBillboardSwap(
 
     if (!rpcRes || !rpcRes.success) {
       const code = rpcRes?.code || 'SWAP_FAILED';
-      const msg = rpcRes?.message || mapRpcErrorToUserMessage(code);
-      return {
+      const msg = rpcRes?.message || mapRpcErrorToUserMessage(code);      return {
         success: false,
         code,
         error: msg,
@@ -267,7 +285,8 @@ export async function executeInstantBillboardSwap(
 
     // إذا كانت اللوحة المستبدلة هي أصلاً لوحة بديلة مسجلة في paused_billboard_replacements
     // (تبديل لوحة مبدلة B -> C)، نحدّث مؤشر البديلة فوراً إلى C حتى لا تبقى B معلّقة وتظهر لوحتان بديلتان.
-    try {
+    // تصحيح خطأ التركيب يعالج ذلك داخل قاعدة البيانات ويُبقي بنود التركيب (منقولة للبديلة)، فلا نحذف شيئاً هنا.
+    if (!isInstallationError) try {
       const { data: existingRepls } = await supabase
         .from('paused_billboard_replacements' as any)
         .select('id, paused_billboard_id')

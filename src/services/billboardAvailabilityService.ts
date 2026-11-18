@@ -214,20 +214,26 @@ export function checkMaintenanceOrRemoval(billboard: any): {
   statusType: 'REMOVED' | 'MAINTENANCE' | null;
   label: string;
 } {
-  const status = String(billboard.Status || billboard.status || '').trim().toLowerCase();
-  const maintStatus = String(billboard.maintenance_status || '').trim().toLowerCase();
-  const maintType = String(billboard.maintenance_type || '').trim().toLowerCase();
+  // توحيد الهمزات والمسافات حتى لا تفلت «إزالة/ازالة» من الفحص
+  const norm = (v: any) => String(v || '').trim().toLowerCase().replace(/[إأآ]/g, 'ا').replace(/\s+/g, ' ');
+  // مصدر حالة اللوحة الرسمي = maintenance_status. حقل Status قديم (يُقبل «إزالة» فيه للبيانات القديمة فقط).
+  // maintenance_type نص ملاحظات حر ولا يحدد الحالة.
+  const status = norm(billboard.Status || billboard.status);
+  const maintStatus = norm(billboard.maintenance_status);
 
-  const isRemoved =
-    status === 'إزالة' || status === 'ازالة' || status === 'removed' ||
-    maintStatus === 'removed' || maintStatus === 'تمت الإزالة' ||
-    maintStatus === 'تحتاج ازالة لغرض التطوير' || maintStatus === 'لم يتم التركيب' ||
-    maintType === 'تمت الإزالة' || maintType === 'تحتاج إزالة' || maintType === 'لم يتم التركيب';
+  const REMOVED_VALUES = new Set([
+    'removed', 'ازالة', 'تمت الازالة', 'تحتاج ازالة', 'ازالة للتطوير',
+    'تحتاج ازالة لغرض التطوير', 'لم يتم التركيب',
+  ]);
+  const NOT_INSTALLED = 'لم يتم التركيب';
+  const NEEDS_REMOVAL = new Set(['تحتاج ازالة', 'ازالة للتطوير', 'تحتاج ازالة لغرض التطوير']);
+
+  const isRemoved = REMOVED_VALUES.has(maintStatus) || status === 'ازالة' || status === 'removed';
 
   if (isRemoved) {
     let label = 'تمت الإزالة';
-    if (maintStatus === 'لم يتم التركيب' || maintType === 'لم يتم التركيب') label = 'لم يتم التركيب';
-    if (maintStatus === 'تحتاج ازالة لغرض التطوير' || maintType === 'تحتاج إزالة') label = 'تحتاج إزالة';
+    if (maintStatus === NOT_INSTALLED) label = 'لم يتم التركيب';
+    if (NEEDS_REMOVAL.has(maintStatus)) label = 'تحتاج إزالة';
     return { isRemoved: true, isMaintenance: false, statusType: 'REMOVED', label };
   }
 
@@ -245,6 +251,26 @@ export function checkMaintenanceOrRemoval(billboard: any): {
   }
 
   return { isRemoved: false, isMaintenance: false, statusType: null, label: '' };
+}
+
+/**
+ * ✅ البوابة الوحيدة للإخفاء من المتاح (الصفحة + كل ملفات التصدير).
+ * - is_visible_in_available === false ← مخفية.
+ * - حالة إزالة ← مخفية افتراضياً (ما لم يُختر «إظهار» صراحةً = true).
+ * - الصيانة لا تُخفي؛ هي شارة حالة فقط.
+ */
+export function isBillboardAdminHidden(billboard: any): boolean {
+  const flag = billboard?.is_visible_in_available;
+  if (flag === false) return true;
+  const statusRaw = String(billboard?.Status ?? billboard?.status ?? '').trim().toLowerCase();
+  const maintRaw = String(billboard?.maintenance_status ?? '').trim().toLowerCase();
+  if (statusRaw === 'مخفي' || statusRaw === 'hidden' || maintRaw === 'مخفي' || maintRaw === 'hidden') return true;
+  return flag !== true && checkMaintenanceOrRemoval(billboard).isRemoved;
+}
+
+/** لا تُصدَّر في أي ملف «متاح» (حتى لو اختير عقدها يدوياً). */
+export function isBillboardHardExcludedFromAvailable(billboard: any): boolean {
+  return isBillboardAdminHidden(billboard);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -527,7 +553,7 @@ export function resolveBillboardAvailability(
 
   // 6. Active & Future Contract Marketing Sources & Overrides
   const isFriendBillboard = Boolean(billboard.friend_company_id);
-  const isIndividuallyHidden = billboard.is_visible_in_available === false;
+  const isIndividuallyHidden = isBillboardAdminHidden(billboard);
   const isRequestedShowOnBillboard = billboard.is_visible_in_available === true;
 
   // Exact unexpired contracts that are explicitly marketing-activated:
@@ -560,19 +586,16 @@ export function resolveBillboardAvailability(
     effectiveRentEndDate <= upcomingWindowEnd;
 
   // 8. Deterministic Classification
-  if (maintCheck.isRemoved || maintCheck.isMaintenance) {
+  // الإخفاء (is_visible_in_available) هو المانع الوحيد؛ الإزالة مخفية افتراضياً، والصيانة شارة فقط.
+  if (isIndividuallyHidden) {
     classification = 'EXCLUDED';
     effectiveMarketingVisibility = 'FORCE_HIDE';
     isMarketingVisible = false;
     isAvailableNow = false;
-    reason = maintCheck.label;
-  } else if (isIndividuallyHidden) {
-    classification = 'EXCLUDED';
-    effectiveMarketingVisibility = 'FORCE_HIDE';
-    isMarketingVisible = false;
-    isAvailableNow = false;
-    reason = 'اللوحة مخفية إدارياً على مستوى اللوحة (FORCE_HIDE)';
-    statusLabelArabic = 'مخفية إدارياً';
+    reason = maintCheck.isRemoved
+      ? `${maintCheck.label} — مخفية من المتاح`
+      : 'اللوحة مخفية إدارياً على مستوى اللوحة (FORCE_HIDE)';
+    statusLabelArabic = maintCheck.isRemoved ? maintCheck.label : 'مخفية إدارياً';
   } else if (unexpiredContracts.length === 0) {
     // ═════════════════════════════════════════════════════════════════════════
     // A. AVAILABLE WITHOUT ACTIVE/FUTURE OCCUPANCY (AVAILABLE NOW)

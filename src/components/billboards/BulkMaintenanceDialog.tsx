@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
+import { isRemovalStatusValue, mergeStatusOptions } from '@/lib/billboardStatusCatalog';
 
 interface MaintenanceStatus {
   id: string;
@@ -47,17 +48,6 @@ interface BulkMaintenanceDialogProps {
   onSuccess?: () => Promise<void> | void;
   onLocalUpdate?: (id: number | string, updates: Record<string, any>) => void;
 }
-
-const DEFAULT_STATUSES: { value: string; label: string; color: string }[] = [
-  { value: 'operational', label: 'بحالة جيدة', color: '#22c55e' },
-  { value: 'maintenance', label: 'قيد الصيانة', color: '#f59e0b' },
-  { value: 'repair_needed', label: 'تحتاج إصلاح', color: '#ef4444' },
-  { value: 'out_of_service', label: 'خارج الخدمة', color: '#dc2626' },
-  { value: 'لم يتم التركيب', label: 'لم يتم التركيب', color: '#9333ea' },
-  { value: 'متضررة اللوحة', label: 'متضررة اللوحة', color: '#ea580c' },
-  { value: 'تحتاج ازالة لغرض التطوير', label: 'تحتاج إزالة للتطوير', color: '#d97706' },
-  { value: 'removed', label: 'تمت الإزالة', color: '#64748b' },
-];
 
 export const BulkMaintenanceDialog: React.FC<BulkMaintenanceDialogProps> = ({
   open,
@@ -108,7 +98,7 @@ export const BulkMaintenanceDialog: React.FC<BulkMaintenanceDialogProps> = ({
     const name = customStatus.trim();
     if (dynamicStatuses.some((s) => s.name === name || s.label === name)) {
       const existing = dynamicStatuses.find((s) => s.label === name || s.name === name);
-      if (existing) setStatus(existing.name);
+      if (existing) changeStatus(existing.name);
       setCustomStatus('');
       setShowCustomInput(false);
       return;
@@ -118,7 +108,7 @@ export const BulkMaintenanceDialog: React.FC<BulkMaintenanceDialogProps> = ({
       .insert({ name, label: name, color: '#6b7280' });
     if (!error) {
       await loadStatuses();
-      setStatus(name);
+      changeStatus(name);
       toast.success(`تمت إضافة حالة "${name}" بنجاح`);
     } else {
       toast.error('تعذر حفظ الحالة الجديدة');
@@ -127,21 +117,18 @@ export const BulkMaintenanceDialog: React.FC<BulkMaintenanceDialogProps> = ({
     setShowCustomInput(false);
   };
 
-  const allStatuses = React.useMemo(() => {
-    if (dynamicStatuses.length > 0) {
-      return dynamicStatuses.map((s) => ({
-        value: s.name,
-        label: s.label || s.name,
-        color: s.color || '#6b7280',
-      }));
-    }
-    return DEFAULT_STATUSES;
-  }, [dynamicStatuses]);
+  const allStatuses = React.useMemo(() => mergeStatusOptions(dynamicStatuses), [dynamicStatuses]);
 
-  const isRemovalStatus =
-    status === 'تحتاج ازالة لغرض التطوير' ||
-    status === 'لم يتم التركيب' ||
-    status === 'removed';
+  const isRemovalStatus = isRemovalStatusValue(status);
+
+  // الإزالة تختار «إخفاء من المتاح» تلقائياً (يمكن تغييره)، والرجوع عنها يعيد «دون تغيير»
+  const changeStatus = (value: string) => {
+    const wasRemoval = isRemovalStatusValue(status);
+    const nowRemoval = isRemovalStatusValue(value);
+    setStatus(value);
+    if (nowRemoval && !wasRemoval) setVisibilityAction('hide');
+    if (!nowRemoval && wasRemoval) setVisibilityAction('keep');
+  };
 
   const billboardIds = React.useMemo(() => {
     return billboards.map((b) => Number(b.ID || b.id)).filter((id) => Boolean(id) && !isNaN(id));
@@ -167,10 +154,7 @@ export const BulkMaintenanceDialog: React.FC<BulkMaintenanceDialogProps> = ({
         maintenance_type: type.trim() || null,
       };
 
-      if (isRemovalStatus) {
-        updateData.Status = 'إزالة';
-      }
-
+      // الحالة للعرض فقط — لا نكتب فوق حقل Status الخاص بالإيجار
       if (visibilityAction === 'show') {
         updateData.is_visible_in_available = true;
       } else if (visibilityAction === 'hide') {
@@ -179,10 +163,15 @@ export const BulkMaintenanceDialog: React.FC<BulkMaintenanceDialogProps> = ({
 
       const { error } = await supabase
         .from('billboards')
-        .update(updateData)
+        .update(updateData as any)
         .in('ID', billboardIds);
 
       if (error) throw error;
+
+      // تنظيف القيمة القديمة «إزالة» في Status عند الرجوع لحالة غير إزالة
+      if (!isRemovalStatus) {
+        await supabase.from('billboards').update({ Status: 'متاح' }).in('ID', billboardIds).in('Status', ['إزالة', 'ازالة']);
+      }
 
       // Add to maintenance_history if type or description exists
       if (type.trim() || description.trim()) {
@@ -209,9 +198,9 @@ export const BulkMaintenanceDialog: React.FC<BulkMaintenanceDialogProps> = ({
       }
 
       toast.success(
-        isRemovalStatus
-          ? `تم تحديث حالة الصيانة لـ (${billboardIds.length}) لوحة وتغيير حالتها إلى "إزالة"`
-          : `تم تحديث حالة الصيانة لـ (${billboardIds.length}) لوحة بنجاح`
+        visibilityAction === 'hide'
+          ? `تم تحديث حالة (${billboardIds.length}) لوحة وإخفاؤها من المتاح`
+          : `تم تحديث حالة (${billboardIds.length}) لوحة بنجاح`
       );
 
       onOpenChange(false);
@@ -308,7 +297,7 @@ export const BulkMaintenanceDialog: React.FC<BulkMaintenanceDialogProps> = ({
                 </div>
               ) : (
                 <div className="flex gap-1.5">
-                  <Select value={status} onValueChange={setStatus}>
+                  <Select value={status} onValueChange={changeStatus}>
                     <SelectTrigger id="bulk-status" className="h-9 text-xs rounded-xl flex-1">
                       <SelectValue placeholder="اختر حالة الصيانة" />
                     </SelectTrigger>
@@ -447,9 +436,11 @@ export const BulkMaintenanceDialog: React.FC<BulkMaintenanceDialogProps> = ({
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-2.5">
               <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
               <div className="text-xs text-amber-600 dark:text-amber-400 space-y-0.5">
-                <p className="font-bold">تنبيه تلقائي لحالة الإزالة:</p>
+                <p className="font-bold">حالة إزالة</p>
                 <p className="text-[11px] leading-relaxed">
-                  سيتم تعيين حالة اللوحات المختارة إلى <strong>«إزالة»</strong> تلقائياً حتى لا تظهر في قوائم اللوحات المتاحة للتأجير.
+                  {visibilityAction === 'show'
+                    ? 'ستبقى اللوحات ظاهرة في المتاح رغم حالة الإزالة لأنك اخترت «إظهار».'
+                    : 'اللوحات المزالة تُخفى من المتاح. اختر «إظهار في المتاح» إن أردت إبقاءها.'}
                 </p>
               </div>
             </div>

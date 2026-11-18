@@ -218,18 +218,32 @@ describe('billboardAvailabilityService - Unified Engine Tests', () => {
     });
 
     // Case 6: Maintenance status
-    it('Case 6: Maintenance/Removed status overrides operational availability', () => {
-      const bbRemoved = { ID: '6', Billboard_Name: 'BB-06', maintenance_status: 'removed', is_visible_in_available: true };
+    // القاعدة: الإخفاء من المتاح هو المانع الوحيد؛ الإزالة مخفية افتراضياً، والصيانة شارة فقط.
+    it('Case 6: Removal is hidden by default (unless explicitly shown); maintenance stays available', () => {
+      const bbRemoved = { ID: '6', Billboard_Name: 'BB-06', maintenance_status: 'removed', is_visible_in_available: null };
       const resRemoved = resolveBillboardAvailability(bbRemoved, [], { referenceDate: REF_DATE });
       expect(resRemoved.operationalStatus).toBe('REMOVED');
-      expect(resRemoved.isAvailableNow).toBe(false);
+      expect(resRemoved.classification).toBe('EXCLUDED');
       expect(resRemoved.isMarketingVisible).toBe(false);
+
+      const bbRemovedShown = { ...bbRemoved, is_visible_in_available: true };
+      const resShown = resolveBillboardAvailability(bbRemovedShown, [], { referenceDate: REF_DATE });
+      expect(resShown.isMarketingVisible).toBe(true);
+
+      const bbLegacyStatus = { ID: '8', Billboard_Name: 'BB-08', Status: 'إزالة', is_visible_in_available: null };
+      expect(resolveBillboardAvailability(bbLegacyStatus, [], { referenceDate: REF_DATE }).isMarketingVisible).toBe(false);
+
+      // نص الملاحظات الحر لا يحدد الحالة
+      const bbNoteOnly = { ID: '9', Billboard_Name: 'BB-09', maintenance_type: 'تمت الإزالة', maintenance_status: 'operational' };
+      expect(resolveBillboardAvailability(bbNoteOnly, [], { referenceDate: REF_DATE }).isMarketingVisible).toBe(true);
 
       const bbMaint = { ID: '7', Billboard_Name: 'BB-07', maintenance_status: 'repair_needed', is_visible_in_available: null };
       const resMaint = resolveBillboardAvailability(bbMaint, [], { referenceDate: REF_DATE });
       expect(resMaint.operationalStatus).toBe('MAINTENANCE');
-      expect(resMaint.isAvailableNow).toBe(false);
-      expect(resMaint.isMarketingVisible).toBe(false);
+      expect(resMaint.isMarketingVisible).toBe(true);
+
+      const bbMaintHidden = { ...bbMaint, is_visible_in_available: false };
+      expect(resolveBillboardAvailability(bbMaintHidden, [], { referenceDate: REF_DATE }).isMarketingVisible).toBe(false);
     });
   });
 

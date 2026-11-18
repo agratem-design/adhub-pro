@@ -19,6 +19,23 @@ const billboardDataKeys = {
   cities: [...BILLBOARD_DATA_QUERY_KEY, 'cities'] as const,
 };
 
+// Supabase يعيد 1000 صف كحد أقصى للطلب؛ نجلب على صفحات حتى لا تسقط لوحات أو عقود.
+const PAGE_SIZE = 500;
+async function fetchAllPages<T = any>(
+  buildPage: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>,
+  options: Parameters<typeof fetchWithRetry>[1]
+): Promise<T[]> {
+  const all: T[] = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const result = await fetchWithRetry<T[]>(async () => buildPage(from, from + PAGE_SIZE - 1), options);
+    if (result.error) throw result.error;
+    const rows = result.data || [];
+    all.push(...rows);
+    if (rows.length < PAGE_SIZE) break;
+  }
+  return all;
+}
+
 const fetchMunicipalities = async () => {
   const { data, error } = await supabase
     .from('municipalities')
@@ -244,30 +261,24 @@ export const useBillboardData = () => {
         queryClient.fetchQuery<any[]>({
           queryKey: billboardDataKeys.billboards,
           staleTime: BILLBOARD_DATA_STALE_TIME,
-          queryFn: async () => {
-            const result = await fetchWithRetry<any[]>(async () => supabase
+          queryFn: () => fetchAllPages<any>((from, to) => supabase
               .from('billboards')
               .select(`
                 *,
                 friend_companies:friend_company_id(*),
                 own_company:own_company_id(*)
               `)
-              .order('ID', { ascending: true }), { maxRetries: 3, timeout: 45000 });
-            if (result.error) throw result.error;
-            return result.data || [];
-          },
+              .order('ID', { ascending: true })
+              .range(from, to) as any, { maxRetries: 3, timeout: 45000 }),
         }),
         queryClient.fetchQuery<any[]>({
           queryKey: billboardDataKeys.contracts,
           staleTime: BILLBOARD_DATA_STALE_TIME,
-          queryFn: async () => {
-            const result = await fetchWithRetry<any[]>(async () => supabase
+          queryFn: () => fetchAllPages<any>((from, to) => supabase
               .from('Contract')
               .select('id, Contract_Number, customer_id, "Customer Name", "Ad Type", "Contract Date", "End Date", billboard_ids, billboard_id, billboard_prices')
-              .order('id', { ascending: false }), { maxRetries: 1, timeout: 15000 });
-            if (result.error) throw result.error;
-            return result.data || [];
-          },
+              .order('id', { ascending: false })
+              .range(from, to) as any, { maxRetries: 1, timeout: 15000 }),
         }),
         queryClient.fetchQuery<any[]>({
           queryKey: billboardDataKeys.installationTasks,

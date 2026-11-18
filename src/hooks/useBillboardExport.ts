@@ -8,6 +8,7 @@ import {
   resolveBillboardAvailability, normalizeDateOnly,
   checkIsAvailableForAvailableExports as serviceIsAvailable,
   checkIsAvailableOrUpcomingForExport as serviceIsAvailableOrUpcoming,
+  isBillboardHardExcludedFromAvailable,
 } from '@/services/billboardAvailabilityService';
 
 type ActiveContractInfo = {
@@ -26,12 +27,19 @@ async function loadActiveContractsByBillboard(): Promise<Map<string, ActiveContr
     today.setHours(0, 0, 0, 0);
     const todayStr = today.toISOString().slice(0, 10);
 
-    const { data, error } = await supabase
-      .from('Contract')
-      .select('Contract_Number, "Contract Date", "End Date", "Customer Name", "Ad Type", billboard_ids, billboard_prices, billboards_released, is_visible_in_available')
-      .order('Contract_Number', { ascending: false });
-
-    if (error) throw error;
+    // جلب كل العقود على صفحات (حد Supabase 1000 صف) — عقد مفقود = لوحة محجوزة تظهر متاحة خطأً
+    const data: any[] = [];
+    const PAGE_SIZE = 500;
+    for (let from = 0; ; from += PAGE_SIZE) {
+      const { data: page, error } = await supabase
+        .from('Contract')
+        .select('Contract_Number, "Contract Date", "End Date", "Customer Name", "Ad Type", billboard_id, billboard_ids, billboard_prices, billboards_released, is_visible_in_available')
+        .order('Contract_Number', { ascending: false })
+        .range(from, from + PAGE_SIZE - 1);
+      if (error) throw error;
+      data.push(...(page || []));
+      if (!page || page.length < PAGE_SIZE) break;
+    }
 
     allContractsCache = data || [];
     const map = new Map<string, ActiveContractInfo>();
@@ -89,7 +97,9 @@ async function loadActiveContractsByBillboard(): Promise<Map<string, ActiveContr
     console.error('Failed to load active contracts map:', e);
     activeContractMap = new Map();
     allContractsCache = [];
-    return activeContractMap;
+    // لا نكمل التصدير بلا عقود، وإلا ظهرت كل اللوحات المحجوزة كمتاحة
+    toast.error('تعذر تحميل العقود — أُلغي التصدير حتى لا تظهر لوحات محجوزة كمتاحة');
+    throw e;
   }
 }
 
@@ -720,7 +730,7 @@ export const useBillboardExport = () => {
       
       // Filter billboards: available now OR will become available within N months
       const filteredBillboards = billboards.filter((billboard: any) =>
-        isAvailableOrUpcomingForExport(billboard, fourMonthsFromNow, isContractExpired)
+        isAvailableOrUpcomingForExport(billboard, fourMonthsFromNow, isContractExpired, months)
       );
 
       if (filteredBillboards.length === 0) {
@@ -893,8 +903,9 @@ export const useBillboardExport = () => {
       const filteredBillboards = billboards.filter((billboard: any) => {
         const billboardId = String(billboard.ID || billboard.id);
         
+        // لوحات العقد المختار تُضاف، لكن ليس المزالة/الصيانة/المخفية إدارياً
         if (contractBillboardIds.includes(billboardId)) {
-          return true;
+          return !isBillboardHardExcludedFromAvailable(billboard);
         }
 
         return isAvailableForAvailableExports(billboard);
@@ -1047,10 +1058,10 @@ export const useBillboardExport = () => {
         const billboardId = String(billboard.ID || billboard.id);
         
         if (contractBillboardIds.includes(billboardId)) {
-          return true;
+          return !isBillboardHardExcludedFromAvailable(billboard);
         }
 
-        return isAvailableOrUpcomingForExport(billboard, fourMonthsFromNow, isContractExpired);
+        return isAvailableOrUpcomingForExport(billboard, fourMonthsFromNow, isContractExpired, months);
       });
 
       if (filteredBillboards.length === 0) {
@@ -1270,26 +1281,25 @@ export const useBillboardExport = () => {
       fourMonthsFromNow.setMonth(fourMonthsFromNow.getMonth() + months);
 
       const filtered = billboards.filter((billboard: any) =>
-        isAvailableOrUpcomingForExport(billboard, fourMonthsFromNow, isContractExpired)
+        isAvailableOrUpcomingForExport(billboard, fourMonthsFromNow, isContractExpired, months)
       );
       
       if (filtered.length === 0) { toast.warning('لا توجد لوحات للنسخ'); return; }
       const sorted = await sortBillboardsBySize(filtered);
       const headers = ['ر.م', 'اسم لوحة', 'مدينة', 'البلدية', 'منطقة', 'اقرب نقطة دالة', 'حجم', 'مستوى', 'احداثي - GPS', 'نوع اللوحة', 'عدد الاوجه', 'تاريخ انتهاء الإيجار', 'الحالة', 'الترتيب مقاس', '@IMAGE', 'image_url'];
       const rows = await Promise.all(sorted.map(async (b: any, index: number) => {
-        const contractDates = await getContractDates(b);
-        const hasActive = hasActiveContractForExport(b, isContractExpired);
-        const isForcedVisible = (b.is_visible_in_available === true);
+        const res = resolveBillboardAvailability(b, allContractsCache, { upcomingMonthsWindow: months });
+        const isUpcoming = res.classification === 'UPCOMING';
         const billboardName = b.Billboard_Name || b.name || '';
         const imageFileName = billboardName ? `${billboardName}.jpg` : (b.image_name || '');
-        const endDateDisplay = isForcedVisible ? '' : (hasActive ? (contractDates.endDate || '') : '');
+        const endDateDisplay = isUpcoming ? (res.currentRentEndDate || '') : '';
         return [
           b.ID || b.id || '', billboardName, b.City || b.city || '',
           b.Municipality || b.municipality || '', b.District || b.district || '',
           b.Nearest_Landmark || b.location || '', b.Size || b.size || '', b.Level || b.level || '',
           b.GPS_Coordinates || b.gps_coordinates || '', b.billboard_type || 'غير محدد',
           getFaceCountText(b.Faces_Count || b.faces_count || b.faces || b.Number_of_Faces || b.Faces),
-          endDateDisplay, isForcedVisible ? 'متاح الآن' : (hasActive ? 'ستتاح قريباً' : 'متاح الآن'),
+          endDateDisplay, isUpcoming ? 'ستتاح قريباً' : 'متاح الآن',
           String(index + 1), imageFileName, b.Image_URL || b.image || '',
         ];
       }));
@@ -1447,7 +1457,7 @@ export const useBillboardExport = () => {
       fourMonthsFromNow.setMonth(fourMonthsFromNow.getMonth() + months);
       
       const filteredBillboards = billboards.filter((billboard: any) =>
-        isAvailableOrUpcomingForExport(billboard, fourMonthsFromNow, isContractExpired)
+        isAvailableOrUpcomingForExport(billboard, fourMonthsFromNow, isContractExpired, months)
       );
 
       if (filteredBillboards.length === 0) {

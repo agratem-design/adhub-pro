@@ -85,6 +85,21 @@ export function calculateRemainingBillboardValue(
 }
 
 /**
+ * مبلغ الإيقاف المسترد تلقائياً — نفس قاعدة قاعدة البيانات
+ * (pause_contract_billboard_atomic / edit_paused_billboard_atomic):
+ * الإيجار × الأيام المتبقية ÷ أيام الفترة، مقرّباً لأعلى 100 د.ل، بحد أقصى الإيجار.
+ * unexecutedServices: طباعة/تركيب لوحة غير مركّبة — تُسترد كاملة (والسقف يصبح الإيجار + الخدمات).
+ */
+export function roundPauseRefundUp(rental: number, remainingDays: number, totalDays: number, unexecutedServices = 0): number {
+  const base = Math.max(0, Number(rental) || 0);
+  const services = Math.max(0, Number(unexecutedServices) || 0);
+  if (totalDays <= 0 || base + services <= 0) return 0;
+  const raw = services + (base * Math.max(0, remainingDays)) / totalDays;
+  // هامش صغير يمنع خطأ الفاصلة العائمة (1000.0000001 لا تصبح 1100)
+  return Math.min(base + services, Math.ceil(raw / 100 - 1e-9) * 100);
+}
+
+/**
  * حساب الفرق المالي لعملية استبدال لوحة
  * Replacement ≠ Pause
  * 

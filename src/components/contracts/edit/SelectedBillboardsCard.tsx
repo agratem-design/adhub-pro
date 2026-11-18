@@ -22,7 +22,6 @@ import { BillboardImage } from '@/components/BillboardImage';
 import { BillboardImageZoom } from './BillboardImageZoom';
 import { useActiveLoansByBillboard } from '@/hooks/useBillboardLoans';
 import { BillboardLoanBadge } from '@/components/Billboard/BillboardLoanBadge';
-import { PauseBillboardDialog } from './PauseBillboardDialog';
 import { AddPausedBillboardDialog } from './AddPausedBillboardDialog';
 import { BulkRegisterPausedDialog } from './BulkRegisterPausedDialog';
 import { PausedBillboardsList } from './PausedBillboardsList';
@@ -31,7 +30,6 @@ import { InstantBillboardSwapDialog } from './InstantBillboardSwapDialog';
 import type { PendingBillboardSwap } from '@/lib/pendingBillboardSwaps';
 import { QuickPauseBillboardDialog } from './QuickPauseBillboardDialog';
 import { toast } from 'sonner';
-import { pauseBillboardFromContract } from '@/services/billboardPauseService';
 import { listReplacementsByContract, removeReplacementByPauseId } from '@/services/pausedBillboardReplacementService';
 import { executeInstantBillboardSwap } from '@/services/contractBillboardSwapService';
 
@@ -225,10 +223,6 @@ export function SelectedBillboardsCard({
   const [swappingBillboard, setSwappingBillboard] = useState<any>(null);
   const [quickPauseOpen, setQuickPauseOpen] = useState(false);
   const [quickPausingBillboard, setQuickPausingBillboard] = useState<any>(null);
-  const [pauseDialogOpen, setPauseDialogOpen] = useState(false);
-  const [pausingBillboard, setPausingBillboard] = useState<any>(null);
-  const [pausingPrintCost, setPausingPrintCost] = useState(0);
-  const [pausingInstallCost, setPausingInstallCost] = useState(0);
   const [addPausedOpen, setAddPausedOpen] = useState(false);
   const [bulkPausedOpen, setBulkPausedOpen] = useState(false);
   const [pausedRefreshKey, setPausedRefreshKey] = useState(0);
@@ -1899,56 +1893,6 @@ export function SelectedBillboardsCard({
         onAdded={() => {
           setPausedRefreshKey((k) => k + 1);
           onRefresh?.();
-        }}
-      />
-
-      {/* Pause Billboard Dialog */}
-      <PauseBillboardDialog
-        open={pauseDialogOpen && !!pausingBillboard}
-        onOpenChange={setPauseDialogOpen}
-        billboard={pausingBillboard}
-        contractNumber={contractNumber || null}
-        rentStartDate={(() => {
-          const pid = pausingBillboard ? String((pausingBillboard as any).ID) : '';
-          return billboardCustomDates[pid]?.startDate || installDatesByBillboard?.get(pid) || pausingBillboard?.Rent_Start_Date || startDate;
-        })()}
-        contractEndDate={(() => {
-          const pid = pausingBillboard ? String((pausingBillboard as any).ID) : '';
-          return billboardCustomDates[pid]?.endDate || pausingBillboard?.Rent_End_Date || endDate;
-        })()}
-        billboardPrice={(() => {
-          if (!pausingBillboard) return 0;
-          const pid = String((pausingBillboard as any).ID);
-          const pd = pricingByBillboardId.get(pid);
-          // ✅ استخدم السعر بعد الخصم (totalForBoard) ليطابق ما يظهر في كرت اللوحة بالعقد
-          return pd?.totalForBoard ?? calculateBillboardPrice(pausingBillboard);
-        })()}
-        printCost={pausingPrintCost}
-        installCost={pausingInstallCost}
-        includePrint={includePrintInPrice}
-        includeInstall={includeInstallationInPrice}
-        onConfirm={async (data) => {
-          if (!contractNumber || !pausingBillboard) return;
-          try {
-            const pausedId = String(pausingBillboard.ID || pausingBillboard.id);
-            await pauseBillboardFromContract(
-              pausingBillboard.ID || pausingBillboard.id,
-              contractNumber,
-              data.pauseDate,
-              data.notes,
-              data.refundAmount,
-              data.deductFromContract
-            );
-            toast.success('تم إيقاف اللوحة بنجاح');
-            setPauseDialogOpen(false);
-            // ✅ Immediately remove from selected list (don't wait for refetch)
-            try { onRemoveSelected?.(pausedId); } catch {}
-            setPausedRefreshKey((k) => k + 1);
-            if (onRefresh) onRefresh();
-          } catch (error: any) {
-            console.error('Error pausing billboard:', error);
-            toast.error('حدث خطأ أثناء إيقاف اللوحة: ' + error.message);
-          }
         }}
       />
 

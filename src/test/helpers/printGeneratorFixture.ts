@@ -59,6 +59,7 @@ export function createPrintGeneratorFixture(overrides: Record<string, any> = {})
     maintenanceStatusesMap: { ready: { label: 'جاهزة', color: '#166534' } },
     sortBillboardsBySize: async (items: any[]) => items,
     resolveBillboardPreviousAds: async () => ({}), resolveBillboardDesigns: async () => ({}),
+    withTimeout: (p: Promise<any>) => p, PRINT_FETCH_TIMEOUT_MS: 15000,
     resolveFacesCount: resolveInstallationFacesCount, resolveItemTeamId: (item: any) => item.team_id,
     createPinSvgUrl: () => ({ url: '' }), getBillboardStatus: () => ({ label: 'متاح' }),
     formatFacesCountArabic: (count: number) => count === 2 ? 'وجهين' : 'وجه واحد',

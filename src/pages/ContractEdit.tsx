@@ -3286,6 +3286,7 @@ export default function ContractEdit() {
           replacementBillboardId: Number(swap.replacementBillboardId),
           swapRequestId: swap.requestId,
           reason: swap.reason,
+          mode: swap.mode,
         });
         if (!res.success) {
           failedSwaps.push(swap);

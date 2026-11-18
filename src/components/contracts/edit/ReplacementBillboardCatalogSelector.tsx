@@ -329,6 +329,8 @@ export function ReplacementBillboardCatalogSelector({
           loading={loading}
           occupiedBillboardIds={occupiedIdsSet}
           pricingCategory={pricingCategory}
+          selectLabel="اختيار كبديلة"
+          selectedLabel="البديلة المختارة — إلغاء"
           onSelectCityFilter={(c) => {
             setCityFilter(c);
             setCityFilters([c]);

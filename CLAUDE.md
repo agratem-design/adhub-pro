@@ -29,3 +29,5 @@
 - **التنبيهات**: `pages/AlertsCenter.tsx`. **البحث العام**: `components/Layout/CommandMenu.tsx` (فهرس الصفحات من `NAV_SEARCH_INDEX` في `Sidebar.tsx`).
 - **مشترك**: عارض الصور `components/shared/ImageViewer.tsx`، لصق الصور العام `components/shared/GlobalImagePaste.tsx`، زر الأعلى `components/shared/ScrollTopButton.tsx`، الطباعة `utils/printWindowHelper.ts` (`preparePrintWindow`/`writePrintWindow`؛ الصفحات الثابتة تحتاج `class="page"` و`@page { margin: 0 }`).
 - **التصدير/المتاح**: `hooks/useBillboardExport.ts` — علامة `is_visible_in_available` (true = إظهار قسري، false = إخفاء إداري، null = افتراضي).
+  - البوابة الوحيدة للإخفاء: `isBillboardAdminHidden` في `services/billboardAvailabilityService.ts`. حالة الإزالة (`maintenance_status`) مخفية افتراضياً ما لم تكن العلامة true، والصيانة شارة فقط لا تُخفي. `maintenance_type` نص حر لا يحدد الحالة.
+  - كتالوج الحالات وحفظها: `lib/billboardStatusCatalog.ts` (`buildBillboardStatusUpdate`)؛ لا تكتب `Status = 'إزالة'` (حقل الإيجار).

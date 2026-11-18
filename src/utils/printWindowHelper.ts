@@ -1455,6 +1455,28 @@ export function writePrintWindow(
 }
 
 /**
+ * عند فشل تجهيز الطباعة: استبدال شاشة التحميل برسالة خطأ واضحة بدل أن تبقى النافذة تدور
+ */
+export function showPrintWindowError(
+  targetWindow: Window | null,
+  message: string = 'تعذّر تجهيز المستند للطباعة. أغلق النافذة وحاول مرة أخرى.'
+): void {
+  if (!targetWindow || targetWindow.closed) return;
+  try {
+    const safe = String(message).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch] as string));
+    targetWindow.document.open();
+    targetWindow.document.write(`<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>تعذّرت الطباعة</title>
+<style>*{box-sizing:border-box;margin:0;padding:0}body{background:#12141a;color:#e5e7eb;font-family:system-ui,'Segoe UI',Tahoma,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px;text-align:center}
+.card{background:#1a1d26;border:1px solid rgba(248,113,113,.35);border-radius:16px;padding:28px 24px;max-width:380px;width:100%}h2{color:#fff;font-size:18px;margin-bottom:10px}p{color:#9ca3af;font-size:13px;line-height:1.6;margin-bottom:18px}
+button{background:#e8cc64;color:#12141a;border:0;border-radius:10px;padding:10px 22px;font-weight:700;font-size:14px;cursor:pointer;min-height:40px}</style></head>
+<body><div class="card"><h2>تعذّرت الطباعة</h2><p>${safe}</p><button type="button" onclick="window.close()">إغلاق</button></div></body></html>`);
+    targetWindow.document.close();
+  } catch {
+    try { targetWindow.close(); } catch { /* تجاهل */ }
+  }
+}
+
+/**
  * دالة مساعدة لطباعة أو فتح مستند HTML مباشرة بنقرة واحدة
  */
 export function openPrintDirectly(

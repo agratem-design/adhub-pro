@@ -1,23 +1,31 @@
-import React, { useEffect, useState } from 'react';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
-import { Wrench, Plus } from 'lucide-react';
+import { Switch } from '@/components/ui/switch';
+import { Wrench, Plus, EyeOff, Eye, Loader2, X } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
+import {
+  STATUS_GROUP_LABELS,
+  groupStatusOptions,
+  isRemovalStatusValue,
+  mergeStatusOptions,
+} from '@/lib/billboardStatusCatalog';
 
 interface MaintenanceForm {
   status: string;
   type: string;
   description: string;
   priority: string;
+  hideFromAvailable: boolean;
 }
 
-interface MaintenanceStatus {
+interface MaintenanceStatusRow {
   id: string;
   name: string;
   label: string;
@@ -28,7 +36,7 @@ interface MaintenanceDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   selectedBillboard: any;
-  setSelectedBillboard: (b: any) => void;
+  setSelectedBillboard?: (b: any) => void;
   maintenanceForm: MaintenanceForm;
   setMaintenanceForm: React.Dispatch<React.SetStateAction<MaintenanceForm>>;
   onSubmit: () => Promise<void>;
@@ -36,30 +44,41 @@ interface MaintenanceDialogProps {
   onLocalUpdate?: (id: number | string, updates: Record<string, any>) => void;
 }
 
+const PRIORITIES = [
+  { value: 'low', label: 'منخفضة' },
+  { value: 'normal', label: 'عادية' },
+  { value: 'high', label: 'عالية' },
+  { value: 'urgent', label: 'عاجلة' },
+];
+
+/**
+ * نافذة «حالة اللوحة».
+ * الحالة للعرض فقط. مفتاح «إخفاء من المتاح» هو ما يُخفي اللوحة،
+ * ويُفعَّل تلقائياً عند اختيار حالة إزالة (ويمكن إلغاؤه).
+ */
 export const MaintenanceDialog: React.FC<MaintenanceDialogProps> = ({
   open,
   onOpenChange,
   selectedBillboard,
-  setSelectedBillboard,
   maintenanceForm,
   setMaintenanceForm,
   onSubmit,
-  loadBillboards,
-  onLocalUpdate,
 }) => {
-  const [dynamicStatuses, setDynamicStatuses] = useState<MaintenanceStatus[]>([]);
+  const [dynamicStatuses, setDynamicStatuses] = useState<MaintenanceStatusRow[]>([]);
   const [customStatus, setCustomStatus] = useState('');
   const [showCustomInput, setShowCustomInput] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [autoHideNote, setAutoHideNote] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
       loadStatuses();
+      setAutoHideNote(null);
+      setShowCustomInput(false);
     } else {
-      // ✅ تنظيف pointer-events من body بعد إغلاق Radix Dialog لمنع تجميد الواجهة
+      // تنظيف pointer-events من body بعد إغلاق Radix Dialog لمنع تجميد الواجهة
       const t = setTimeout(() => {
-        if (document.body.style.pointerEvents === 'none') {
-          document.body.style.pointerEvents = '';
-        }
+        if (document.body.style.pointerEvents === 'none') document.body.style.pointerEvents = '';
         document.body.style.removeProperty('overflow');
       }, 250);
       return () => clearTimeout(t);
@@ -67,171 +86,194 @@ export const MaintenanceDialog: React.FC<MaintenanceDialogProps> = ({
   }, [open]);
 
   const loadStatuses = async () => {
-    const { data } = await supabase
-      .from('maintenance_statuses')
-      .select('*')
-      .order('created_at');
-    if (data) setDynamicStatuses(data as MaintenanceStatus[]);
+    const { data } = await supabase.from('maintenance_statuses').select('*').order('created_at');
+    if (data) setDynamicStatuses(data as MaintenanceStatusRow[]);
+  };
+
+  const options = useMemo(() => mergeStatusOptions(dynamicStatuses), [dynamicStatuses]);
+  const grouped = useMemo(() => groupStatusOptions(options), [options]);
+  const colorOf = (v: string) => options.find((o) => o.value === v)?.color || '#6b7280';
+  const labelOf = (v: string) => options.find((o) => o.value === v)?.label || v;
+
+  const changeStatus = (value: string) => {
+    const wasRemoval = isRemovalStatusValue(maintenanceForm.status);
+    const isRemoval = isRemovalStatusValue(value);
+    setMaintenanceForm((prev) => {
+      let hide = prev.hideFromAvailable;
+      if (isRemoval && !wasRemoval) hide = true;
+      if (!isRemoval && wasRemoval) hide = false;
+      return { ...prev, status: value, hideFromAvailable: hide };
+    });
+    if (isRemoval && !wasRemoval) setAutoHideNote('فُعّل الإخفاء تلقائياً لأن الحالة إزالة. يمكنك إلغاؤه.');
+    else if (!isRemoval && wasRemoval) setAutoHideNote('أُلغي الإخفاء تلقائياً لأن الحالة لم تعد إزالة.');
+    else setAutoHideNote(null);
   };
 
   const addCustomStatus = async () => {
-    if (!customStatus.trim()) return;
     const name = customStatus.trim();
-    // Check if already exists
-    if (dynamicStatuses.some(s => s.name === name || s.label === name)) {
-      const existing = dynamicStatuses.find(s => s.label === name || s.name === name);
-      if (existing) setMaintenanceForm(prev => ({ ...prev, status: existing.name }));
-      setCustomStatus('');
-      setShowCustomInput(false);
-      return;
-    }
-    // Insert new
-    const { error } = await supabase
-      .from('maintenance_statuses')
-      .insert({ name, label: name, color: '#6b7280' });
-    if (!error) {
+    if (!name) return;
+    const existing = options.find((s) => s.value === name || s.label === name);
+    if (existing) {
+      changeStatus(existing.value);
+    } else {
+      const { error } = await supabase.from('maintenance_statuses').insert({ name, label: name, color: '#6b7280' });
+      if (error) {
+        toast.error('تعذر حفظ الحالة الجديدة');
+        return;
+      }
       await loadStatuses();
-      setMaintenanceForm(prev => ({ ...prev, status: name }));
-      toast.success(`تمت إضافة حالة "${name}"`);
+      changeStatus(name);
+      toast.success(`تمت إضافة حالة «${name}»`);
     }
     setCustomStatus('');
     setShowCustomInput(false);
   };
 
-  // Merge hardcoded + dynamic for display
-  const allStatuses: { value: string; label: string }[] = dynamicStatuses.length > 0
-    ? dynamicStatuses.map(s => ({ value: s.name, label: s.label }))
-    : [
-        { value: 'operational', label: 'بحالة جيدة' },
-        { value: 'maintenance', label: 'قيد الصيانة' },
-        { value: 'repair_needed', label: 'تحتاج إصلاح' },
-        { value: 'out_of_service', label: 'خارج الخدمة' },
-        { value: 'لم يتم التركيب', label: 'لم يتم التركيب' },
-        { value: 'متضررة اللوحة', label: 'متضررة اللوحة' },
-        { value: 'تحتاج ازالة لغرض التطوير', label: 'تحتاج إزالة للتطوير' },
-        { value: 'removed', label: 'تمت الإزالة' },
-      ];
-
-  const getStatusColor = (status: string) => {
-    const found = dynamicStatuses.find(s => s.name === status);
-    return found?.color || '#6b7280';
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      await onSubmit();
+    } finally {
+      setSaving(false);
+    }
   };
 
+  const currentStatus = selectedBillboard?.maintenance_status;
+  const hide = maintenanceForm.hideFromAvailable;
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
+    <Dialog open={open} onOpenChange={(v) => !saving && onOpenChange(v)}>
+      <DialogContent dir="rtl" className="max-w-md p-0 gap-0 overflow-hidden">
+        <DialogHeader className="p-4 border-b">
+          <DialogTitle className="flex items-center gap-2 text-base">
             <Wrench className="h-5 w-5 text-primary" />
-            إدارة صيانة اللوحة
+            حالة اللوحة
           </DialogTitle>
-        </DialogHeader>
-        <div className="space-y-4">
           {selectedBillboard && (
-            <div className="p-3 bg-muted rounded-lg space-y-2">
-              <div className="flex items-start justify-between">
-                <div>
-                  <p className="font-semibold">{selectedBillboard.Billboard_Name || `لوحة رقم ${selectedBillboard.ID}`}</p>
-                  <p className="text-sm text-muted-foreground">{selectedBillboard.Nearest_Landmark || selectedBillboard.District}</p>
-                </div>
-                <div className="flex flex-col gap-1 items-end">
-                  {selectedBillboard.maintenance_status && selectedBillboard.maintenance_status !== 'operational' && (
-                    <Badge variant="outline" style={{ borderColor: getStatusColor(selectedBillboard.maintenance_status), color: getStatusColor(selectedBillboard.maintenance_status) }}>
-                      {dynamicStatuses.find(s => s.name === selectedBillboard.maintenance_status)?.label || selectedBillboard.maintenance_status}
-                    </Badge>
-                  )}
-                  {selectedBillboard.maintenance_priority && selectedBillboard.maintenance_priority !== 'normal' && (
-                    <Badge className={
-                      selectedBillboard.maintenance_priority === 'low' ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400' :
-                      selectedBillboard.maintenance_priority === 'high' ? 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400' :
-                      selectedBillboard.maintenance_priority === 'urgent' ? 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400' :
-                      ''
-                    }>
-                      {selectedBillboard.maintenance_priority === 'low' ? 'منخفضة' :
-                       selectedBillboard.maintenance_priority === 'high' ? 'عالية' :
-                       selectedBillboard.maintenance_priority === 'urgent' ? 'عاجلة' : ''}
-                    </Badge>
-                  )}
-                </div>
+            <DialogDescription asChild>
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
+                <span className="font-semibold text-foreground">
+                  {selectedBillboard.Billboard_Name || `لوحة رقم ${selectedBillboard.ID}`}
+                </span>
+                {(selectedBillboard.Nearest_Landmark || selectedBillboard.District) && (
+                  <span className="text-muted-foreground">· {selectedBillboard.Nearest_Landmark || selectedBillboard.District}</span>
+                )}
               </div>
-              {selectedBillboard.maintenance_type && (
-                <p className="text-xs text-muted-foreground bg-background/50 rounded px-2 py-1">
-                  {selectedBillboard.maintenance_type}
-                </p>
-              )}
+            </DialogDescription>
+          )}
+          {selectedBillboard && (
+            <div className="flex flex-wrap gap-1.5 pt-2">
+              <Badge variant="outline" className="gap-1.5 text-[11px]" style={{ borderColor: colorOf(currentStatus || 'operational') }}>
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: colorOf(currentStatus || 'operational') }} />
+                الحالية: {labelOf(currentStatus || 'operational')}
+              </Badge>
             </div>
           )}
+        </DialogHeader>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-2">
-              <Label htmlFor="maintenance-status">حالة الصيانة *</Label>
+        <div className="p-4 space-y-4 max-h-[65vh] overflow-y-auto">
+          {/* 1. الحالة + الأولوية */}
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_8rem] gap-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="billboard-status">الحالة</Label>
               {showCustomInput ? (
                 <div className="flex gap-1">
                   <Input
+                    id="billboard-status"
                     className="h-9 text-sm"
-                    placeholder="اكتب حالة جديدة..."
+                    placeholder="اسم الحالة الجديدة"
                     value={customStatus}
                     onChange={(e) => setCustomStatus(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && addCustomStatus()}
                     autoFocus
                   />
-                  <Button size="sm" className="h-9 px-2" onClick={addCustomStatus}>
+                  <Button size="sm" className="h-9 px-2" onClick={addCustomStatus} aria-label="إضافة الحالة">
                     <Plus className="h-4 w-4" />
                   </Button>
-                  <Button size="sm" variant="ghost" className="h-9 px-2" onClick={() => setShowCustomInput(false)}>
- 
+                  <Button size="sm" variant="ghost" className="h-9 px-2" onClick={() => setShowCustomInput(false)} aria-label="إلغاء الإضافة">
+                    <X className="h-4 w-4" />
                   </Button>
                 </div>
               ) : (
                 <div className="flex gap-1">
-                  <Select
-                    value={maintenanceForm.status}
-                    onValueChange={(value) => setMaintenanceForm(prev => ({ ...prev, status: value }))}
-                  >
-                    <SelectTrigger className="h-9 flex-1">
+                  <Select value={maintenanceForm.status} onValueChange={changeStatus}>
+                    <SelectTrigger id="billboard-status" className="h-9 flex-1">
                       <SelectValue placeholder="اختر الحالة" />
                     </SelectTrigger>
                     <SelectContent>
-                      {allStatuses.map(s => (
-                        <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>
+                      {grouped.map(({ group, items }) => (
+                        <SelectGroup key={group}>
+                          <SelectLabel className="text-[11px] text-muted-foreground">{STATUS_GROUP_LABELS[group]}</SelectLabel>
+                          {items.map((s) => (
+                            <SelectItem key={s.value} value={s.value}>
+                              <span className="flex items-center gap-2">
+                                <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: s.color }} />
+                                {s.label}
+                              </span>
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
                       ))}
                     </SelectContent>
                   </Select>
-                  <Button size="sm" variant="outline" className="h-9 px-2" onClick={() => setShowCustomInput(true)} title="إضافة حالة جديدة">
+                  <Button size="sm" variant="outline" className="h-9 px-2" onClick={() => setShowCustomInput(true)} title="إضافة حالة جديدة" aria-label="إضافة حالة جديدة">
                     <Plus className="h-4 w-4" />
                   </Button>
                 </div>
               )}
             </div>
 
-            <div className="space-y-2">
-              <Label htmlFor="priority">الأولوية</Label>
-              <Select
-                value={maintenanceForm.priority}
-                onValueChange={(value) => setMaintenanceForm(prev => ({ ...prev, priority: value }))}
-              >
-                <SelectTrigger className="h-9">
+            <div className="space-y-1.5">
+              <Label htmlFor="billboard-priority">الأولوية</Label>
+              <Select value={maintenanceForm.priority} onValueChange={(v) => setMaintenanceForm((p) => ({ ...p, priority: v }))}>
+                <SelectTrigger id="billboard-priority" className="h-9">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="low">منخفضة</SelectItem>
-                  <SelectItem value="normal">عادية</SelectItem>
-                  <SelectItem value="high">عالية</SelectItem>
-                  <SelectItem value="urgent">عاجلة</SelectItem>
+                  {PRIORITIES.map((p) => (
+                    <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
           </div>
 
-          <div className="space-y-2">
-            <Label htmlFor="maintenance-type">ملاحظات الصيانة</Label>
-            <input
+          {/* 2. الظهور في المتاح — المصدر الوحيد للإخفاء */}
+          <div className={`rounded-lg border p-3 transition-colors ${hide ? 'border-destructive/40 bg-destructive/5' : 'bg-muted/40'}`}>
+            <div className="flex items-center justify-between gap-3">
+              <Label htmlFor="hide-from-available" className="flex items-center gap-2 cursor-pointer">
+                {hide ? <EyeOff className="h-4 w-4 text-destructive" /> : <Eye className="h-4 w-4 text-emerald-600" />}
+                <span className="flex flex-col">
+                  <span className="text-sm font-medium">إخفاء من المتاح</span>
+                  <span className="text-xs font-normal text-muted-foreground">
+                    {hide ? 'لن تظهر في صفحة اللوحات ولا في ملفات المتاح' : 'تظهر في المتاح حسب عقودها'}
+                  </span>
+                </span>
+              </Label>
+              <Switch
+                id="hide-from-available"
+                checked={hide}
+                onCheckedChange={(v) => {
+                  setMaintenanceForm((p) => ({ ...p, hideFromAvailable: v }));
+                  setAutoHideNote(null);
+                }}
+              />
+            </div>
+            {autoHideNote && (
+              <p className="mt-2 text-[11px] text-amber-600 dark:text-amber-400" role="status">{autoHideNote}</p>
+            )}
+          </div>
+
+          {/* 3. الملاحظات */}
+          <div className="space-y-1.5">
+            <Label htmlFor="maintenance-type">نوع الإجراء (اختياري)</Label>
+            <Input
               id="maintenance-type"
               list="maintenance-suggestions"
-              className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
-              placeholder="اكتب أو اختر من المتاح..."
+              className="h-9 text-sm"
+              placeholder="مثال: صيانة دورية"
               value={maintenanceForm.type}
-              onChange={(e) => setMaintenanceForm(prev => ({ ...prev, type: e.target.value }))}
+              onChange={(e) => setMaintenanceForm((p) => ({ ...p, type: e.target.value }))}
             />
             <datalist id="maintenance-suggestions">
               <option value="صيانة دورية" />
@@ -239,80 +281,30 @@ export const MaintenanceDialog: React.FC<MaintenanceDialogProps> = ({
               <option value="تنظيف" />
               <option value="استبدال اللوحة" />
               <option value="قص اللوحة" />
-              <option value="لم يتم التركيب" />
-              <option value="تحتاج إزالة" />
-              <option value="إزالة للتطوير" />
-              <option value="تمت الإزالة" />
             </datalist>
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <Label htmlFor="description">وصف تفصيلي (اختياري)</Label>
             <Textarea
               id="description"
               className="min-h-[60px]"
-              placeholder="اكتب وصف تفصيلي للمشكلة أو الصيانة..."
+              placeholder="تفاصيل المشكلة أو الإجراء"
               value={maintenanceForm.description}
-              onChange={(e) => setMaintenanceForm(prev => ({ ...prev, description: e.target.value }))}
+              onChange={(e) => setMaintenanceForm((p) => ({ ...p, description: e.target.value }))}
             />
           </div>
-
-          {/* زر إخفاء من المتاح */}
-          {selectedBillboard && (
-            <div className="flex items-center justify-between p-3 bg-muted/50 rounded-lg border">
-              <div className="flex flex-col">
-                <span className="text-sm font-medium">إخفاء من اللوحات المتاحة</span>
-                <span className="text-xs text-muted-foreground">
-                  {selectedBillboard.is_visible_in_available === false 
-                    ? 'اللوحة مخفية حالياً' 
-                    : 'اللوحة ظاهرة في المتاح'}
-                </span>
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                variant={selectedBillboard.is_visible_in_available === false ? "default" : "destructive"}
-                onClick={async () => {
-                  const newValue = selectedBillboard.is_visible_in_available === false ? true : false;
-                  const prevValue = selectedBillboard.is_visible_in_available !== false;
-                  // ✅ تحديث متفائل فوري
-                  setSelectedBillboard({ ...selectedBillboard, is_visible_in_available: newValue });
-                  onLocalUpdate?.(selectedBillboard.ID, { is_visible_in_available: newValue });
-                  try {
-                    const { error } = await supabase
-                      .from('billboards')
-                      .update({ is_visible_in_available: newValue })
-                      .eq('ID', selectedBillboard.ID);
-                    
-                    if (error) throw error;
-                    
-                    toast.success(newValue ? 'تم إظهار اللوحة في المتاح' : 'تم إخفاء اللوحة من المتاح');
-                  } catch (error) {
-                    // ✅ Rollback
-                    setSelectedBillboard({ ...selectedBillboard, is_visible_in_available: prevValue });
-                    onLocalUpdate?.(selectedBillboard.ID, { is_visible_in_available: prevValue });
-                    toast.error('فشل في تحديث حالة الإظهار');
-                  }
-                }}
-              >
-                {selectedBillboard.is_visible_in_available === false ? 'إظهار' : 'إخفاء'}
-              </Button>
-            </div>
-          )}
-
-          <div className="flex gap-2 pt-2">
-            <Button onClick={onSubmit} className="flex-1">
-              حفظ التغييرات
-            </Button>
-            <Button
-              variant="outline"
-              onClick={() => onOpenChange(false)}
-              className="flex-1"
-            >
-              إلغاء
-            </Button>
-          </div>
         </div>
+
+        <DialogFooter className="p-4 border-t flex-col-reverse sm:flex-row gap-2">
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving} className="sm:flex-1">
+            إلغاء
+          </Button>
+          <Button onClick={handleSave} disabled={saving || !maintenanceForm.status} className="sm:flex-1 gap-2">
+            {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+            حفظ الحالة
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

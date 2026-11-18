@@ -189,9 +189,10 @@ export default function BillboardMaintenance() {
       };
 
       // إذا كان نوع الصيانة "إزالة للتطوير" أو "تمت الإزالة" أو "تحتاج إزالة"، تغيير Status و maintenance_status
+      // الإزالة: الحالة للعرض + تفعيل الإخفاء من المتاح (بدون الكتابة فوق Status الخاص بالإيجار)
       if (maintenanceForm.type === 'إزالة للتطوير' || maintenanceForm.type === 'تمت الإزالة' || maintenanceForm.type === 'تحتاج إزالة') {
-        updateData.Status = 'إزالة';
-        updateData.maintenance_status = 'removed'; // تمت الإزالة
+        updateData.maintenance_status = maintenanceForm.type === 'تمت الإزالة' ? 'removed' : 'تحتاج ازالة لغرض التطوير';
+        updateData.is_visible_in_available = false;
       }
 
       const { error: updateError } = await supabase
@@ -204,7 +205,7 @@ export default function BillboardMaintenance() {
       toast({
         title: "تم بنجاح",
         description: (maintenanceForm.type === 'إزالة للتطوير' || maintenanceForm.type === 'تمت الإزالة' || maintenanceForm.type === 'تحتاج إزالة')
-          ? "تم تغيير حالة اللوحة إلى 'إزالة' ولن تظهر في اللوحات المتاحة" 
+          ? "تم تسجيل حالة الإزالة وإخفاء اللوحة من المتاح"
           : "تم إضافة سجل الصيانة وتحديث حالة اللوحة"
       });
 

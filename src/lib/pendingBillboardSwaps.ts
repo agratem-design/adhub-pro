@@ -10,6 +10,8 @@ export interface PendingBillboardSwap {
   reason: string;
   /** معرّف ثابت يمنع تنفيذ نفس التبديل مرتين عند إعادة المحاولة */
   requestId: string;
+  /** installation_error = تصحيح خطأ تركيب (بلا إيقاف ولا ملحق) */
+  mode?: 'standard' | 'installation_error';
 }
 
 /** يضيف تبديلاً أو يستبدل تبديلاً سابقاً لنفس اللوحة الأصلية */

@@ -66,7 +66,7 @@ import { useTablePrintSettings } from '@/hooks/useTablePrintSettings';
 import { TablePrintSettingsDialog } from '@/components/tasks/TablePrintSettingsDialog';
 import { createPinSvgUrl, getBillboardStatus } from '@/hooks/useMapMarkers';
 import { formatFacesCountArabic, cn } from '@/lib/utils';
-import { preparePrintWindow, writePrintWindow } from '@/utils/printWindowHelper';
+import { preparePrintWindow, writePrintWindow, showPrintWindowError } from '@/utils/printWindowHelper';
 import { resolveInstallationFacesCount } from '@/lib/installationFaces';
 import { resolvePrintCardLayout, fitPrintCardText, isTemplateBackground } from '@/lib/printCardLayout';
 import { renderAllBillboardsTablePagesPreviewLike, BillboardRowData, PageSectionSettings, TableColumnSettings, DEFAULT_SECTION_SETTINGS, DEFAULT_TABLE_SETTINGS } from '@/lib/contractTableRenderer';
@@ -118,6 +118,14 @@ export interface UnifiedPrintAllDialogProps {
   /** فتح النافذة على عقد محدد فقط (للمهام المجمعة متعددة العقود) */
   initialContractFilter?: number | string | null;
 }
+
+// حد زمني لاستعلامات الإثراء: الطباعة تكمل بالبيانات المتوفرة بدل أن تعلق النافذة
+const PRINT_FETCH_TIMEOUT_MS = 15000;
+const withTimeout = <T,>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
+  new Promise<T>((resolve) => {
+    const t = setTimeout(() => { console.warn('Print data fetch timed out; continuing with available data'); resolve(fallback); }, ms);
+    p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); console.error('Print data fetch failed:', e); resolve(fallback); });
+  });
 
 // دالة مساعدة لجلب الإعلانات السابقة لجميع اللوحات بدقة
 export const resolveBillboardPreviousAds = async (
@@ -184,7 +192,7 @@ export const resolveBillboardPreviousAds = async (
     if (missingIds.length > 0) {
       const { data: contracts } = await supabase
         .from('Contract')
-        .select('"Contract_Number", id, "Customer Name", customer_name, "Ad Type", ad_type, billboard_ids, previous_contract_number')
+        .select('"Contract_Number", id, "Customer Name", "Ad Type", billboard_ids, previous_contract_number')
         .order('Contract_Number', { ascending: false });
 
       if (contracts && contracts.length > 0) {
@@ -199,7 +207,7 @@ export const resolveBillboardPreviousAds = async (
             const prevContractNum = String(currentContractObj.previous_contract_number).trim();
             const prevC = contracts.find((c: any) => String(c.Contract_Number ?? c.id) === prevContractNum);
             if (prevC) {
-              const prevAd = (prevC['Ad Type'] || prevC.ad_type || prevC['Customer Name'] || prevC.customer_name || '').trim();
+              const prevAd = (prevC['Ad Type'] || prevC['Customer Name'] || '').trim();
               if (prevAd && prevAd !== 'null') {
                 result[idKey] = prevAd;
                 result[String(Number(idKey))] = prevAd;
@@ -218,12 +226,12 @@ export const resolveBillboardPreviousAds = async (
             const idsList = bIdsStr.split(',').map(s => s.trim());
             if (!idsList.includes(idKey)) return false;
 
-            const adVal = (c['Ad Type'] || c.ad_type || c['Customer Name'] || c.customer_name || '').trim();
+            const adVal = (c['Ad Type'] || c['Customer Name'] || '').trim();
             return !!adVal && adVal !== 'null';
           });
 
           if (matchingContract) {
-            const adVal = (matchingContract['Ad Type'] || matchingContract.ad_type || matchingContract['Customer Name'] || matchingContract.customer_name || '').trim();
+            const adVal = (matchingContract['Ad Type'] || matchingContract['Customer Name'] || '').trim();
             if (adVal) {
               result[idKey] = adVal;
               result[String(Number(idKey))] = adVal;
@@ -335,6 +343,9 @@ export const resolveBillboardDesigns = async (
   return result;
 };
 
+// مرجع ثابت: {} جديد في كل render كان يعيد حساب itemsByTeam فيدخل التأثير في حلقة لا نهائية
+const EMPTY_TEAMS: Record<string, any> = {};
+
 export function UnifiedPrintAllDialog({
   open,
   onOpenChange,
@@ -345,7 +356,7 @@ export function UnifiedPrintAllDialog({
   adType = '',
   items,
   billboards,
-  teams = {},
+  teams = EMPTY_TEAMS,
   showTeamFilter = false,
   title,
   customerPhone = '',
@@ -758,7 +769,7 @@ export function UnifiedPrintAllDialog({
           if (!initialAd && contextNumber) {
             const { data: cData } = await supabase
               .from('Contract')
-              .select('"Ad Type", ad_type')
+              .select('"Ad Type"')
               .eq('Contract_Number', Number(contextNumber))
               .limit(1);
             const cAd = cData && (cData[0]?.['Ad Type'] || (cData[0] as any)?.ad_type);
@@ -878,7 +889,10 @@ export function UnifiedPrintAllDialog({
 
   useEffect(() => {
     if (open) {
-      setSelectedTeamIds(new Set(Object.keys(itemsByTeam)));
+      const keys = Object.keys(itemsByTeam);
+      setSelectedTeamIds(prev =>
+        prev.size === keys.length && keys.every(k => prev.has(k)) ? prev : new Set(keys)
+      );
     }
   }, [open, itemsByTeam]);
 
@@ -1504,10 +1518,10 @@ export function UnifiedPrintAllDialog({
 
 
   const generatePrintHTML = async () => {
-    const sortedItems = await sortBillboardsBySize(filteredItems);
+    const sortedItems = await withTimeout(sortBillboardsBySize(filteredItems), PRINT_FETCH_TIMEOUT_MS, [...filteredItems]);
     const [freshPrevAds, freshDesigns] = await Promise.all([
-      resolveBillboardPreviousAds(sortedItems, contextNumber, billboards),
-      contextType === 'removal' ? Promise.resolve({} as Record<string, { design_face_a?: string; design_face_b?: string; design_name?: string }>) : resolveBillboardDesigns(sortedItems, billboards, { contractNumber: contextType === 'contract' ? contextNumber : null })
+      withTimeout(resolveBillboardPreviousAds(sortedItems, contextNumber, billboards), PRINT_FETCH_TIMEOUT_MS, {} as Record<string, string>),
+      contextType === 'removal' ? Promise.resolve({} as Record<string, { design_face_a?: string; design_face_b?: string; design_name?: string }>) : withTimeout(resolveBillboardDesigns(sortedItems, billboards, { contractNumber: contextType === 'contract' ? contextNumber : null }), PRINT_FETCH_TIMEOUT_MS, {} as Record<string, { design_face_a?: string; design_face_b?: string; design_name?: string }>)
     ]);
     // في طباعة العقد: التصميم المطبّق في أوامر التركيب (أوامر العمل) له الأولوية على تصميم العقد
     if (contextType === 'contract') {
@@ -2253,10 +2267,10 @@ export function UnifiedPrintAllDialog({
 
   // دالة إنشاء HTML للجدول
   const generateTablePrintHTML = async () => {
-    const sortedItems = await sortBillboardsBySize(filteredItems);
+    const sortedItems = await withTimeout(sortBillboardsBySize(filteredItems), PRINT_FETCH_TIMEOUT_MS, [...filteredItems]);
     const [freshPrevAds, freshDesigns] = await Promise.all([
-      resolveBillboardPreviousAds(sortedItems, contextNumber, billboards),
-      contextType === 'removal' ? Promise.resolve({} as Record<string, { design_face_a?: string; design_face_b?: string; design_name?: string }>) : resolveBillboardDesigns(sortedItems, billboards, { contractNumber: contextType === 'contract' ? contextNumber : null })
+      withTimeout(resolveBillboardPreviousAds(sortedItems, contextNumber, billboards), PRINT_FETCH_TIMEOUT_MS, {} as Record<string, string>),
+      contextType === 'removal' ? Promise.resolve({} as Record<string, { design_face_a?: string; design_face_b?: string; design_name?: string }>) : withTimeout(resolveBillboardDesigns(sortedItems, billboards, { contractNumber: contextType === 'contract' ? contextNumber : null }), PRINT_FETCH_TIMEOUT_MS, {} as Record<string, { design_face_a?: string; design_face_b?: string; design_name?: string }>)
     ]);
     if (contextType === 'contract') {
       sortedItems.forEach((it: any, k: number) => {
@@ -2711,7 +2725,10 @@ export function UnifiedPrintAllDialog({
 
     try {
       const isLandscapeTable = printMode === 'table' && tableSettings.page_orientation === 'landscape';
-      const html = printMode === 'table' ? await generateTablePrintHTML() : await generatePrintHTML();
+      const html = await Promise.race([
+        printMode === 'table' ? generateTablePrintHTML() : generatePrintHTML(),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('print-timeout')), 90000)),
+      ]);
 
       // 2. كتابة المحتوى مع حقن شريط الأدوات العائم واستخدام Blob URL
       writePrintWindow(printWindow, html, {
@@ -2725,7 +2742,10 @@ export function UnifiedPrintAllDialog({
       toast.success(`تم تحضير ${filteredItems.length} ${printMode === 'table' ? 'صف' : 'صفحة'} للطباعة`);
     } catch (error) {
       console.error('Error printing:', error);
-      toast.error('فشل في تحضير الطباعة');
+      const timedOut = (error as Error)?.message === 'print-timeout';
+      const msg = timedOut ? 'استغرق تجهيز الطباعة وقتاً أطول من المتوقع. تحقق من الاتصال وحاول مرة أخرى.' : 'فشل في تحضير الطباعة. حاول مرة أخرى.';
+      showPrintWindowError(printWindow, msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }

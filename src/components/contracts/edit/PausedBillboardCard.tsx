@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { formatAmount } from '@/lib/formatUtils';
 import { purePauseContribution } from '@/utils/pausedReplacementAccounting';
+import { roundPauseRefundUp } from '@/utils/contractBillboardCalculations';
 import { updatePausedBillboard, deletePausedBillboard, resumePausedBillboard } from '@/services/pausedBillboardsService';
 import {
   getReplacementByPausedId,
@@ -171,15 +172,18 @@ function PausedBillboardCardImpl({
   // ✅ Refund is calculated on RENTAL ONLY. Print & install are non-refundable.
   const rentalBase = Math.max(0, (item as any).rentalBase ?? item.netRentalAfterDiscount ?? 0);
   const nonRefundable = Math.max(0, ((item as any).printAdded || 0) + ((item as any).installAdded || 0));
-  const previewRefundAutoRaw = (rentalBase * previewRemaining) / Math.max(1, item.totalDays);
-  const previewRefundAuto = Math.min(rentalBase, Math.round(previewRefundAutoRaw * 100) / 100);
-  const previewConsumedAuto = Math.max(0, rentalBase - previewRefundAuto) + nonRefundable;
+  // إيقاف لوحة غير مركّبة: الطباعة والتركيب لم يُنفَّذا فيُستردّان كاملين (نفس قاعدة قاعدة البيانات)
+  const refundsUnexecutedServices = (item.raw as any).price_snapshot?.refundUnexecutedServices === true;
+  const refundCap = rentalBase + (refundsUnexecutedServices ? nonRefundable : 0);
+  // نفس قاعدة قاعدة البيانات: التقريب لأعلى 100 بحد أقصى المسترد الممكن
+  const previewRefundAuto = roundPauseRefundUp(rentalBase, previewRemaining, Math.max(1, item.totalDays), refundsUnexecutedServices ? nonRefundable : 0);
+  const previewConsumedAuto = Math.max(0, rentalBase + nonRefundable - previewRefundAuto);
   const previewChanged = deferredPauseDate !== (raw.pause_date || '') || deferredManualRefund !== (item.isManualRefund ? Number(raw.manual_refund) : null);
   const effectiveRefund = !previewChanged ? item.effectiveRefund : deferredManualRefund === null
     ? previewRefundAuto
-    : Math.min(rentalBase, Math.max(0, Number(deferredManualRefund)));
+    : Math.min(refundCap, Math.max(0, Number(deferredManualRefund)));
   const retainExecutedServices = (item.raw as any).price_snapshot?.retainExecutedServices === true;
-  const effectiveConsumedRental = effectiveRefund === 0 && !item.hasReplacement && !retainExecutedServices ? 0 : Math.max(0, rentalBase - effectiveRefund);
+  const effectiveConsumedRental = effectiveRefund === 0 && !item.hasReplacement && !retainExecutedServices ? 0 : Math.max(0, refundCap - effectiveRefund);
   const effectiveConsumed = previewChanged ? (retainExecutedServices ? Math.max(0, rentalBase + nonRefundable - effectiveRefund) : purePauseContribution(rentalBase + nonRefundable, effectiveRefund)) : item.consumed;
 
   const dirty =
@@ -724,7 +728,7 @@ function PausedBillboardCardImpl({
             </div>
             {nonRefundable > 0 && (
               <div className="text-[10px] text-amber-700/80 dark:text-amber-400/80 text-center">
-                يُحسب على الإيجار فقط (سقف: <span className="tabular-nums" dir="ltr">{formatAmount(rentalBase)}</span>)
+                {refundsUnexecutedServices ? 'لم تُركَّب: يشمل الطباعة والتركيب' : 'يُحسب على الإيجار فقط'} (سقف: <span className="tabular-nums" dir="ltr">{formatAmount(refundCap)}</span>)
               </div>
             )}
           </div>
@@ -760,13 +764,13 @@ function PausedBillboardCardImpl({
                       <span className="text-muted-foreground">إيجار مستهلك</span>
                       <span className="tabular-nums font-semibold" dir="ltr">{formatAmount(effectiveConsumedRental)} {currencySymbol}</span>
                     </div>
-                    {((item as any).printAdded || 0) > 0 && (
+                    {!refundsUnexecutedServices && ((item as any).printAdded || 0) > 0 && (
                       <div className="flex justify-between">
                         <span className="text-primary flex items-center gap-1"><Printer className="h-3 w-3" /> طباعة</span>
                         <span className="tabular-nums font-semibold text-primary" dir="ltr">+ {formatAmount((item as any).printAdded)} {currencySymbol}</span>
                       </div>
                     )}
-                    {((item as any).installAdded || 0) > 0 && (
+                    {!refundsUnexecutedServices && ((item as any).installAdded || 0) > 0 && (
                       <div className="flex justify-between">
                         <span className="text-amber-600 flex items-center gap-1"><Wrench className="h-3 w-3" /> تركيب</span>
                         <span className="tabular-nums font-semibold text-amber-600" dir="ltr">+ {formatAmount((item as any).installAdded)} {currencySymbol}</span>

@@ -650,12 +650,16 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   const hasSign = !!(signer || signerTitle || withStamp || withSig);
   // ميل عشوائي للختم والتوقيع — ثابت لنفس المراسلة (المعاينة = الطباعة) ويختلف بين المراسلات
   const rnd = seededRandom(`${letter.id || ''}|${letter.reference_number || ''}|${letter.letter_date || ''}`);
-  const stampRot = (rnd() * 2 - 1) * 16;        // ±16°
-  const stampDx = (rnd() * 2 - 1) * 5;          // ±5pt (يبقى متداخلاً قليلاً مع التوقيع)
-  const stampDy = (rnd() * 2 - 1) * 5;          // ±5pt
-  const sigRot = (rnd() * 2 - 1) * 4;           // ±4°
-  const sigDx = (rnd() * 2 - 1) * 10;           // ±10pt
-  const sigDy = (rnd() * 2 - 1) * 2;            // ±2pt
+  // ميل خفيف فقط: الختم والتوقيع يبقيان متمركزين فوق سطر النقاط
+  // كما يُختم باليد: الختم مائل بوضوح ومُزاح جانباً يغطي طرف التوقيع، لا متمركزاً بدقة آلية
+  const stampSide = rnd() < 0.7 ? 1 : -1;                       // غالباً يمين التوقيع (جهة النص)
+  const stampRot = (rnd() < 0.5 ? -1 : 1) * (5 + rnd() * 9);    // 5°–14° يميناً أو يساراً
+  const stampDx = stampSide * (26 + rnd() * 16);                // 26–42pt جانب منتصف التوقيع
+  const stampDy = rnd() * 4;                                    // 0…+4pt: لا يرتفع فوق سطر التوقيع
+  const sigRot = -3 + rnd() * 4;                                // -3°…+1° (اليد تميل للأعلى قليلاً)
+  const sigDx = -stampSide * (2 + rnd() * 4);                   // التوقيع يبتعد قليلاً عن الختم ويبقى على النقاط
+  const sigDy = (rnd() * 2 - 1) * 1.5;
+  const inkSeed = Math.floor(rnd() * 1000);
   const signVars = `--stamp-rot:${stampRot.toFixed(1)}deg;--stamp-dx:${stampDx.toFixed(1)}pt;--stamp-dy:${stampDy.toFixed(1)}pt;--sig-rot:${sigRot.toFixed(1)}deg;--sig-dx:${sigDx.toFixed(1)}pt;--sig-dy:${sigDy.toFixed(1)}pt`;
   const bodyBottom = hasSign ? BODY.bottomWithSign : BODY.bottomPlain;
   const phones = (company.phones || []).map(p => String(p ?? '').trim()).filter(Boolean);
@@ -720,9 +724,8 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   <div class="sign">
     ${signer ? `<div class="sn">${esc(signer)}</div>` : ''}
     ${signerTitle ? `<div class="st">${esc(signerTitle)}</div>` : ''}
-    ${withSig || !opts.hideSign ? `<div class="sig-line">${withSig ? `<img src="${esc(sigImg)}" alt=""/>` : ''}${opts.hideSign ? '' : '<div class="dots">……………………………………</div>'}</div>` : ''}
+    ${withSig || withStamp || !opts.hideSign ? `<div class="sig-line">${withStamp ? `<img class="stamp" src="${esc(stamp)}" alt=""/>` : ''}${withSig ? `<img class="sig-img" src="${esc(sigImg)}" alt=""/>` : ''}${opts.hideSign ? '' : '<div class="dots">……………………………………</div>'}</div>` : ''}
   </div>
-  ${withStamp ? `<img class="stamp" src="${esc(stamp)}" alt=""/>` : ''}
 </div>`;
 
   const pageOpen = `<div class="paper page lp${classic ? '' : ' paper-designed'}${logoOnRight ? ' logo-on-right' : ''}" data-print-page data-mode="${mode}">`;
@@ -911,7 +914,6 @@ ${fontLink}${doranFace}
   .paper-designed .content .greet { font-weight: 500; margin-bottom: .75em; }
   .paper-designed .content .subject { padding: 5pt 9pt; border-right: 2pt solid transparent; margin-bottom: .85em; }
   .paper-designed[data-mode="full"] .content .subject { background: ${color}16; border-right-color: ${color}; }
-  .paper-designed .stamp { top: 661pt; }
   .content h3 { font-size: 1.08em; font-weight: 800; margin: .9em 0 .45em; padding-right: 8pt; border-right: 3pt solid ${color}; line-height: 1.4; }
   .content ul { margin: 0 0 .8em; padding: 0 1.2em 0 0; }
   .content li { margin: 0 0 .25em; }
@@ -929,23 +931,26 @@ ${fontLink}${doranFace}
   .content figure.letter-img img { display: inline-block; max-width: 100%; height: auto; max-height: 300pt; object-fit: contain; border-radius: 2pt; }
   .content figure.letter-img figcaption { margin-top: .25em; font-size: .8em; color: #555; text-align: center; line-height: 1.4; }
   .sign-wrap { position: absolute; inset: 0; pointer-events: none; }
-  .sign { position: absolute; left: 30pt; width: 175pt; top: 657pt; height: 100pt; text-align: center; font-size: 13pt; line-height: 1.45; overflow: hidden; }
+  .sign { position: absolute; left: 30pt; width: 175pt; top: 650pt; height: 108pt; text-align: center; font-size: 13pt; line-height: 1.45; overflow: visible; }
   .sign .sn, .sign .st { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sign { z-index: 2; }
   /* التوقيع يجلس على سطر النقاط مباشرة */
-  .sign .sig-line { position: relative; height: 46pt; }
-  .sign .sig-line img { position: absolute; left: 50%; bottom: -3pt; transform: translate(calc(-50% + var(--sig-dx, 0pt)), var(--sig-dy, 0pt)) rotate(var(--sig-rot, 0deg)); transform-origin: center bottom; max-height: 50pt; max-width: 160pt; object-fit: contain; mix-blend-mode: multiply; filter: contrast(1.5) saturate(1.2); z-index: 1; }
-  .sign .dots { position: absolute; left: 0; right: 0; bottom: 0; line-height: 1; letter-spacing: 1px; color: #555; font-size: 11pt; }
-  /* الختم بجانب التوقيع لا فوقه */
-  .stamp { position: absolute; left: 142pt; top: 672pt; width: 92pt; height: 92pt; object-fit: contain; mix-blend-mode: multiply; opacity: .92; transform: translate(var(--stamp-dx, 0pt), var(--stamp-dy, 0pt)) rotate(var(--stamp-rot, -8deg)); z-index: 1; }
+  /* ارتفاع السطر = أقصى ارتفاع للختم فوق النقاط، فلا يصل الختم إلى الاسم أو الصفة */
+  .sign .sig-line { position: relative; height: 54pt; }
+  .sign .sig-line .sig-img { position: absolute; left: 50%; bottom: -3pt; transform: translate(calc(-50% + var(--sig-dx, 0pt)), var(--sig-dy, 0pt)) rotate(var(--sig-rot, 0deg)); transform-origin: center bottom; max-height: 50pt; max-width: 130pt; object-fit: contain; mix-blend-mode: multiply; filter: contrast(1.5) saturate(1.2); z-index: 4; }
+  .sign .dots { position: absolute; left: 0; right: 0; bottom: 0; line-height: 1; letter-spacing: 1px; color: #555; font-size: 11pt; z-index: 1; }
+  /* الختم في منتصف سطر النقاط تماماً، تحت التوقيع (تراكب حبر حقيقي) */
+  .sign .sn, .sign .st { position: relative; z-index: 1; }
+  /* الختم لا يتجاوز أعلى سطر التوقيع؛ وإن لامس النص يبقى فوقه (z-index أعلى من الاسم والصفة) */
+  .sign .sig-line .stamp { position: absolute; left: 50%; bottom: -26pt; width: 80pt; height: 80pt; object-fit: contain; mix-blend-mode: multiply; opacity: .9; filter: url(#stamp-ink); transform: translate(calc(-50% + var(--stamp-dx, 0pt)), var(--stamp-dy, 0pt)) rotate(var(--stamp-rot, 0deg)); transform-origin: center center; z-index: 3; }
   .short-letter .sign-wrap { inset: auto; top: var(--letter-sign-top); left: 30pt; width: 175pt; display: flex; flex-direction: column; align-items: center; }
   .short-letter .sign { position: relative; left: 0; top: 0; width: 100%; height: auto; overflow: visible; }
-  .short-letter .stamp { position: absolute; left: 120pt; top: ${(signer ? 13 * 1.45 : 0) + (signerTitle ? 13 * 1.45 : 0) + 12}pt; width: 90pt; height: 90pt; margin: 0; }
   .pno { position: absolute; left: 0; right: 0; top: 750pt; text-align: center; font-size: 8pt; color: #777; }
   /* طباعة الترويسة فقط (بدون نصوص): لا عدّاد صفحات */
   [data-mode="background"] .pno { display: none; }
   @media screen { body { background: #e9e9e9; padding: 8mm 0; } .paper { box-shadow: 0 2px 18px rgba(0,0,0,.18); } .paper + .paper { margin-top: 8mm; } }
 </style></head><body>
+${withStamp ? `<svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="stamp-ink" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="${inkSeed}" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="1.6" result="d"/><feTurbulence type="fractalNoise" baseFrequency="0.045" numOctaves="2" seed="${inkSeed + 7}" result="p"/><feColorMatrix in="p" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -1.1 1.35" result="m"/><feComposite in="d" in2="m" operator="in"/></filter></svg>` : ''}
 ${pagesHtml}
 <script>${script}
 </script>

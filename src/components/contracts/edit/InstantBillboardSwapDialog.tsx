@@ -92,6 +92,7 @@ export function isDimensionTextSimilar(
 
 /** أسباب جاهزة للتبديل، و"other" يفتح حقلاً لكتابة سبب مخصص */
 const SWAP_REASON_OPTIONS: { key: string; label: string }[] = [
+  { key: 'installation_error', label: 'خطأ في التركيب' },
   { key: 'removed', label: 'تمت إزالة اللوحة' },
   { key: 'customer_request', label: 'بناءً على رغبة الزبون' },
   { key: 'damaged', label: 'لوحة متضررة / صيانة' },
@@ -132,6 +133,8 @@ export function InstantBillboardSwapDialog({
   const swapReason = swapReasonKey === 'other'
     ? customSwapReason.trim()
     : SWAP_REASON_OPTIONS.find((o) => o.key === swapReasonKey)?.label ?? '';
+  const isInstallationError = swapReasonKey === 'installation_error';
+  const swapMode = isInstallationError ? 'installation_error' : 'standard';
   const swapRequestIdRef = useRef<string | null>(null);
 
   // Image Preview Modal State
@@ -154,6 +157,8 @@ export function InstantBillboardSwapDialog({
 
     setSelectedCandidate(null);
     setIsConfirmStep(false);
+    setSwapReasonKey('');
+    setCustomSwapReason('');
     setFilterSameSizeOnly(true);
     setFilterSameCityOnly(false);
     setFilterSameLevelOnly(false);
@@ -305,6 +310,13 @@ export function InstantBillboardSwapDialog({
     excludeBillboardIds,
   ]);
 
+  // اللوحات المحجوزة كبدائل معلّقة + القائمة المتاحة الممررة لمحدد الكتالوج
+  const excludedSet = useMemo(
+    () => new Set((excludeBillboardIds || []).map(String)),
+    [excludeBillboardIds],
+  );
+  const availableBillboards = allBillboards;
+
   // تنفيذ الاستبدال الفوري الذري
   const handleExecuteSwap = async () => {
     if (!selectedCandidate || !originalBillboard || isExecuting) return;
@@ -321,9 +333,14 @@ export function InstantBillboardSwapDialog({
         replacementBillboardName: selectedCandidate.Billboard_Name || `#${selectedCandidate.ID}`,
         reason: swapReason,
         requestId: swapRequestIdRef.current!,
+        mode: swapMode,
       });
       swapRequestIdRef.current = null;
-      toast.info('تم تسجيل التبديل؛ سيُعتمد عند الضغط على «حفظ العقد»');
+      toast.info(
+        isInstallationError
+          ? 'تم تسجيل تصحيح خطأ التركيب؛ سيُعتمد عند الضغط على «حفظ العقد»'
+          : 'تم تسجيل التبديل؛ سيُعتمد عند الضغط على «حفظ العقد»',
+      );
       onOpenChange(false);
       return;
     }
@@ -336,12 +353,15 @@ export function InstantBillboardSwapDialog({
         replacementBillboardId: Number(selectedCandidate.ID),
         swapRequestId: swapRequestIdRef.current || undefined,
         reason: swapReason,
+        mode: swapMode,
       });
 
       if (result.success) {
         swapRequestIdRef.current = null;
         toast.success(
-          `تم استبدال اللوحة بنجاح باللوحة #${selectedCandidate.ID} (${selectedCandidate.Billboard_Name || ''}) دون أي تغيير في إجمالي العقد`
+          isInstallationError
+            ? `تم تصحيح خطأ التركيب: اللوحة #${selectedCandidate.ID} (${selectedCandidate.Billboard_Name || ''}) حلّت مكان اللوحة الخاطئة دون إيقاف أو ملحق، ومهمة تركيبها قيد الانتظار`
+            : `تم استبدال اللوحة بنجاح باللوحة #${selectedCandidate.ID} (${selectedCandidate.Billboard_Name || ''}) دون أي تغيير في إجمالي العقد`
         );
         onOpenChange(false);
         if (onSwapped) {
@@ -553,7 +573,9 @@ export function InstantBillboardSwapDialog({
                   <div className="p-3.5 rounded-xl bg-card border border-destructive/30 space-y-2">
                     <span className="text-xs text-destructive font-semibold flex items-center gap-1.5">
                       <div className="w-2 h-2 rounded-full bg-destructive" />
-                      اللوحة الحالية (ستتحرر وتصبح متاحة):
+                      {isInstallationError
+                        ? 'اللوحة المركّبة بالخطأ (تُحذف من العقد وتعود متاحة):'
+                        : 'اللوحة الحالية (ستتحرر وتصبح متاحة):'}
                     </span>
                     <div className="flex items-center gap-3">
                       <div className="w-12 h-12 rounded-lg bg-muted overflow-hidden shrink-0 border border-border">
@@ -574,7 +596,9 @@ export function InstantBillboardSwapDialog({
                   <div className="p-3.5 rounded-xl bg-card border border-emerald-500/40 space-y-2">
                     <span className="text-xs text-emerald-600 font-semibold flex items-center gap-1.5">
                       <div className="w-2 h-2 rounded-full bg-emerald-500" />
-                      اللوحة البديلة (ستصبح مؤجرة داخل العقد):
+                      {isInstallationError
+                        ? 'اللوحة الصحيحة (تأخذ مكانها بنفس السعر والتواريخ):'
+                        : 'اللوحة البديلة (ستصبح مؤجرة داخل العقد):'}
                     </span>
                     <div className="flex items-center gap-3">
                       <div className="w-12 h-12 rounded-lg bg-muted overflow-hidden shrink-0 border border-emerald-500/30">
@@ -624,6 +648,20 @@ export function InstantBillboardSwapDialog({
                 </div>
 
                 {/* Clear Financial Invariant Confirmation */}
+                {isInstallationError ? (
+                <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2 text-xs" role="note">
+                  <div className="font-bold text-amber-700 dark:text-amber-400 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4" />
+                    <span>تصحيح خطأ تركيب — بدون أي أثر في العقد</span>
+                  </div>
+                  <ul className="text-muted-foreground text-[11px] leading-relaxed list-disc pr-4 space-y-0.5">
+                    <li>لا يُسجَّل إيقاف ولا يُنشأ ملحق، ويبقى سعر الموضع ({effectiveContractedPrice.toLocaleString('ar-LY')} د.ل) وتواريخه وإجمالي العقد كما هي.</li>
+                    <li>تظهر اللوحة الصحيحة في العقد كأنها المختارة من البداية.</li>
+                    <li>بند التركيب ينتقل إلى اللوحة الصحيحة ويعود «قيد الانتظار» لتركيبها، دون تكلفة إضافية على الزبون.</li>
+                    <li>إزالة الإعلان من اللوحة الخاطئة تتم ميدانياً؛ لا تُنشأ لها مهمة تلقائياً.</li>
+                  </ul>
+                </div>
+                ) : (
                 <div className="p-3.5 rounded-xl bg-primary/10 border border-primary/25 space-y-1.5 text-xs">
                   <div className="font-bold text-primary flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4" />
@@ -632,9 +670,10 @@ export function InstantBillboardSwapDialog({
                   <p className="text-muted-foreground text-[11px] leading-relaxed">
                     عملية التبديل الفوري هي إحلال مباشر للوحة البديلة في موضع اللوحة الحالية. يستمر العقد بنفس
                     السعر المتفق عليه (<strong className="text-foreground">{effectiveContractedPrice.toLocaleString('ar-LY')} د.ل</strong>)
-                    دون تغيير إجمالي العقد. إذا كانت اللوحة مركبة، تُسجّل كموقوفة وتبقى تكلفة تركيبها والطباعة المفعّلة على الزبون، ويُخصّص الإيجار المتبقي للبديلة من تاريخ الاستبدال. أما غير المركبة فتنتقل مهامها إلى البديلة.
+                    دون تغيير إجمالي العقد. إذا كانت اللوحة مركبة، تُسجّل كموقوفة وتبقى تكلفة تركيبها والطباعة المفعّلة على الزبون، ويُخصّص الإيجار المتبقي للبديلة من تاريخ الاستبدال. أما غير المركبة فتنتقل مهامها إلى البديلة. إن كانت اللوحة رُكّبت بالخطأ فاختر «خطأ في التركيب».
                   </p>
                 </div>
+                )}
               </div>
             </div>
 
@@ -663,7 +702,11 @@ export function InstantBillboardSwapDialog({
                   ) : (
                     <>
                       <Check className="w-4 h-4" />
-                      <span>{deferred ? 'اعتماد التبديل عند حفظ العقد' : 'تأكيد واستبدال الآن'}</span>
+                      <span>
+                        {isInstallationError
+                          ? deferred ? 'اعتماد التصحيح عند حفظ العقد' : 'تصحيح خطأ التركيب الآن'
+                          : deferred ? 'اعتماد التبديل عند حفظ العقد' : 'تأكيد واستبدال الآن'}
+                      </span>
                     </>
                   )}
                 </Button>

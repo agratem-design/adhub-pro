@@ -39,6 +39,9 @@ interface AvailableBillboardsGridProps {
   onSelectCityFilter?: (city: string) => void;
   onSelectMunicipalityFilter?: (muni: string) => void;
   onSelectSizeFilter?: (size: string) => void;
+  /** نصوص زر الاختيار (الافتراضي: إضافة للعقد / مضافة للعقد — إزالة) */
+  selectLabel?: string;
+  selectedLabel?: string;
 }
 
 const PAGE_SIZE = 12;
@@ -60,6 +63,8 @@ export function AvailableBillboardsGrid({
   onSelectCityFilter,
   onSelectMunicipalityFilter,
   onSelectSizeFilter,
+  selectLabel = 'إضافة للعقد',
+  selectedLabel = 'مضافة للعقد — إزالة',
 }: AvailableBillboardsGridProps) {
   const { map: activeLoansByBillboard } = useActiveLoansByBillboard();
   const [currentPage, setCurrentPage] = useState(1);
@@ -409,7 +414,7 @@ export function AvailableBillboardsGrid({
                           !canSelect && 'text-rose-400',
                         )}
                       >
-                        {isSelected ? <><Check className="h-4 w-4" />مضافة للعقد — إزالة</> : canSelect ? <><Plus className="h-4 w-4" />إضافة للعقد</> : <><Lock className="h-4 w-4" />{blockedLabel} — فك القفل</>}
+                        {isSelected ? <><Check className="h-4 w-4" />{selectedLabel}</> : canSelect ? <><Plus className="h-4 w-4" />{selectLabel}</> : <><Lock className="h-4 w-4" />{blockedLabel} — فك القفل</>}
                       </button>
                     </div>
                   }
