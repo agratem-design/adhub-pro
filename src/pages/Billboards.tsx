@@ -1971,6 +1971,12 @@ export default function Billboards() {
         onSetSelectAvailableOnly={setSelectAvailableOnly}
         loadBillboards={loadBillboards}
         onLocalUpdate={updateBillboardLocal}
+        onExportExcel={() =>
+          billboardExport.exportToExcel(
+            selectedBillboards,
+            `اللوحات_المختارة_${selectedBillboards.length}`,
+          )
+        }
       />
 
       {/* حوار اختيار اللوحة لمحرر التراكب والواقعية */}

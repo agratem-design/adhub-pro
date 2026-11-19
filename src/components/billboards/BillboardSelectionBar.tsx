@@ -11,6 +11,7 @@ import {
   EyeOff,
   ClipboardList,
   Table2,
+  FileSpreadsheet,
   Unlink,
   Wrench,
   MoreVertical,
@@ -45,6 +46,7 @@ interface BillboardSelectionBarProps {
   onSetSelectAvailableOnly?: (val: boolean) => void;
   loadBillboards?: () => Promise<void>;
   onLocalUpdate?: (id: number | string, updates: Record<string, any>) => void;
+  onExportExcel?: () => void | Promise<void>;
 }
 
 export const BillboardSelectionBar: React.FC<BillboardSelectionBarProps> = ({
@@ -61,12 +63,24 @@ export const BillboardSelectionBar: React.FC<BillboardSelectionBarProps> = ({
   onSetSelectAvailableOnly = () => {},
   loadBillboards,
   onLocalUpdate,
+  onExportExcel,
 }) => {
   const [printAllDialogOpen, setPrintAllDialogOpen] = useState(false);
   const [printDialogOpen, setPrintDialogOpen] = useState(false);
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
   const [bulkRemoveDialogOpen, setBulkRemoveDialogOpen] = useState(false);
   const [bulkMaintenanceDialogOpen, setBulkMaintenanceDialogOpen] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
+
+  const handleExportExcel = async () => {
+    if (!onExportExcel || exportingExcel) return;
+    setExportingExcel(true);
+    try {
+      await onExportExcel();
+    } finally {
+      setExportingExcel(false);
+    }
+  };
 
   const selectableCount = useMemo(() => {
     return filteredBillboards.filter((b: any) => {
@@ -221,6 +235,17 @@ export const BillboardSelectionBar: React.FC<BillboardSelectionBarProps> = ({
                     <Table2 className="h-4 w-4 text-primary" />
                     <span>طباعة الجداول</span>
                   </DropdownMenuItem>
+
+                  {onExportExcel && (
+                    <DropdownMenuItem
+                      onClick={handleExportExcel}
+                      disabled={exportingExcel}
+                      className="cursor-pointer text-xs flex items-center gap-2 py-2 hover:bg-emerald-500/15 text-emerald-300 rounded-lg font-semibold"
+                    >
+                      <FileSpreadsheet className="h-4 w-4 text-emerald-400" />
+                      <span>{exportingExcel ? 'جارٍ التصدير...' : 'تنزيل ملف إكسل'}</span>
+                    </DropdownMenuItem>
+                  )}
 
                   <DropdownMenuItem
                     onClick={() => setReportDialogOpen(true)}
@@ -434,6 +459,21 @@ export const BillboardSelectionBar: React.FC<BillboardSelectionBarProps> = ({
                 <Table2 className="h-4 w-4" />
                 <span>طباعة الجداول</span>
               </Button>
+
+              {/* زر تنزيل ملف إكسل للوحات المختارة */}
+              {onExportExcel && (
+                <Button
+                  onClick={handleExportExcel}
+                  disabled={exportingExcel}
+                  variant="ghost"
+                  size="sm"
+                  className="text-emerald-300 hover:text-emerald-200 hover:bg-emerald-500/15 border border-emerald-500/30 gap-1.5 font-semibold h-8.5 px-2.5 rounded-xl cursor-pointer"
+                  title="تنزيل ملف Excel للوحات المختارة"
+                >
+                  <FileSpreadsheet className="h-4 w-4" />
+                  <span>{exportingExcel ? 'جارٍ التصدير...' : 'تنزيل إكسل'}</span>
+                </Button>
+              )}
 
               {/* زر تقرير الحالة */}
               <Button

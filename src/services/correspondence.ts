@@ -659,7 +659,6 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   const sigRot = -3 + rnd() * 4;                                // -3°…+1° (اليد تميل للأعلى قليلاً)
   const sigDx = -stampSide * (2 + rnd() * 4);                   // التوقيع يبتعد قليلاً عن الختم ويبقى على النقاط
   const sigDy = (rnd() * 2 - 1) * 1.5;
-  const inkSeed = Math.floor(rnd() * 1000);
   const signVars = `--stamp-rot:${stampRot.toFixed(1)}deg;--stamp-dx:${stampDx.toFixed(1)}pt;--stamp-dy:${stampDy.toFixed(1)}pt;--sig-rot:${sigRot.toFixed(1)}deg;--sig-dx:${sigDx.toFixed(1)}pt;--sig-dy:${sigDy.toFixed(1)}pt`;
   const bodyBottom = hasSign ? BODY.bottomWithSign : BODY.bottomPlain;
   const phones = (company.phones || []).map(p => String(p ?? '').trim()).filter(Boolean);
@@ -734,6 +733,18 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
 <template id="page-tpl">${pageOpen}${background}${meta}${bodyBox('', BODY.bottomPlain)}</div></template>
 <template id="sign-tpl">${sign}</template>`
     : `${pageOpen}${background}${meta}${bodyBox(blocks, bodyBottom, true)}${sign}</div>`;
+
+  // تصغير خط الحقول ذات العرض الثابت حتى يظهر النص كاملاً بدل قصّه (الرقم الإشاري، السجل، الاسم، الصفة، التذييل)
+  const fitTextScript = `
+function fitLetterText() {
+  var els = document.querySelectorAll('.abs, .foot .ftxt, .identity-name, .identity-english, .sign .sn, .sign .st');
+  Array.prototype.forEach.call(els, function (el) {
+    el.style.fontSize = '';
+    var base = parseFloat(getComputedStyle(el).fontSize) || 0, size = base, min = base * 0.6;
+    function over() { return el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1; }
+    while (size > min && over()) { size -= 0.5; el.style.fontSize = size + 'px'; }
+  });
+}`;
 
   const script = paginate ? `
 (function () {
@@ -818,6 +829,7 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
       }
     }
     if (all.length > 1 || ${!!opts.alwaysPageNumbers}) all.forEach(function (p, i) { var d = document.createElement('div'); d.className = 'pno'; d.textContent = 'صفحة ' + (i + 1) + ' من ' + all.length; p.appendChild(d); });
+    fitLetterText();
     try { window.dispatchEvent(new Event('resize')); } catch (e) {}
     report(all.length);
   }
@@ -832,6 +844,7 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   var body = document.getElementById('body');
   var flow = document.getElementById('flow');
   function fit() {
+    fitLetterText();
     if (!body || !flow) { report(1, false); return; }
     var paper = body.closest('.paper');
     paper.classList.remove('short-letter');
@@ -942,7 +955,7 @@ ${fontLink}${doranFace}
   /* الختم في منتصف سطر النقاط تماماً، تحت التوقيع (تراكب حبر حقيقي) */
   .sign .sn, .sign .st { position: relative; z-index: 1; }
   /* الختم لا يتجاوز أعلى سطر التوقيع؛ وإن لامس النص يبقى فوقه (z-index أعلى من الاسم والصفة) */
-  .sign .sig-line .stamp { position: absolute; left: 50%; bottom: -26pt; width: 80pt; height: 80pt; object-fit: contain; mix-blend-mode: multiply; opacity: .9; filter: url(#stamp-ink); transform: translate(calc(-50% + var(--stamp-dx, 0pt)), var(--stamp-dy, 0pt)) rotate(var(--stamp-rot, 0deg)); transform-origin: center center; z-index: 3; }
+  .sign .sig-line .stamp { position: absolute; left: 50%; bottom: -26pt; width: 80pt; height: 80pt; object-fit: contain; mix-blend-mode: multiply; opacity: .92; image-rendering: auto; transform: translate(calc(-50% + var(--stamp-dx, 0pt)), var(--stamp-dy, 0pt)) rotate(var(--stamp-rot, 0deg)); transform-origin: center center; z-index: 3; }
   .short-letter .sign-wrap { inset: auto; top: var(--letter-sign-top); left: 30pt; width: 175pt; display: flex; flex-direction: column; align-items: center; }
   .short-letter .sign { position: relative; left: 0; top: 0; width: 100%; height: auto; overflow: visible; }
   .pno { position: absolute; left: 0; right: 0; top: 750pt; text-align: center; font-size: 8pt; color: #777; }
@@ -950,9 +963,9 @@ ${fontLink}${doranFace}
   [data-mode="background"] .pno { display: none; }
   @media screen { body { background: #e9e9e9; padding: 8mm 0; } .paper { box-shadow: 0 2px 18px rgba(0,0,0,.18); } .paper + .paper { margin-top: 8mm; } }
 </style></head><body>
-${withStamp ? `<svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="stamp-ink" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="${inkSeed}" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="1.6" result="d"/><feTurbulence type="fractalNoise" baseFrequency="0.045" numOctaves="2" seed="${inkSeed + 7}" result="p"/><feColorMatrix in="p" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -1.1 1.35" result="m"/><feComposite in="d" in2="m" operator="in"/></filter></svg>` : ''}
 ${pagesHtml}
-<script>${script}
+<script>${fitTextScript}
+${script}
 </script>
 </body></html>`;
 }

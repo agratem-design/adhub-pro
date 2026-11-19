@@ -249,7 +249,7 @@ export const useBillboardExport = () => {
 
 
   // ✅ UPDATED: Export to Excel function with database size ordering and updated customer/ad type data
-  const exportToExcel = async (billboards: any[]) => {
+  const exportToExcel = async (billboards: any[], filenamePrefix?: string) => {
     try {
       toast.info('جاري تحضير ملف Excel...');
       await loadActiveContractsByBillboard();
@@ -307,7 +307,8 @@ export const useBillboardExport = () => {
       // Generate filename with current date
       const now = new Date();
       const dateStr = now.toISOString().split('T')[0];
-      const filename = `اللوحات_الإعلانية_مرتبة_${dateStr}.xlsx`;
+      const prefix = filenamePrefix || 'اللوحات_الإعلانية_مرتبة';
+      const filename = `${prefix}_${dateStr}.xlsx`;
 
       // Save file
       XLSX.writeFile(wb, filename);
