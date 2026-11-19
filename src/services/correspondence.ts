@@ -823,9 +823,10 @@ function fitLetterText() {
       // نص قصير في الصفحة الأخيرة: التوقيع والختم يقتربان من النص بدل أسفل الصفحة
       lastPage.classList.remove('short-letter');
       var lf = flowOf(lastPage);
-      if (lf && lf.getBoundingClientRect().height * 0.75 <= SIGNH * 0.65) {
+      // offsetHeight لا يتأثر بتصغير المعاينة (transform) بخلاف getBoundingClientRect
+      if (lf && lf.offsetHeight * 0.75 <= SIGNH * 0.65) {
         lastPage.classList.add('short-letter');
-        lastPage.style.setProperty('--letter-sign-top', (${BODY.top} + lf.getBoundingClientRect().height * 0.75 + 24) + 'pt');
+        lastPage.style.setProperty('--letter-sign-top', (${BODY.top} + lf.offsetHeight * 0.75 + 24) + 'pt');
       }
     }
     if (all.length > 1 || ${!!opts.alwaysPageNumbers}) all.forEach(function (p, i) { var d = document.createElement('div'); d.className = 'pno'; d.textContent = 'صفحة ' + (i + 1) + ' من ' + all.length; p.appendChild(d); });
@@ -854,7 +855,7 @@ function fitLetterText() {
     // Keep the signature and stamp close to short letters on the left.
     if (flow.scrollHeight <= body.clientHeight * 0.65) {
       paper.classList.add('short-letter');
-      paper.style.setProperty('--letter-sign-top', (${BODY.top} + flow.getBoundingClientRect().height * 0.75 + 24) + 'pt');
+      paper.style.setProperty('--letter-sign-top', (${BODY.top} + flow.offsetHeight * 0.75 + 24) + 'pt');
     }
     while (flow.scrollHeight > body.clientHeight + 1 && size > 9.5) { size -= 0.25; body.style.fontSize = size + 'pt'; }
     report(size / 14, flow.scrollHeight > body.clientHeight + 1);
@@ -874,7 +875,7 @@ ${fontLink}${doranFace}
 <style>
   @page { size: A4; margin: 0; }
   * { box-sizing: border-box; }
-  html, body { margin: 0; padding: 0; background: #fff; }
+  html, body { margin: 0; padding: 0; background: #fff; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   body { font-family: '${font}', 'Tajawal', sans-serif; color: #1f1d1e; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .paper { position: relative; width: 210mm; height: 297mm; margin: 0 auto; overflow: hidden; background: #fff; }
   .layer { position: absolute; inset: 0; pointer-events: none; }
