@@ -12,6 +12,8 @@ export interface DistTarget extends DistributableItem {
   key: string;
   date: string;
   subtitle?: string;
+  /** فائض: ما يتجاوز إجمالي العقد بعد احتساب المدفوع + المخصص في هذه الدفعة (يجب تخفيضه ليصبح غير موزع) */
+  surplus?: number;
 }
 
 /**
@@ -53,6 +55,7 @@ export async function loadDistributionTargets(customerId: string, editingPayment
       displayName: `عقد #${c.Contract_Number}`, adType: c['Ad Type'] || undefined, contractNumber: Number(c.Contract_Number),
       subtitle: [c['Ad Type'], c['Contract Date'] && c['End Date'] ? `${c['Contract Date']} ← ${c['End Date']}` : ''].filter(Boolean).join(' · '),
       totalAmount: total, paidAmount: p, remainingAmount: Math.max(0, remaining),
+      surplus: m(Math.max(0, p + alloc - total)),
       selected: alloc > 0, allocatedAmount: alloc, date: String(c['Contract Date'] || ''),
     });
   }

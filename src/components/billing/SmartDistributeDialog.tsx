@@ -10,7 +10,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
-import { FileText, Layers, Loader2, Receipt, Scale, Search, Sparkles, Wallet, Wrench, X } from 'lucide-react';
+import { ArrowRightLeft, FileText, Layers, Loader2, Receipt, Scale, Search, Sparkles, Wallet, Wrench, X } from 'lucide-react';
 import { buildReceiptAllocations } from '@/lib/distributionPayload';
 import { validateDistribution } from '@/lib/distributionValidation';
 import {
@@ -213,6 +213,8 @@ export function SmartDistributeDialog(props: Props) {
   const allocated = m((targets || []).filter(t => t.selected).reduce((s, t) => s + t.allocatedAmount, 0));
   const remaining = m(amount - allocated);
   const due = m((targets || []).reduce((s, t) => s + t.remainingAmount, 0));
+  // فائض العقود: مبالغ مخصصة تتجاوز إجمالي العقد (يجب تخفيضها لتصبح غير موزعة وإعادة توزيعها)
+  const surplusTotal = m((targets || []).reduce((s, t) => s + (t.surplus || 0), 0));
 
   const uniqueAdTypes = useMemo(() => {
     const set = new Set<string>();
@@ -630,6 +632,11 @@ export function SmartDistributeDialog(props: Props) {
                         <div><div className="text-muted-foreground">المدفوع</div><div className="text-emerald-600">{fmt(t.paidAmount)}</div></div>
                         <div><div className="text-muted-foreground">المتبقي</div><div className="font-semibold text-destructive">{fmt(t.remainingAmount)}</div></div>
                       </div>
+                      {(t.surplus || 0) > 0 && (
+                        <div className="flex items-center gap-1.5 rounded-md bg-amber-500 px-2 py-1 text-xs font-black text-white">
+                          <ArrowRightLeft className="h-3.5 w-3.5" />فائض على هذا العقد {fmt(t.surplus || 0)} — خفّض المبلغ أعلاه ليصبح غير موزع ثم وزّعه
+                        </div>
+                      )}
                       <div className="flex items-center gap-1">
                         <Money label={`مبلغ ${t.displayName}`} value={t.allocatedAmount} max={rowCap} onChange={v => setAlloc(t.key, v)} className="w-[120px]" />
                         <Button size="sm" variant="outline" className="h-9"
@@ -646,6 +653,11 @@ export function SmartDistributeDialog(props: Props) {
                 <div className="text-sm"><span className="text-muted-foreground">الدفعة </span><b className="tabular-nums">{fmt(amount)}</b></div>
                 <div className="text-sm"><span className="text-muted-foreground">موزّع </span><b className="tabular-nums text-primary">{fmt(allocated)}</b></div>
                 <div className="text-sm"><span className="text-muted-foreground">غير موزّع </span><b className={cn('tabular-nums', remaining < 0 ? 'text-destructive' : remaining > 0 ? 'text-amber-600' : 'text-emerald-600')}>{fmt(remaining)}</b></div>
+                {surplusTotal > 0 && (
+                  <div className="flex items-center gap-1.5 rounded-md bg-amber-500 px-2.5 py-1 text-sm font-black text-white">
+                    <ArrowRightLeft className="h-4 w-4" />فائض غير موزّع {fmt(surplusTotal)}
+                  </div>
+                )}
                 {fees > 0 && <div className="text-sm"><span className="text-muted-foreground">عمولات </span><b className="tabular-nums">{fmt(fees)}</b></div>}
                 <label className="flex items-center gap-2 text-sm"><Switch checked={saveCredit} onCheckedChange={setSaveCredit} />حفظ غير الموزّع رصيداً في الحساب</label>
                 <div className="ms-auto flex items-center gap-2">

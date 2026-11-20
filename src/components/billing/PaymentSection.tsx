@@ -27,7 +27,7 @@ interface PaymentSectionProps {
   onDistributePayment?: (payment: PaymentRow) => void;
   showCollectionDetails?: boolean;
   totalRemainingDebt?: number; // المتبقي من إجمالي الديون (اختياري للتوافق مع المكونات القديمة)
-  contracts?: Array<{ Contract_Number: number | string; 'Ad Type'?: string; ad_type?: string }>;
+  contracts?: Array<{ Contract_Number: number | string; 'Ad Type'?: string; ad_type?: string; Total?: number | string | null; 'Total Rent'?: number | string | null }>;
   onRefresh?: () => void | Promise<void>;
   customerId?: string; // 
 }
@@ -744,14 +744,47 @@ export function PaymentSection({
     return { receipts, debts, credits };
   }, [payments]);
 
+  // فائض يحتاج إعادة توزيع = فائض العقود (المدفوع > الإجمالي) + الدفعات غير الموزعة (نفس منطق بطاقة العقد)
+  const redistributionSurplus = useMemo(() => {
+    let contractSurplus = 0;
+    const byContract = new Map<string, number>();
+    contracts.forEach(c => {
+      const total = Number(c.Total ?? c['Total Rent'] ?? 0) || 0;
+      if (total <= 0) return;
+      const paid = payments.reduce((s, p) => {
+        const validType = p.entry_type === 'receipt' || p.entry_type === 'account_payment' || p.entry_type === 'payment';
+        return validType && String(p.contract_number || '') === String(c.Contract_Number || '') ? s + (Number(p.amount) || 0) : s;
+      }, 0);
+      if (paid > total) {
+        contractSurplus += paid - total;
+        byContract.set(String(c.Contract_Number), paid - total);
+      }
+    });
+    const unlinkedTotal = payments.filter(p => isUnlinkedPayment(p)).reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    return { contractSurplus, unlinkedTotal, total: contractSurplus + unlinkedTotal, byContract };
+  }, [contracts, payments]);
+
   // ═══════════ العرض: قائمة موحّدة (دفعات موزعة + فردية) مع بحث وتصفية ═══════════
   const indexOf = useMemo(() => new Map(payments.map((p, i) => [p.id, i + 1])), [payments]);
   const infoOf = (p: PaymentRow) => getPaymentTargetInfo(p, contractAdTypesMap, compositeTasksInfoMap, printedInvoicesMap, salesInvoicesMap, purchaseInvoicesMap);
   const dateOf = (p?: PaymentRow) => new Date(p?.paid_at || p?.created_at || 0).getTime();
 
   type ListRecord =
-    | { kind: 'group'; id: string; items: PaymentRow[]; first: PaymentRow; total: number; date: number; unlinked: boolean }
-    | { kind: 'single'; id: string; p: PaymentRow; date: number; unlinked: boolean };
+    | { kind: 'group'; id: string; items: PaymentRow[]; first: PaymentRow; total: number; date: number; unlinked: boolean; overpaid: number }
+    | { kind: 'single'; id: string; p: PaymentRow; date: number; unlinked: boolean; overpaid: number };
+
+  // فائض العقد الذي يخص السجل (لكل عقد مرة واحدة)
+  const overpaidOf = (rows: PaymentRow[]) => {
+    const seen = new Set<string>();
+    let sum = 0;
+    rows.forEach(p => {
+      const key = String(p.contract_number || '');
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      sum += redistributionSurplus.byContract.get(key) || 0;
+    });
+    return sum;
+  };
 
   const records = useMemo<ListRecord[]>(() => {
     const list: ListRecord[] = [];
@@ -760,10 +793,25 @@ export function PaymentSection({
       total: items.reduce((s, p) => s + (Number(p.amount) || 0), 0),
       date: dateOf(items[0]),
       unlinked: items.some(p => isUnlinkedPayment(p)),
+      overpaid: overpaidOf(items),
     }));
-    individualPayments.forEach(p => list.push({ kind: 'single', id: p.id, p, date: dateOf(p), unlinked: isUnlinkedPayment(p) }));
-    return list.sort((a, b) => b.date - a.date);
-  }, [groupedPayments, individualPayments]); // eslint-disable-line react-hooks/exhaustive-deps
+    individualPayments.forEach(p => list.push({ kind: 'single', id: p.id, p, date: dateOf(p), unlinked: isUnlinkedPayment(p), overpaid: overpaidOf([p]) }));
+    const sorted = list.sort((a, b) => b.date - a.date);
+    // فائض كل عقد يظهر مرة واحدة فقط: في أحدث سجل يحتوي على هذا العقد
+    const claimed = new Set<string>();
+    sorted.forEach(r => {
+      const rows = r.kind === 'group' ? r.items : [r.p];
+      let sum = 0;
+      rows.forEach(p => {
+        const key = String(p.contract_number || '');
+        if (!key || claimed.has(key)) return;
+        claimed.add(key);
+        sum += redistributionSurplus.byContract.get(key) || 0;
+      });
+      r.overpaid = sum;
+    });
+    return sorted;
+  }, [groupedPayments, individualPayments, redistributionSurplus]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const visibleRecords = useMemo(() => {
     const q = listQuery.trim().toLowerCase();
@@ -906,9 +954,10 @@ export function PaymentSection({
 
           <CardContent className="space-y-3 p-4">
             {payments.length > 0 && (
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
                 {[
                   { label: 'إجمالي المقبوضات', value: summaryStats.receipts, icon: Coins, cls: 'text-emerald-600 dark:text-emerald-400', bg: 'bg-emerald-500/10' },
+                  { label: 'فائض يحتاج إعادة توزيع', value: redistributionSurplus.total, icon: ArrowRightLeft, cls: 'text-rose-600 dark:text-rose-400', bg: 'bg-rose-500/10' },
                   { label: 'إجمالي الديون السابقة', value: summaryStats.debts, icon: DollarSign, cls: 'text-amber-600 dark:text-amber-400', bg: 'bg-amber-500/10' },
                   { label: 'إجمالي الصادرات والمسترد', value: summaryStats.credits, icon: Wallet, cls: 'text-rose-600 dark:text-rose-400', bg: 'bg-rose-500/10' },
                 ].map(s => (
@@ -975,6 +1024,11 @@ export function PaymentSection({
                                 <AlertTriangle className="h-3 w-3" />غير موزع
                               </span>
                             )}
+                            {r.overpaid > 0 && (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-amber-500 px-2 py-1 text-xs font-black text-white shadow-sm">
+                                <ArrowRightLeft className="h-3 w-3" />فائض يحتاج توزيع {fmtMoney(r.overpaid)}
+                              </span>
+                            )}
                           </div>
                           <div className="truncate text-sm" title={info.statement}>{info.statement}</div>
                           <Meta p={p} statement={info.statement} />
@@ -1005,7 +1059,7 @@ export function PaymentSection({
                   const meta = groupLabels(items, distributionId);
                   const unlinkedSum = items.filter(p => isUnlinkedPayment(p)).reduce((s, p) => s + (Number(p.amount) || 0), 0);
                   return (
-                    <div key={distributionId} id={`distribution-${distributionId}`} className={cn(r.unlinked && 'border-r-4 border-r-rose-500')}>
+                    <div key={distributionId} id={`distribution-${distributionId}`} className={cn(r.unlinked ? 'border-r-4 border-r-rose-500' : r.overpaid > 0 && 'border-r-4 border-r-amber-500')}>
                       <div role="button" tabIndex={0} aria-expanded={isExpanded}
                         onClick={() => toggleDistribution(distributionId)}
                         onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleDistribution(distributionId); } }}
@@ -1028,6 +1082,11 @@ export function PaymentSection({
                                 <AlertTriangle className="h-3 w-3" />رصيد غير موزع {fmtMoney(unlinkedSum)}
                               </span>
                             )}
+                            {r.overpaid > 0 && (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-amber-500 px-2 py-1 text-xs font-black text-white shadow-sm">
+                                <ArrowRightLeft className="h-3 w-3" />فائض يحتاج توزيع {fmtMoney(r.overpaid)}
+                              </span>
+                            )}
                             {meta.isBarter && <span className="inline-flex items-center gap-1 rounded-md border border-purple-500/30 bg-purple-500/10 px-1.5 py-0.5 text-[11px] font-semibold text-purple-700 dark:text-purple-300"><Link2 className="h-3 w-3" />{meta.barterLabel}</span>}
                             {meta.custody && <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-300"><Wallet className="h-3 w-3" />عهدة: {meta.custody}</span>}
                             {meta.withdrawal && <span className="inline-flex items-center gap-1 rounded-md border border-blue-500/30 bg-blue-500/10 px-1.5 py-0.5 text-[11px] text-blue-700 dark:text-blue-300"><Wallet className="h-3 w-3" />دفع لموظف: {meta.withdrawal}</span>}
@@ -1038,7 +1097,14 @@ export function PaymentSection({
                         <div className="flex shrink-0 flex-col items-end gap-1 text-left">
                           <div className="text-lg font-black tabular-nums text-emerald-600 dark:text-emerald-400">{fmtMoney(total)}</div>
                           <Remaining p={first} />
-                          <Button size="sm" variant="outline" className="h-8" onClick={e => { e.stopPropagation(); handleShowDetails(items); }}>التفاصيل</Button>
+                          <div className="flex items-center gap-1.5">
+                            <Button size="sm" variant="outline" className="h-8" onClick={e => { e.stopPropagation(); handleShowDetails(items); }}>التفاصيل</Button>
+                            {onEditDistributedPayment && first.distributed_payment_id && (
+                              <Button size="sm" className="h-8 gap-1 bg-primary text-primary-foreground hover:bg-primary/90" onClick={e => { e.stopPropagation(); onEditDistributedPayment(first.distributed_payment_id as string, items); }}>
+                                <ArrowRightLeft className="h-3.5 w-3.5" />تعديل توزيع
+                              </Button>
+                            )}
+                          </div>
                         </div>
                       </div>
 
@@ -1054,6 +1120,11 @@ export function PaymentSection({
                                   <div className="flex flex-wrap items-center gap-1.5">
                                     <span className={cn('rounded-md border px-2 py-0.5 text-[11px] font-bold', toneOf(info.type))}>{info.badgeLabel}</span>
                                     {unlinked && <span className="text-[11px] font-bold text-rose-700 dark:text-rose-300">غير موزع</span>}
+                                    {redistributionSurplus.byContract.has(String(p.contract_number || '')) && (
+                                      <span className="inline-flex items-center gap-1 rounded-md bg-amber-500 px-2 py-1 text-xs font-black text-white shadow-sm">
+                                        <ArrowRightLeft className="h-3 w-3" />فائض عقد #{String(p.contract_number)} {fmtMoney(redistributionSurplus.byContract.get(String(p.contract_number)) || 0)}
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="truncate text-xs text-muted-foreground" title={info.statement}>{info.statement}{p.notes && p.notes !== info.statement ? ` · ${p.notes}` : ''}</div>
                                 </div>

@@ -43,9 +43,10 @@ export function calculateRemainingBillboardValue(
     installCost = 0,
     includePrint = false,
     includeInstall = false,
+    totalDaysOverride,
   } = params;
 
-  const totalDays = calculateDaysBetween(startDate, endDate) || 30;
+  const totalDays = (totalDaysOverride && totalDaysOverride > 0 ? totalDaysOverride : calculateDaysBetween(startDate, endDate)) || 30;
   
   // الأيام المنقضية: من تاريخ البداية حتى اليوم السابق لتاريخ السريان
   let elapsedDays = 0;

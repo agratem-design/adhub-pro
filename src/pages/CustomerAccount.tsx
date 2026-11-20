@@ -19,7 +19,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
 import { useSystemDialog } from '@/contexts/SystemDialogContext';
-import { buildCanonicalCustomerLedger, formatLedgerDate } from '@/lib/canonicalCustomerLedger';
+import { buildCanonicalCustomerLedger, filterCompositeRelatedPrintedInvoices, formatLedgerDate } from '@/lib/canonicalCustomerLedger';
 import { CASH_TYPES, contractPaid, loadCustomerAccount, resolveCustomerId, round2 } from '@/services/customerAccount';
 import {
   addAccountPayment, addBulkContractPayment, addContractPayment, addDebt, deleteDistributedPayment, deletePayment, updatePayment,
@@ -232,17 +232,58 @@ export default function CustomerAccount() {
     if (!data) return [] as { key: string; kind: string; label: string; sub?: string; remaining: number; contract?: number }[];
     const items: { key: string; kind: string; label: string; sub?: string; remaining: number; contract?: number }[] = [];
     contractRows.filter(r => r.remaining > 0.01).forEach(r => items.push({ key: `c${r.number}`, kind: 'عقد', label: `عقد #${r.number}`, sub: r.adType || undefined, remaining: r.remaining, contract: r.number }));
-    printedRows.filter(r => r.remaining > 0.01 && !r.inv.included_in_contract).forEach(r => items.push({ key: `p${r.inv.id}`, kind: 'طباعة', label: `فاتورة طباعة #${r.inv.invoice_number || ''}`, sub: r.contracts.length ? `عقود ${r.contracts.join('، ')}` : undefined, remaining: r.remaining }));
+    // العملية الواحدة = بند واحد: فواتير الطباعة التابعة لأمر عمل (عبر الفاتورة الموحدة، أو مهمة الطباعة، أو مهمة التركيب)
+    // تُضم إلى بند عمليتها بدل أن تظهر منفصلة. المبلغ يُجمع كما هو فلا يتغير الإجمالي.
+    const rawComposite = (data.compositeTasks || []) as any[];
+    const opKeyOfTask = new Map<string, string>();
+    const opKeyOfInstall = new Map<string, string>();
+    const opKeyOfPrintTask = new Map<string, string>();
+    const opKeyOfInvoice = new Map<string, string>();
+    rawComposite.forEach((t: any) => {
+      const k = operationKeyOf(t, t.operation_id);
+      opKeyOfTask.set(String(t.id), k);
+      if (t.installation_task_id) opKeyOfInstall.set(String(t.installation_task_id), k);
+      if (t.print_task_id) opKeyOfPrintTask.set(String(t.print_task_id), k);
+      if (t.combined_invoice_id) opKeyOfInvoice.set(String(t.combined_invoice_id), k);
+    });
+    ((data as any).printTasks || []).forEach((pt: any) => {
+      if (!pt?.invoice_id || opKeyOfInvoice.has(String(pt.invoice_id))) return;
+      const k = opKeyOfPrintTask.get(String(pt.id))
+        || (pt.composite_task_id ? opKeyOfTask.get(String(pt.composite_task_id)) : undefined)
+        || (pt.installation_task_id ? opKeyOfInstall.get(String(pt.installation_task_id)) : undefined);
+      if (k) opKeyOfInvoice.set(String(pt.invoice_id), k);
+    });
+    // نفس قاعدة الدفتر: فاتورة الطباعة التابعة لأمر عمل ليست ديناً مستقلاً (قيمتها داخل إجمالي العملية ودفعاتها تُسجل على العملية)،
+    // فتُذكر في بند العملية دون إضافة مبلغها، وإلا تُحسب مرتين ويظهر فرق عن الرصيد.
+    const ls: any = (data as any).ledgerSources || {};
+    const billableIds = new Set(filterCompositeRelatedPrintedInvoices(ls.printedInvoices || [], ls.compositeTasks || [], ls.printTasks || [], ls.cutoutTasks || []).map((i: any) => String(i.id)));
+    const opPrinted = new Map<string, { remaining: number; numbers: string[] }>();
+    printedRows.filter(r => r.remaining > 0.01 && !r.inv.included_in_contract).forEach(r => {
+      const billable = billableIds.has(String(r.inv.id));
+      const k = opKeyOfInvoice.get(String(r.inv.id)) || (r.inv.composite_task_id ? opKeyOfTask.get(String(r.inv.composite_task_id)) : undefined);
+      if (!billable && !k) return;
+      if (k) {
+        const g = opPrinted.get(k) || { remaining: 0, numbers: [] };
+        if (billable) g.remaining = round2(g.remaining + r.remaining);
+        if (r.inv.invoice_number) g.numbers.push(`#${r.inv.invoice_number}`);
+        opPrinted.set(k, g);
+        return;
+      }
+      items.push({ key: `p${r.inv.id}`, kind: 'طباعة', label: `فاتورة طباعة #${r.inv.invoice_number || ''}`, sub: r.contracts.length ? `عقود ${r.contracts.join('، ')}` : undefined, remaining: r.remaining });
+    });
     (data.salesInvoices || []).forEach((i: any) => {
       const rem = round2((Number(i.total_amount) || 0) - (Number(i.paid_amount) || 0));
       if (rem > 0.01) items.push({ key: `s${i.id}`, kind: 'مبيعات', label: `فاتورة مبيعات #${i.invoice_number || ''}`, sub: i.invoice_name || undefined, remaining: rem });
     });
-    mergeCompositeOperations((data.compositeTasks || []) as any[], (t: any) => operationKeyOf(t, t.operation_id)).forEach((t: any) => {
-      const rem = round2((Number(t.customer_total) || 0) - (Number(t.paid_amount) || 0));
+    mergeCompositeOperations(rawComposite, (t: any) => operationKeyOf(t, t.operation_id)).forEach((t: any) => {
+      const printed = opPrinted.get(opKeyOfTask.get(String(t.id)) || '');
+      const taskRem = Math.max(0, round2((Number(t.customer_total) || 0) - (Number(t.paid_amount) || 0)));
+      const rem = round2((taskRem > 0.01 ? taskRem : 0) + (printed?.remaining || 0));
       if (rem <= 0.01) return;
       let label = 'أمر عمل';
       try { label = compositeTaskLabel(t); } catch { /* fallback */ }
-      items.push({ key: `t${t.id}`, kind: 'أمر عمل', label, sub: t.contract_id ? `عقد #${t.contract_id}` : undefined, remaining: rem });
+      const subParts = [t.contract_id ? `عقد #${t.contract_id}` : '', printed?.numbers.length ? `يشمل فواتير الطباعة ${printed.numbers.join('، ')}` : ''].filter(Boolean);
+      items.push({ key: `t${t.id}`, kind: printed ? 'طباعة وتركيب' : 'أمر عمل', label, sub: subParts.join(' · ') || undefined, remaining: rem });
     });
     return items.sort((a, b) => b.remaining - a.remaining);
   }, [data, contractRows, printedRows]);

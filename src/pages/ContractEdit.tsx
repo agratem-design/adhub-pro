@@ -99,6 +99,29 @@ const CURRENCIES = [
 const CONTRACT_EDIT_BILLBOARDS_QUERY_KEY = ['contract-edit', 'billboards'] as const;
 const CONTRACT_EDIT_BILLBOARDS_STALE_TIME = 5 * 60 * 1000;
 
+const PRINT_ROUND_STEP = 100;
+const roundPrintTotal = (v: number) => Math.round(Number(v || 0) / PRINT_ROUND_STEP) * PRINT_ROUND_STEP;
+
+/**
+ * توزيع الطباعة على اللوحات بأرقام مغلقة (مضاعفات 100) بحيث يساوي مجموعها
+ * الإجمالي المقرّب لأقرب 100 (طريقة أكبر باقٍ).
+ */
+const distributeRoundedPrint = (values: number[]): number[] => {
+  const raw = values.map((v) => Math.max(0, Number(v || 0)));
+  const target = roundPrintTotal(raw.reduce((s, v) => s + v, 0));
+  const floors = raw.map((v) => Math.floor(v / PRINT_ROUND_STEP) * PRINT_ROUND_STEP);
+  let remaining = Math.round((target - floors.reduce((s, v) => s + v, 0)) / PRINT_ROUND_STEP);
+  const order = raw
+    .map((v, i) => ({ i, rem: v - floors[i] }))
+    .filter((x) => raw[x.i] > 0)
+    .sort((a, b) => b.rem - a.rem);
+  const out = [...floors];
+  for (let k = 0; remaining > 0 && order.length > 0; k++, remaining--) {
+    out[order[k % order.length].i] += PRINT_ROUND_STEP;
+  }
+  return out;
+};
+
 export default function ContractEdit() {
   const { category: defaultPricingCategory } = useDefaultPricingCategory();
   const [compensationChoices, setCompensationChoices] = useState<CompensationChoices>({});
@@ -1747,7 +1770,14 @@ export default function ContractEdit() {
     if (!printCostEnabled || !printPricePerMeter || printPricePerMeter <= 0 || selected.length === 0) return null;
 
     const selectedBillboards = billboards.filter(b => selected.includes(String((b as any).ID)));
-    
+    // ✅ أرقام مغلقة: تكلفة كل لوحة من مضاعفات 100 ومجموعها = الإجمالي المقرّب
+    const roundedCosts = distributeRoundedPrint(selectedBillboards.map((b) => {
+      const dims = getBillboardDimensions(b, sizeDimensions);
+      const f = Number((b as any).faces || (b as any).Faces || (b as any).faces_count || (b as any).Faces_Count || 1);
+      return dims.area > 0 ? dims.area * f * printPricePerMeter : 0;
+    }));
+    const roundedCostById = new Map(selectedBillboards.map((b, i) => [String((b as any).ID), roundedCosts[i]]));
+
     // Group by size and faces to avoid repetition
     const groupedDetails = selectedBillboards.reduce((groups: any, billboard) => {
       const size = (billboard.size || (billboard as any).Size || '') as string;
@@ -1772,7 +1802,7 @@ export default function ContractEdit() {
       
       groups[key].count += 1;
       groups[key].totalArea += area * faces;
-      groups[key].totalCost += area * faces * printPricePerMeter;
+      groups[key].totalCost += roundedCostById.get(String((billboard as any).ID)) || 0;
       
       return groups;
     }, {});
@@ -1989,7 +2019,7 @@ export default function ContractEdit() {
   // ✅ Unified pricing across selected + paused billboards so the contract discount
   // is distributed identically over both groups (single source of truth).
   const selectedPricingInputs = useMemo(() => {
-    return selected
+    const rows = selected
       .map((id) => {
         const bb = billboards.find((b) => String((b as any).ID) === id);
         if (!bb) return null;
@@ -2002,7 +2032,10 @@ export default function ContractEdit() {
         const installRaw = saved?.installationCost != null && (currentContract?.installation_enabled === true || currentContract?.installation_enabled === "true")
           ? Number(saved.installationCost) / sourceRate * (originalSingle ? 2 : 1)
           : installationDetails.find((d) => d.billboardId === id)?.installationPrice || 0;
-        const printRaw = saved?.printCost != null && (currentContract?.print_cost_enabled === true || currentContract?.print_cost_enabled === "true")
+        // الطباعة تُحسب دائماً من سعر المتر الحالي (المساحة × الأوجه × السعر)؛
+        // التكلفة المحفوظة تُستخدم فقط إذا لم يكن هناك سعر متر (عقود قديمة).
+        const hasPrintRate = Number(printPricePerMeter || 0) > 0;
+        const printRaw = !hasPrintRate && saved?.printCost != null && (currentContract?.print_cost_enabled === true || currentContract?.print_cost_enabled === "true")
           ? Number(saved.printCost) * exchangeRate / sourceRate * (originalSingle ? 2 : 1)
           : (mergedPrintCostDetails.find((d) => d.billboardId === id)?.printCost || 0) * (nativeFaces === 1 ? 2 : 1);
         const savedIsPauseReplacement = Boolean(
@@ -2036,9 +2069,13 @@ export default function ContractEdit() {
       })
       .filter(Boolean) as any[];
 
+    // ✅ الطباعة بأرقام مغلقة: الإجمالي لأقرب 100 ويُوزَّع على اللوحات بمضاعفات 100
+    const roundedPrint = distributeRoundedPrint(rows.map((r) => Number(r.printCost || 0)));
+    return rows.map((r, i) => ({ ...r, printCost: roundedPrint[i] }));
+
   }, [selected, billboards, installationDetails, mergedPrintCostDetails, calculateBillboardPrice,
     singleFaceBillboards, replacementAllocationsMap, individualDiscounts, levelDiscounts, storedPriceMap,
-    useStoredPrices, currentContract, exchangeRate]);
+    useStoredPrices, currentContract, exchangeRate, printPricePerMeter]);
 
   const pricingOptions = { printCostEnabled, includePrintInPrice, installationEnabled, includeInstallationInPrice };
   const pricingWithoutGeneralDiscount = useMemo(() => calculateAllBillboardPrices(selectedPricingInputs,

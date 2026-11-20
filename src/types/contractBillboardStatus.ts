@@ -42,6 +42,8 @@ export interface BillboardRemainingValueParams {
   installCost?: number;
   includePrint?: boolean;
   includeInstall?: boolean;
+  /** أيام الفترة المعتمدة (مثلاً 90 = 3 أشهر × 30 يوماً)؛ إن غابت تُحسب من التواريخ */
+  totalDaysOverride?: number;
 }
 
 export interface BillboardRemainingValueResult {

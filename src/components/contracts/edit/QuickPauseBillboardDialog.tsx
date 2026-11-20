@@ -64,6 +64,8 @@ export function QuickPauseBillboardDialog({
   const [isExecuting, setIsExecuting] = useState(false);
 
   const [saved, setSaved] = useState<SavedPausePrice | null>(null);
+  // أيام الفترة المعتمدة: الشهر = 30 يوماً إذا كان العقد بهذا الخيار (مثلاً 3 أشهر = 90)
+  const [contractTermDays, setContractTermDays] = useState<number | undefined>(undefined);
   // اللوحة غير المركّبة: الطباعة والتركيب لم يُنفَّذا فيُخصمان كاملين
   const [installed, setInstalled] = useState(true);
   useEffect(() => {
@@ -79,6 +81,8 @@ export function QuickPauseBillboardDialog({
       setInstalled(isInstalled);
       if (error) { toast.error('تعذر تحميل السعر المحفوظ'); return; }
       const contractRecord = data as unknown as Record<string, unknown>;
+      const months = Number(data.duration_months || 0);
+      setContractTermDays(data.use_30_day_month !== false && data.pricing_mode === 'months' && months > 0 ? months * 30 : undefined);
       const price = parsePriceSnapshot(data.billboard_prices).find(p => priceId(p) === String(billboard.ID));
       if (!price) { toast.error('احفظ سعر اللوحة قبل إيقافها'); return; }
       const start = String(price.startDate || billboard.Rent_Start_Date || data['Contract Date']);
@@ -102,8 +106,9 @@ export function QuickPauseBillboardDialog({
       contractedPrice: effectivePrice,
       printCost: Number(saved?.printCost || 0),
       installCost: Number(saved?.installationCost || 0),
+      totalDaysOverride: contractTermDays,
     });
-  }, [saved, pauseDate, effectivePrice]);
+  }, [saved, pauseDate, effectivePrice, contractTermDays]);
   // المبلغ الذي ستخصمه قاعدة البيانات فعلاً (مقرّب لأعلى 100)
   const servicesCost = Math.min(effectivePrice, Number(saved?.printCost || 0) + Number(saved?.installationCost || 0));
   const rentalBase = Math.max(0, effectivePrice - servicesCost);

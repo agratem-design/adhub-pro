@@ -2067,6 +2067,7 @@ export default function CustomerBilling() {
         onDistributePayment={handleDistributeUnallocated}
         showCollectionDetails={showCollectionDetails}
         totalRemainingDebt={balance}
+        contracts={contracts}
         customerId={customerId}
       />
 

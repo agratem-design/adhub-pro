@@ -217,11 +217,29 @@ async function fetchContractDesignUrlsUncached(
             .filter(n => Number.isFinite(n) && n > 0)
         : [];
 
-      if (bbIds.length > 0) {
+      // تصميم سابق على نفس اللوحات لعقود نفس الزبون فقط (تجديد)؛
+      // بدون هذا القيد يظهر تصميم زبون آخر رُكّب لاحقاً على اللوحات بعد انتهاء العقد.
+      let customerId = (contractObj as any)?.customer_id ?? null;
+      if (!customerId && bbIds.length > 0) {
+        const { data: own } = await supabase.from('Contract').select('customer_id').eq('Contract_Number', contractNumber).maybeSingle();
+        customerId = (own as any)?.customer_id ?? null;
+      }
+      let sameCustomerTaskIds: string[] = [];
+      if (customerId && bbIds.length > 0) {
+        const { data: custContracts } = await supabase.from('Contract').select('Contract_Number').eq('customer_id', customerId);
+        const nums = (custContracts || []).map((c: any) => Number(c.Contract_Number)).filter(Boolean);
+        if (nums.length > 0) {
+          const { data: custTasks } = await supabase.from('installation_tasks').select('id').in('contract_id', nums);
+          sameCustomerTaskIds = (custTasks || []).map((t: any) => t.id).filter(Boolean);
+        }
+      }
+
+      if (bbIds.length > 0 && sameCustomerTaskIds.length > 0) {
         const { data: latestPreviousItem } = await supabase
           .from('installation_task_items')
           .select('design_face_a, design_face_b')
           .in('billboard_id', bbIds)
+          .in('task_id', sameCustomerTaskIds)
           .or('design_face_a.not.is.null,design_face_b.not.is.null')
           .order('created_at', { ascending: false })
           .limit(1);
