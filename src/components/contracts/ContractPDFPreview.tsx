@@ -5,6 +5,7 @@ import React from 'react';
 import { FileText } from 'lucide-react';
 import DOMPurify from 'dompurify';
 import { UnifiedPrintDialog } from '@/components/print/UnifiedPrintDialog';
+import { fitContractTerms } from '@/lib/unifiedContractPrint';
 
 interface ContractPDFPreviewProps {
   open: boolean;
@@ -31,6 +32,7 @@ export function ContractPDFPreview({ open, onOpenChange, title, html, pdfFilenam
       title={title}
       icon={<FileText className="h-5 w-5 text-primary" />}
       html={sanitizedHtml}
+      onPreviewDocumentReady={fitContractTerms}
       pdfFilename={pdfFilename || title}
     />
   );

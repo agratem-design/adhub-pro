@@ -1305,7 +1305,7 @@ export function UnifiedPrintAllDialog({
 
   const getPrintDocumentLabel = () => {
     switch (contextType) {
-      case 'installation': return `أمر ${getInstallationOperationLabel()}`;
+      case 'installation': return hideAdType ? '' : `أمر ${getInstallationOperationLabel()}`;
       case 'removal': return 'أمر إزالة إعلان';
       case 'contract': return 'جدول لوحات العقد';
       case 'offer': return 'جدول لوحات عرض السعر';
@@ -1328,13 +1328,13 @@ export function UnifiedPrintAllDialog({
       // رقم المهمة فقط عند تعذر معرفة اسم الفريق
       parts.push(`مهمة #${taskShortId}`);
     }
-    parts.push(getInstallationOperationLabel());
+    if (!hideAdType) parts.push(getInstallationOperationLabel());
     const rawAd = (adType || resolvedTaskAdType || taskName || '').trim();
     const cleanAd = rawAd.replace(/^نوع\s*الإعلان\s*:\s*/, '').trim();
     if (!hideAdType && cleanAd) {
       parts.push(`نوع الإعلان: ${cleanAd}`);
     }
-    return parts.join(' - ');
+    return parts.join(' - ') || 'طباعة التركيب';
   };
 
   const getCleanDocumentTitle = () => {
@@ -1666,7 +1666,9 @@ export function UnifiedPrintAllDialog({
 
       let contractInfoText = '';
       if (contextType === 'installation') {
-        contractInfoText = [getPrintDocumentLabel(), cleanAdType ? `نوع الإعلان: ${cleanAdType}` : (!hideAdType && itemContractNumber ? `عقد رقم: ${itemContractNumber}` : '')].filter(Boolean).join(' · ');
+        if (!hideAdType) {
+          contractInfoText = [getPrintDocumentLabel(), cleanAdType ? `نوع الإعلان: ${cleanAdType}` : (itemContractNumber ? `عقد رقم: ${itemContractNumber}` : '')].filter(Boolean).join(' · ');
+        }
       } else {
         const parts = [
           itemContractNumber ? `${getContextLabel()} رقم: ${itemContractNumber}` : '',
@@ -2364,6 +2366,7 @@ export function UnifiedPrintAllDialog({
     const cleanAdType = !hideAdType ? rawAdType.replace(/^نوع\s*الإعلان\s*:\s*/, '').trim() : '';
 
     const pages: string[] = [];
+    const documentLabel = getPrintDocumentLabel();
     const rowHeightMm = Math.max(10, parseFloat(s.row_height || '60px') * ((s.row_height || '').endsWith('mm') ? 1 : 25.4 / 96));
     const pageHeightMm = s.page_orientation === 'landscape' ? 210 : 297;
     const isGoldenStationery = /(?:^|\/)bgc[12](?:not)?\.svg(?:[?#]|$)/i.test(activeBgUrl);
@@ -2710,7 +2713,7 @@ export function UnifiedPrintAllDialog({
           <div class="page" data-print-page>
             <div class="page-background"></div>
             <div class="page-content">
-              <h1 class="operation-print-heading${isGoldenStationery ? ' on-stationery' : ''}">${escapePrintHtml(getPrintDocumentLabel())}</h1>
+              ${documentLabel ? `<h1 class="operation-print-heading${isGoldenStationery ? ' on-stationery' : ''}">${escapePrintHtml(documentLabel)}</h1>` : ''}
               ${pageContent}
             </div>
           </div>
@@ -3196,7 +3199,7 @@ export function UnifiedPrintAllDialog({
               )}
 
               {/* نوع التركيب ورقم إعادة التركيب */}
-              {isInstallation && (
+              {isInstallation && !hideAdType && (
                 isReinstall ? (
                   <Badge className="bg-amber-500/15 text-amber-500 border border-amber-500/30 font-bold text-xs flex items-center gap-1">
                     <RefreshCw className="h-3 w-3" />

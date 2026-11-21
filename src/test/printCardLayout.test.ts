@@ -64,6 +64,24 @@ describe('print card layout and actual option generators', () => {
     expect(header.style.right).toBe('22mm');
   });
 
+  it('hides installation details and their heading in cards and tables when switched off', async () => {
+    for (const taskType of ['installation', 'reinstallation']) {
+      const fixture = createPrintGeneratorFixture({ hideAdType: true, taskType, reinstallationNumber: 2 });
+      const cardHtml = await fixture.generatePrintHTML();
+      const tableHtml = await fixture.generateTablePrintHTML();
+      const simpleTableHtml = await createPrintGeneratorFixture({
+        hideAdType: true, taskType, reinstallationNumber: 2, tableLayout: 'simple',
+      }).generateTablePrintHTML();
+      expect(cardHtml).not.toContain('class="absolute-field contract-number"');
+      expect(tableHtml).not.toMatch(/<h1 class="operation-print-heading/);
+      expect(simpleTableHtml).not.toMatch(/<h1 class="operation-print-heading/);
+      for (const html of [cardHtml, tableHtml, simpleTableHtml]) {
+        expect(html).not.toMatch(/أمر تركيب جديد|أمر إعادة تركيب|تركيب رقم: 123|حملة تجريبية طويلة/);
+      }
+    }
+    expect(await createPrintGeneratorFixture().generateTablePrintHTML()).toContain('أمر تركيب جديد');
+  });
+
   it('honours QR, dimension labels and one-face requests in table output', async () => {
     const fixture = createPrintGeneratorFixture({ showSizeDimensionLabels: true,
       tableSettings: { ...tablePrintSettings, show_qr_code: false } });

@@ -22,6 +22,7 @@ import {
 } from '@/lib/contractTableRenderer';
 import {
   generateUnifiedPrintHTML,
+  fitContractTerms,
   openUnifiedPrintWindow,
   measureTermHtmlHeightPx,
   TERMS_RELAYOUT_SCRIPT,
@@ -36,6 +37,8 @@ import { getBillboardDimensions } from '@/lib/billboardDimensions';
 import { usePricingDurations } from '@/hooks/usePricingDurations';
 import { getContractDurationName, replaceDurationVariable } from '@/utils/pricingDuration';
 import { extractCustomerStamp, renderCustomerStamp } from '@/lib/customerStamp';
+import { applyCustomerContractTerms, readCustomerContractTerms, type StandardContractTerm } from '@/lib/customerContractTerms';
+import { useCustomerContractTerms, useStandardContractTerms } from '@/hooks/useCustomerContractTerms';
 import { useQuery } from '@tanstack/react-query';
 import { defaultLetterheadCompany, letterheadCompaniesQuery } from '@/services/correspondence';
 import { normalizeTemplateColor } from '@/services/letterheadTemplates';
@@ -287,19 +290,6 @@ function measureTextWidthPx(
 }
 
 // ✅ Interface for contract terms
-interface ContractTerm {
-  id: string;
-  term_key: string;
-  term_title: string;
-  term_content: string;
-  term_order: number;
-  is_active: boolean;
-  font_size: number;
-  font_weight: string;
-  position_x: number;
-  position_y: number;
-}
-
 export default function ContractPDFDialog(props: ContractPDFDialogProps) {
   const [resolved, setResolved] = useState<{ source: unknown; contract: any } | null>(null);
   const [failed, setFailed] = useState(false);
@@ -399,6 +389,25 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
   const companiesQuery = useQuery(letterheadCompaniesQuery);
   const companies = companiesQuery.data || [];
   const company = companyId ? companies.find(item => item.id === companyId) : defaultLetterheadCompany(companies);
+  const isOfferDocument = !contract?.Contract_Number || contract?.is_offer || contract?.offer_number;
+  const isSavedDocument = contract?._document_snapshot === true;
+  const useSavedCustomerTerms = isSavedDocument && (!printOptions || printChoice !== 'latest');
+  const standardTerms = useStandardContractTerms(open && !!contract && !isSavedDocument);
+  const customerTerms = useCustomerContractTerms(
+    contract?.customer_id || contract?._snapshot_customer?.id,
+    contract?.customer_name || contract?.['Customer Name'] || '',
+    open && !!contract && !isOfferDocument && !useSavedCustomerTerms,
+  );
+  const baseTerms: StandardContractTerm[] = isSavedDocument ? contract._snapshot_terms || [] : standardTerms.data || [];
+  const specialTerms = isOfferDocument ? [] : useSavedCustomerTerms
+    ? readCustomerContractTerms(contract._snapshot_customer?.contract_term_overrides)
+    : customerTerms.data || [];
+  const contractTerms = applyCustomerContractTerms(baseTerms, specialTerms);
+  const loadingTerms = (!isSavedDocument && standardTerms.isFetching)
+    || (!isOfferDocument && !useSavedCustomerTerms && customerTerms.isFetching);
+  const termsUnavailable = (!isSavedDocument && standardTerms.isError)
+    || (!isOfferDocument && !useSavedCustomerTerms && customerTerms.isError);
+
   const brandingOptions = {
     letterhead: company,
     showCompanyStamp: withStamp,
@@ -415,8 +424,6 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
   const [sizesData, setSizesData] = useState<any[]>([]);
   const [municipalitiesData, setMunicipalitiesData] = useState<any[]>([]);
   const [levelsData, setLevelsData] = useState<any[]>([]);
-  // ✅ NEW: Contract terms from database
-  const [contractTerms, setContractTerms] = useState<ContractTerm[]>([]);
 
   // ✅ NEW: Preview states
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -436,30 +443,6 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
   const tableBgUrl = templateData?.tableBackgroundUrl || '/bgc2.svg';
   const configuredNoStampBgUrl = templateData?.noStampBgUrl || '/bgc1not.svg';
   const configuredNoStampTableBgUrl = templateData?.noStampTableBgUrl || '/bgc2.svg';
-
-  // ✅ جلب بنود العقد من قاعدة البيانات
-  const loadContractTerms = async () => {
-    if (contract?._document_snapshot) { setContractTerms(contract._snapshot_terms || []); return; }
-    try {
-      const { data, error } = await supabase
-        .from('contract_terms')
-        .select('*')
-        .eq('is_active', true)
-        .order('term_order', { ascending: true });
-
-      if (!error && data) {
-        setContractTerms(data);
-      }
-    } catch (error) {
-      console.error('Error loading contract terms:', error);
-    }
-  };
-
-  useEffect(() => {
-    if (open) {
-      loadContractTerms();
-    }
-  }, [open, contract]);
 
   // ✅ تحميل كود العقد السنوي عند فتح الحوار
   useEffect(() => {
@@ -3002,6 +2985,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
         });
 
         try { await (iframeDoc as any).fonts?.ready; } catch { }
+        fitContractTerms(iframeDoc);
 
         // Wait for images
         const images = Array.from(iframeDoc.getElementsByTagName('img'));
@@ -3289,6 +3273,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
         });
 
         try { await (iframeDoc as any).fonts?.ready; } catch { }
+        fitContractTerms(iframeDoc);
 
         // Wait for images inside the iframe
         const images = Array.from(iframeDoc.getElementsByTagName('img'));
@@ -3514,6 +3499,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
 
         await new Promise<void>((resolve) => { let done = false; const fin = () => { if (done) return; done = true; resolve(); }; if (iframe.contentWindow) iframe.contentWindow.addEventListener('load', fin, { once: true }); setTimeout(fin, 3000); });
         try { await (iframeDoc as any).fonts?.ready; } catch { }
+        fitContractTerms(iframeDoc);
         const images = Array.from(iframeDoc.getElementsByTagName('img'));
         await Promise.all(images.map(img => img.complete ? Promise.resolve() : new Promise<void>(r => { img.onload = () => r(); img.onerror = () => r(); })));
 
@@ -3752,7 +3738,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
   const boardCount = contract?.billboards_count ?? sizesSummary.reduce((total, size) => total + size.count, 0);
   const isBusy = isGenerating || loadingBundle || sendingWhatsApp;
   const companyUnavailable = !companiesQuery.data && companiesQuery.isError;
-  const printDisabled = isBusy || companiesQuery.isPending || companyUnavailable || (!!companyId && !company);
+  const printDisabled = isBusy || loadingTerms || termsUnavailable || companiesQuery.isPending || companyUnavailable || (!!companyId && !company);
   const selectClass = 'min-h-10 w-full min-w-0 rounded-lg border border-input bg-background px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:opacity-60';
 
   return (
@@ -3774,6 +3760,11 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
           <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
             <section className="min-w-0 space-y-4" aria-labelledby="contract-print-settings">
               <h2 id="contract-print-settings" className="text-sm font-semibold">إعدادات الطباعة</h2>
+              {loadingTerms && <p role="status" className="text-xs text-muted-foreground">جارٍ تحميل بنود العقد…</p>}
+              {termsUnavailable && <p role="alert" className="text-sm text-destructive">تعذّر تحميل بنود العقد. <button type="button" className="underline" onClick={() => {
+                if (!isSavedDocument && standardTerms.isError) void standardTerms.refetch();
+                if (!isOfferDocument && !useSavedCustomerTerms && customerTerms.isError) void customerTerms.refetch();
+              }}>إعادة المحاولة</button></p>}
               {printOptions && (
                 <label className="block space-y-1.5 text-sm">
                   <span className="font-medium">نسخة العقد</span>

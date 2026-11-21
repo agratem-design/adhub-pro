@@ -1,9 +1,13 @@
 import { printUnifiedDocument, escHtml, docMoney, docDate } from '@/lib/unifiedDocument';
 import { computeFriendRentalsWithEffectiveUsed } from '@/lib/canonicalCustomerLedger';
 import { CustomerStampEditor } from '@/components/customers/CustomerStampEditor';
+import { CustomerContractTermsEditor } from '@/components/customers/CustomerContractTermsEditor';
+import { useQueryClient } from '@tanstack/react-query';
+import { customerContractTermsKey } from '@/hooks/useCustomerContractTerms';
+import { readCustomerContractTerms, type CustomerContractTerm } from '@/lib/customerContractTerms';
 // @ts-nocheck
 import { usePersistedState } from '@/hooks/usePersistedState';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useSystemDialog } from '@/contexts/SystemDialogContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -11,9 +15,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { supabase } from '@/integrations/supabase/client';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
 import { toast } from '@/components/ui/sonner';
 import { Edit, Trash2, Printer, Plus, AlertCircle, TrendingUp, Users, Wallet, CreditCard, Clock, Building2, Phone as PhoneIcon, Merge, RefreshCw } from 'lucide-react';
@@ -485,12 +490,19 @@ export default function Customers() {
 
   // add/edit customer states
   const [newCustomerOpen, setNewCustomerOpen] = useState(false);
+  const [customerEditorTab, setCustomerEditorTab] = useState('details');
+  const customerTermsFormId = useId();
+  const [savingCustomer, setSavingCustomer] = useState(false);
   const [editingCustomerId, setEditingCustomerId] = useState<string | null>(null);
   const [customerNameInput, setCustomerNameInput] = useState('');
   const [customerPhoneInput, setCustomerPhoneInput] = useState('');
   const [customerEmailInput, setCustomerEmailInput] = useState('');
   const [customerCompanyInput, setCustomerCompanyInput] = useState('');
   const [customerStamp, setCustomerStamp] = useState({ stamp_image: null as string | null, stamp_enabled: false, stamp_x: 450, stamp_y: 2990, stamp_width: 380 });
+  const [customContractTerms, setCustomContractTerms] = useState<CustomerContractTerm[]>([]);
+  const [customTermsChanged, setCustomTermsChanged] = useState(false);
+  const customerEditorRequest = useRef(0);
+  const queryClient = useQueryClient();
   const [pricingCategoryInput, setPricingCategoryInput] = useState<string>('عادي');
   const [pricingCategories, setPricingCategories] = useState<string[]>([]);
   const [isCustomerChecked, setIsCustomerChecked] = useState(true);
@@ -1621,6 +1633,9 @@ export default function Customers() {
   };
 
   const openCustomerEditor = async (customer: CustomerSummary) => {
+    const request = ++customerEditorRequest.current;
+    setCustomTermsChanged(false);
+    setCustomContractTerms([]);
     setCustomerStamp({ stamp_image: null, stamp_enabled: false, stamp_x: 450, stamp_y: 2990, stamp_width: 380 });
     setEditingCustomerId(customer.id);
     setCustomerNameInput(customer.name);
@@ -1630,13 +1645,19 @@ export default function Customers() {
     setDuplicateNameWarning(null);
 
     if (!customer.id.startsWith('name:')) {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from('customers')
-        .select('email, is_customer, is_supplier, supplier_type, printer_id, pricing_category, stamp_image, stamp_enabled, stamp_x, stamp_y, stamp_width')
+        .select('*')
         .eq('id', customer.id)
         .single();
 
+      if (request !== customerEditorRequest.current) return;
+      if (error) {
+        toast.error('تعذّر تحميل بيانات العميل. أعد المحاولة.');
+        return;
+      }
       if (data) {
+        setCustomContractTerms(readCustomerContractTerms(data.contract_term_overrides));
         setCustomerStamp({ stamp_image: data.stamp_image, stamp_enabled: data.stamp_enabled ?? false, stamp_x: data.stamp_x ?? 450, stamp_y: data.stamp_y ?? 2990, stamp_width: data.stamp_width ?? 380 });
         if (data.email) setCustomerEmailInput(data.email);
         setIsCustomerChecked(data.is_customer ?? true);
@@ -1647,7 +1668,131 @@ export default function Customers() {
       }
     }
 
+    setCustomerEditorTab('details');
     setNewCustomerOpen(true);
+  };
+
+  const saveCustomer = async (pastedTerms?: CustomerContractTerm[]) => {
+    if (savingCustomer) return;
+    const name = customerNameInput.trim();
+    const phone = customerPhoneInput.trim();
+    const email = customerEmailInput.trim();
+    const company = customerCompanyInput.trim();
+
+    if (!name) {
+      setCustomerEditorTab('details');
+      toast.error('يرجى إدخال اسم العميل');
+      return;
+    }
+    const termsChanged = customTermsChanged || pastedTerms !== undefined;
+    const terms = (pastedTerms ?? customContractTerms).map(term => ({ ...term, title: term.title.trim(), content: term.content.trim() }));
+    if (isCustomerChecked && termsChanged && terms.some(term => !term.title || !term.content)) {
+      setCustomerEditorTab('terms');
+      toast.error('أكمل عنوان ونص كل بند خاص قبل الحفظ');
+      return;
+    }
+
+    if (!isCustomerChecked && !isSupplierChecked) {
+      setCustomerEditorTab('details');
+      toast.error('يجب اختيار نوع واحد على الأقل (زبون أو مورد)');
+      return;
+    }
+
+    if (isSupplierChecked && !supplierTypeInput) {
+      setCustomerEditorTab('details');
+      toast.error('يرجى اختيار نوع المشتريات للمورد');
+      return;
+    }
+
+    if (isSupplierChecked && supplierTypeInput === 'printer' && !selectedPrinterId) {
+      setCustomerEditorTab('details');
+      toast.error('يرجى اختيار المطبعة من القائمة');
+      return;
+    }
+
+    setSavingCustomer(true);
+    try {
+      const customerData = {
+        ...customerStamp,
+        ...(isCustomerChecked && termsChanged ? { contract_term_overrides: terms } : {}),
+        name,
+        phone: phone || null,
+        email: email || null,
+        company: company || null,
+        is_customer: isCustomerChecked,
+        is_supplier: isSupplierChecked,
+        supplier_type: isSupplierChecked ? supplierTypeInput : null,
+        printer_id: (isSupplierChecked && supplierTypeInput === 'printer') ? selectedPrinterId : null,
+        pricing_category: pricingCategoryInput || 'عادي'
+      };
+
+      if (editingCustomerId) {
+        const { error } = await supabase
+          .from('customers')
+          .update(customerData)
+          .eq('id', editingCustomerId)
+          .select('id')
+          .single();
+
+        if (!error) {
+          if (termsChanged) void queryClient.invalidateQueries({ queryKey: customerContractTermsKey });
+          setCustomers(prev => prev.map(c => c.id === editingCustomerId ? {
+            ...c,
+            ...customerData
+          } : c));
+
+          toast.success('تم تحديث بيانات العميل بنجاح');
+          setNewCustomerOpen(false);
+          setEditingCustomerId(null);
+          setCustomerNameInput('');
+          setCustomerPhoneInput('');
+          setCustomerEmailInput('');
+          setCustomerCompanyInput('');
+          setIsCustomerChecked(true);
+          setIsSupplierChecked(false);
+          setSupplierTypeInput('');
+          setSelectedPrinterId('');
+
+          await loadData();
+        } else {
+          console.error('Update error:', error);
+          toast.error(`فشل في تحديث العميل: ${error.message}`);
+        }
+      } else {
+        const { data: newC, error } = await supabase
+          .from('customers')
+          .insert(customerData)
+          .select()
+          .single();
+
+        if (!error && newC && (newC as any).id) {
+          if (termsChanged) void queryClient.invalidateQueries({ queryKey: customerContractTermsKey });
+          setCustomers(prev => [{
+            id: (newC as any).id,
+            ...customerData
+          }, ...prev]);
+
+          toast.success('تم إضافة العميل بنجاح');
+          setNewCustomerOpen(false);
+          setCustomerNameInput('');
+          setCustomerPhoneInput('');
+          setCustomerEmailInput('');
+          setCustomerCompanyInput('');
+          setIsCustomerChecked(true);
+          setIsSupplierChecked(false);
+          setSupplierTypeInput('');
+          setSelectedPrinterId('');
+        } else {
+          console.error('Insert error:', error);
+          toast.error(`فشل في إضافة العميل: ${error?.message || 'خطأ غير معروف'}`);
+        }
+      }
+    } catch (e) {
+      console.error('customer save error', e);
+      toast.error('خطأ في حفظ بيانات العميل');
+    } finally {
+      setSavingCustomer(false);
+    }
   };
 
   const requestCustomerDelete = (customer: CustomerSummary) => {
@@ -1690,7 +1835,7 @@ export default function Customers() {
             <Button type="button" variant="outline" onClick={() => setDebtReportOpen(true)} className="h-10 cursor-pointer gap-2 transition-all duration-200 hover:border-primary/40 hover:bg-primary/10 active:scale-95 motion-reduce:transform-none motion-reduce:transition-none">
               <Send className="h-4 w-4" />تقرير الديون
             </Button>
-            <Button type="button" onClick={() => { setCustomerStamp({ stamp_image: null, stamp_enabled: false, stamp_x: 450, stamp_y: 2990, stamp_width: 380 }); setEditingCustomerId(null); setNewCustomerOpen(true); setCustomerNameInput(''); setCustomerPhoneInput(''); setCustomerEmailInput(''); setCustomerCompanyInput(''); setPricingCategoryInput('عادي'); setIsCustomerChecked(true); setIsSupplierChecked(false); setSupplierTypeInput(''); setSelectedPrinterId(''); }} className="h-10 cursor-pointer gap-2 shadow-md transition-all duration-200 active:scale-95 motion-reduce:transform-none motion-reduce:transition-none">
+            <Button type="button" onClick={() => { customerEditorRequest.current++; setCustomerEditorTab('details'); setCustomContractTerms([]); setCustomTermsChanged(false); setCustomerStamp({ stamp_image: null, stamp_enabled: false, stamp_x: 450, stamp_y: 2990, stamp_width: 380 }); setEditingCustomerId(null); setNewCustomerOpen(true); setCustomerNameInput(''); setCustomerPhoneInput(''); setCustomerEmailInput(''); setCustomerCompanyInput(''); setPricingCategoryInput('عادي'); setIsCustomerChecked(true); setIsSupplierChecked(false); setSupplierTypeInput(''); setSelectedPrinterId(''); }} className="h-10 cursor-pointer gap-2 shadow-md transition-all duration-200 active:scale-95 motion-reduce:transform-none motion-reduce:transition-none">
               <Plus className="h-4 w-4" />إضافة عميل
             </Button>
           </div>
@@ -1835,6 +1980,7 @@ export default function Customers() {
 
           {/* Add/Edit customer dialog */}
           <Dialog open={newCustomerOpen} onOpenChange={(open) => {
+            if (savingCustomer) return;
             if (!open) {
               setEditingCustomerId(null);
               setCustomerNameInput('');
@@ -1849,236 +1995,156 @@ export default function Customers() {
             }
             setNewCustomerOpen(open);
           }}>
-            <DialogContent className="flex max-h-[90dvh] max-w-2xl flex-col overflow-hidden">
-              <DialogHeader>
+            <DialogContent className="grid h-[min(48rem,90dvh)] max-h-[90dvh] max-w-3xl grid-rows-[auto_minmax(0,1fr)_auto] gap-0 p-0 sm:p-0">
+              <DialogHeader className="shrink-0 border-b bg-muted/20 px-4 py-4 pl-12 sm:px-6 sm:pl-14">
                 <DialogTitle>{editingCustomerId ? 'تعديل الزبون' : 'إضافة زبون جديد'}</DialogTitle>
+                <DialogDescription>{editingCustomerId ? [customerNameInput, customerCompanyInput !== customerNameInput ? customerCompanyInput : ''].filter(Boolean).join(' · ') || 'بيانات العميل' : 'أدخل بيانات العميل لحفظها.'}</DialogDescription>
               </DialogHeader>
-              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto mt-4 px-1">
-                <div>
-                  <Input 
-                    placeholder="اسم الزبون" 
-                    value={customerNameInput} 
-                    onChange={(e) => {
-                      const newName = e.target.value;
-                      setCustomerNameInput(newName);
-                      // Check for duplicate name
-                      if (newName.trim()) {
-                        const duplicate = customers.find(c => 
-                          c.name.toLowerCase().trim() === newName.toLowerCase().trim() && 
-                          c.id !== editingCustomerId
-                        );
-                        setDuplicateNameWarning(duplicate ? `يوجد زبون بنفس الاسم: ${duplicate.name}` : null);
-                      } else {
-                        setDuplicateNameWarning(null);
-                      }
-                    }} 
-                  />
-                  {duplicateNameWarning && (
-                    <div className="flex items-center gap-2 mt-2 p-2 bg-amber-500/10 border border-amber-500/30 rounded-md">
-                      <AlertTriangle className="h-4 w-4 text-amber-500" />
-                      <span className="text-sm text-amber-600 dark:text-amber-400">{duplicateNameWarning}</span>
-                    </div>
-                  )}
+              <Tabs value={customerEditorTab} onValueChange={setCustomerEditorTab} dir="rtl" className="flex min-h-0 flex-1 flex-col">
+                <div className="shrink-0 px-4 pt-3 sm:px-6">
+                  <TabsList aria-label="أقسام تعديل العميل" className="grid h-auto w-full grid-cols-3">
+                    <TabsTrigger value="details" className="min-h-9 px-1">البيانات والحساب</TabsTrigger>
+                    <TabsTrigger value="terms" className="min-h-9 px-1" disabled={!isCustomerChecked}>بنود العقد</TabsTrigger>
+                    <TabsTrigger value="stamp" className="min-h-9 px-1">ختم العميل</TabsTrigger>
+                  </TabsList>
                 </div>
-                <Input placeholder="هاتف" value={customerPhoneInput} onChange={(e)=>setCustomerPhoneInput(e.target.value)} />
-                <Input 
-                  type="email" 
-                  placeholder="البريد الإلكتروني للعميل (لتنبيهات وتقويم Google)" 
-                  value={customerEmailInput} 
-                  onChange={(e)=>setCustomerEmailInput(e.target.value)} 
-                  dir="ltr"
-                  className="text-right"
-                />
-                <Input placeholder="اسم الشركة" value={customerCompanyInput} onChange={(e)=>setCustomerCompanyInput(e.target.value)} />
-                
-                <div>
-                  <label className="text-sm font-medium mb-1.5 block">فئة السعر</label>
-                  <Select value={pricingCategoryInput} onValueChange={setPricingCategoryInput}>
-                    <SelectTrigger className="w-full bg-background border border-border rounded-md px-3 py-2 text-sm">
-                      <SelectValue placeholder="اختر فئة السعر" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="عادي">عادي (الفئة الافتراضية)</SelectItem>
-                      {pricingCategories.filter(cat => cat !== 'عادي').map(cat => (
-                        <SelectItem key={cat} value={cat}>{cat}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                
-                <div className="border-t pt-4">
-                  <label className="text-sm font-medium mb-3 block">نوع الحساب</label>
-                  <div className="space-y-3">
-                    <div className="flex items-center gap-2">
-                      <Checkbox 
-                        id="is-customer-main" 
-                        checked={isCustomerChecked} 
-                        onCheckedChange={(checked) => setIsCustomerChecked(checked === true)} 
+                <TabsContent value="details" className="mt-0 min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4 sm:px-6">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="customer-editor-name" className="mb-1 block text-sm font-medium">اسم العميل</label>
+                      <Input
+                        id="customer-editor-name" placeholder="اسم العميل"
+                        value={customerNameInput}
+                        onChange={(e) => {
+                          const newName = e.target.value;
+                          setCustomerNameInput(newName);
+                          // Check for duplicate name
+                          if (newName.trim()) {
+                            const duplicate = customers.find(c =>
+                              c.name.toLowerCase().trim() === newName.toLowerCase().trim() &&
+                              c.id !== editingCustomerId
+                            );
+                            setDuplicateNameWarning(duplicate ? `يوجد زبون بنفس الاسم: ${duplicate.name}` : null);
+                          } else {
+                            setDuplicateNameWarning(null);
+                          }
+                        }}
                       />
-                      <label htmlFor="is-customer-main" className="text-sm font-medium cursor-pointer">
-                        زبون (يستأجر لوحات)
-                      </label>
-                    </div>
-                    
-                    <div className="flex items-center gap-2">
-                      <Checkbox 
-                        id="is-supplier-main" 
-                        checked={isSupplierChecked} 
-                        onCheckedChange={(checked) => setIsSupplierChecked(checked === true)} 
-                      />
-                      <label htmlFor="is-supplier-main" className="text-sm font-medium cursor-pointer">
-                        مورد (نشتري منه)
-                      </label>
-                    </div>
-                    
-                    {isSupplierChecked && (
-                      <div className="mr-6 mt-2 space-y-3">
-                        <div>
-                          <label className="text-sm font-medium mb-2 block">نوع المشتريات من المورد</label>
-                          <Select value={supplierTypeInput} onValueChange={setSupplierTypeInput}>
-                            <SelectTrigger>
-                              <SelectValue placeholder="اختر نوع المشتريات" />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="general_purchases">مشتريات عامة</SelectItem>
-                              <SelectItem value="billboard_rental">إيجار لوحات</SelectItem>
-                              <SelectItem value="printer">مطبعة</SelectItem>
-                            </SelectContent>
-                          </Select>
+                      {duplicateNameWarning && (
+                        <div className="flex items-center gap-2 mt-2 p-2 bg-amber-500/10 border border-amber-500/30 rounded-md">
+                          <AlertTriangle className="h-4 w-4 text-amber-500" />
+                          <span className="text-sm text-amber-600 dark:text-amber-400">{duplicateNameWarning}</span>
                         </div>
-                        
-                        {supplierTypeInput === 'printer' && (
+                      )}
+                    </div>
+                    <label className="block space-y-1 text-sm font-medium">
+                      <span>اسم الشركة</span>
+                      <Input value={customerCompanyInput} onChange={e => setCustomerCompanyInput(e.target.value)} />
+                    </label>
+                    <label className="block space-y-1 text-sm font-medium">
+                      <span>رقم الهاتف</span>
+                      <Input type="tel" dir="ltr" className="text-right" value={customerPhoneInput} onChange={e => setCustomerPhoneInput(e.target.value)} />
+                    </label>
+                    <label className="block space-y-1 text-sm font-medium">
+                      <span>البريد الإلكتروني</span>
+                      <Input type="email" dir="ltr" className="text-right" value={customerEmailInput} onChange={e => setCustomerEmailInput(e.target.value)} />
+                    </label>
+                  </div>
+                  <div>
+                    <label className="text-sm font-medium mb-1.5 block">فئة السعر</label>
+                    <Select value={pricingCategoryInput} onValueChange={setPricingCategoryInput}>
+                      <SelectTrigger className="w-full bg-background border border-border rounded-md px-3 py-2 text-sm">
+                        <SelectValue placeholder="اختر فئة السعر" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="عادي">عادي (الفئة الافتراضية)</SelectItem>
+                        {pricingCategories.filter(cat => cat !== 'عادي').map(cat => (
+                          <SelectItem key={cat} value={cat}>{cat}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="border-t pt-4">
+                    <label className="text-sm font-medium mb-3 block">نوع الحساب</label>
+                    <div className="space-y-3">
+                      <div className="flex items-center gap-2">
+                        <Checkbox
+                          id="is-customer-main"
+                          checked={isCustomerChecked}
+                          onCheckedChange={(checked) => setIsCustomerChecked(checked === true)}
+                        />
+                        <label htmlFor="is-customer-main" className="text-sm font-medium cursor-pointer">
+                          زبون (يستأجر لوحات)
+                        </label>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <Checkbox
+                          id="is-supplier-main"
+                          checked={isSupplierChecked}
+                          onCheckedChange={(checked) => setIsSupplierChecked(checked === true)}
+                        />
+                        <label htmlFor="is-supplier-main" className="text-sm font-medium cursor-pointer">
+                          مورد (نشتري منه)
+                        </label>
+                      </div>
+
+                      {isSupplierChecked && (
+                        <div className="mr-6 mt-2 space-y-3">
                           <div>
-                            <label className="text-sm font-medium mb-2 block">اختر المطبعة</label>
-                            <Select value={selectedPrinterId} onValueChange={setSelectedPrinterId}>
+                            <label className="text-sm font-medium mb-2 block">نوع المشتريات من المورد</label>
+                            <Select value={supplierTypeInput} onValueChange={setSupplierTypeInput}>
                               <SelectTrigger>
-                                <SelectValue placeholder="اختر المطبعة" />
+                                <SelectValue placeholder="اختر نوع المشتريات" />
                               </SelectTrigger>
                               <SelectContent>
-                                {printers.map(printer => (
-                                  <SelectItem key={printer.id} value={printer.id}>
-                                    {printer.name}
-                                  </SelectItem>
-                                ))}
+                                <SelectItem value="general_purchases">مشتريات عامة</SelectItem>
+                                <SelectItem value="billboard_rental">إيجار لوحات</SelectItem>
+                                <SelectItem value="printer">مطبعة</SelectItem>
                               </SelectContent>
                             </Select>
                           </div>
-                        )}
-                      </div>
-                    )}
+
+                          {supplierTypeInput === 'printer' && (
+                            <div>
+                              <label className="text-sm font-medium mb-2 block">اختر المطبعة</label>
+                              <Select value={selectedPrinterId} onValueChange={setSelectedPrinterId}>
+                                <SelectTrigger>
+                                  <SelectValue placeholder="اختر المطبعة" />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {printers.map(printer => (
+                                    <SelectItem key={printer.id} value={printer.id}>
+                                      {printer.name}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
-                
-                <CustomerStampEditor value={customerStamp} onChange={setCustomerStamp} />
-              </div>
-                <div className="flex shrink-0 justify-end gap-2 border-t border-border bg-background pt-4">
-                  <Button variant="outline" onClick={() => setNewCustomerOpen(false)}>إلغاء</Button>
-                  <Button onClick={async () => {
-                    const name = customerNameInput.trim();
-                    const phone = customerPhoneInput.trim();
-                    const email = customerEmailInput.trim();
-                    const company = customerCompanyInput.trim();
-                    
-                    if (!name) {
-                      toast.error('يرجى إدخال اسم العميل');
-                      return;
-                    }
-                    
-                    if (!isCustomerChecked && !isSupplierChecked) {
-                      toast.error('يجب اختيار نوع واحد على الأقل (زبون أو مورد)');
-                      return;
-                    }
-                    
-                    if (isSupplierChecked && !supplierTypeInput) {
-                      toast.error('يرجى اختيار نوع المشتريات للمورد');
-                      return;
-                    }
-                    
-                    if (isSupplierChecked && supplierTypeInput === 'printer' && !selectedPrinterId) {
-                      toast.error('يرجى اختيار المطبعة من القائمة');
-                      return;
-                    }
-                    
-                    try {
-                      const customerData = {
-                        ...customerStamp,
-                        name,
-                        phone: phone || null,
-                        email: email || null,
-                        company: company || null,
-                        is_customer: isCustomerChecked,
-                        is_supplier: isSupplierChecked,
-                        supplier_type: isSupplierChecked ? supplierTypeInput : null,
-                        printer_id: (isSupplierChecked && supplierTypeInput === 'printer') ? selectedPrinterId : null,
-                        pricing_category: pricingCategoryInput || 'عادي'
-                      };
-                      
-                      if (editingCustomerId) {
-                        console.log('Updating customer:', editingCustomerId, customerData);
-                        const { error, data } = await supabase
-                          .from('customers')
-                          .update(customerData)
-                          .eq('id', editingCustomerId)
-                          .select();
-                        
-                        console.log('Update result:', { error, data });
-                        
-                        if (!error) {
-                          setCustomers(prev => prev.map(c => c.id === editingCustomerId ? { 
-                            ...c, 
-                            ...customerData
-                          } : c));
-                          
-                          toast.success('تم تحديث بيانات العميل بنجاح');
-                          setNewCustomerOpen(false);
-                          setEditingCustomerId(null);
-                          setCustomerNameInput('');
-                          setCustomerPhoneInput('');
-                          setCustomerEmailInput('');
-                          setCustomerCompanyInput('');
-                          setIsCustomerChecked(true);
-                          setIsSupplierChecked(false);
-                          setSupplierTypeInput('');
-                          setSelectedPrinterId('');
-                          
-                          await loadData();
-                        } else {
-                          console.error('Update error:', error);
-                          toast.error(`فشل في تحديث العميل: ${error.message}`);
-                        }
-                      } else {
-                        const { data: newC, error } = await supabase
-                          .from('customers')
-                          .insert(customerData)
-                          .select()
-                          .single();
-                        
-                        if (!error && newC && (newC as any).id) {
-                          setCustomers(prev => [{ 
-                            id: (newC as any).id, 
-                            ...customerData
-                          }, ...prev]);
-                          
-                          toast.success('تم إضافة العميل بنجاح');
-                          setNewCustomerOpen(false);
-                          setCustomerNameInput('');
-                          setCustomerPhoneInput('');
-                          setCustomerEmailInput('');
-                          setCustomerCompanyInput('');
-                          setIsCustomerChecked(true);
-                          setIsSupplierChecked(false);
-                          setSupplierTypeInput('');
-                          setSelectedPrinterId('');
-                        } else {
-                          console.error('Insert error:', error);
-                          toast.error(`فشل في إضافة العميل: ${error?.message || 'خطأ غير معروف'}`);
-                        }
-                      }
-                    } catch (e) {
-                      console.error('customer save error', e);
-                      toast.error('خطأ في حفظ بيانات العميل');
-                    }
-                  }}>حفظ</Button>
+                </TabsContent>
+                <TabsContent value="terms" className="mt-0 min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
+                  <CustomerContractTermsEditor key={editingCustomerId || 'new-customer'} value={customContractTerms}
+                    onChange={terms => { setCustomContractTerms(terms); setCustomTermsChanged(true); }}
+                    onSave={terms => void saveCustomer(terms)} saveFormId={customerTermsFormId} saving={savingCustomer} />
+                </TabsContent>
+                <TabsContent value="stamp" className="mt-0 min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
+                  <CustomerStampEditor value={customerStamp} onChange={setCustomerStamp} />
+                </TabsContent>
+              </Tabs>
+              <div className="flex shrink-0 justify-end gap-2 border-t bg-background px-4 py-3 sm:px-6">
+                <Button variant="outline" disabled={savingCustomer} onClick={() => setNewCustomerOpen(false)}>إلغاء</Button>
+                <Button disabled={savingCustomer}
+                  type={customerEditorTab === 'terms' ? 'submit' : 'button'}
+                  form={customerEditorTab === 'terms' ? customerTermsFormId : undefined}
+                  onClick={customerEditorTab === 'terms' ? undefined : () => void saveCustomer()}>
+                  {savingCustomer ? 'جارٍ الحفظ…' : customerEditorTab === 'terms' ? 'حفظ البنود' : 'حفظ'}
+                </Button>
                 </div>
             </DialogContent>
           </Dialog>

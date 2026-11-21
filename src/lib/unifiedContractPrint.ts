@@ -318,9 +318,14 @@ export const TERMS_RELAYOUT_SCRIPT = `<script>
     try {
       var fos = document.querySelectorAll('foreignObject.term-fo');
       if (!fos.length) return;
-      var y = parseFloat(fos[0].getAttribute('y')) || 0;
+      var y = 0;
+      var page;
       for (var i = 0; i < fos.length; i++) {
         var fo = fos[i];
+        if (fo.ownerSVGElement !== page) {
+          page = fo.ownerSVGElement;
+          y = parseFloat(fo.getAttribute('y')) || 0;
+        }
         var div = fo.firstElementChild;
         if (!div) continue;
         var h = Math.ceil(div.scrollHeight || div.offsetHeight || 0);
@@ -346,43 +351,25 @@ export const TERMS_RELAYOUT_SCRIPT = `<script>
 })();
 </script>`;
 
-// Wrap text into lines using pixel-based measurement (matches preview in ContractTermsSettings)
-function wrapText(text: string, maxWidthPx: number, fontSize: number = 42): string[] {
-  const normalized = (text ?? '').toString().replace(/\r\n/g, '\n');
-  const blocks = normalized.split('\n');
-  const out: string[] = [];
-  const fontFamily = 'ContractDoran, Doran, sans-serif';
+// Also runs inside the generated print document, so keep it independent of module scope.
+export function fitContractTerms(root: ParentNode): void {
+  const terms = root.querySelector<HTMLElement>('[data-contract-terms-height]');
+  if (!terms) return;
 
-  blocks.forEach((block) => {
-    const safeBlock = block.replace(/\s+/g, ' ').trim();
-    if (!safeBlock) {
-      out.push('');
-      return;
-    }
+  const availableHeight = Number(terms.getAttribute('data-contract-terms-height'));
+  const scaleProperty = '--contract-terms-scale';
+  terms.style.removeProperty(scaleProperty);
+  if (terms.scrollHeight <= availableHeight) return;
 
-    const words = safeBlock.split(' ');
-    let currentLine = '';
-
-    words.forEach((word) => {
-      const candidate = currentLine ? `${currentLine} ${word}` : word;
-      const testWidth = measureTextWidthPx(candidate, fontSize, fontFamily, 'normal');
-      
-      if (testWidth > maxWidthPx && currentLine) {
-        out.push(currentLine.trim());
-        currentLine = word;
-      } else {
-        currentLine = candidate;
-      }
-    });
-
-    if (currentLine) out.push(currentLine.trim());
-  });
-
-  // Remove leading/trailing empty lines (keep internal empties)
-  while (out.length && !out[0]) out.shift();
-  while (out.length && !out[out.length - 1]) out.pop();
-
-  return out;
+  let low = 0;
+  let high = 1;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const scale = (low + high) / 2;
+    terms.style.setProperty(scaleProperty, String(scale));
+    if (terms.scrollHeight <= availableHeight) low = scale;
+    else high = scale;
+  }
+  terms.style.setProperty(scaleProperty, String(low));
 }
 
 // IMPORTANT: We generate raw SVG markup as a string.
@@ -527,67 +514,44 @@ function replaceVariables(
 }
 
 // ===== BUILD FIRST PAGE SVG (Contract Terms) - متطابق تماماً مع المعاينة في ContractTermsSettings =====
-function buildFirstPageSVG(options: UnifiedPrintOptions): { svg: string; svgHeight: number } {
+function buildFirstPageOverlay(options: UnifiedPrintOptions): string {
   const { settings, contractData, terms, contractDetails, currencyInfo, billboards, paymentsHtml } = options;
-  
-  // نفس المعاينة بالضبط - المعاينة تستخدم textAnchor="end" دائماً للبنود
   const { left: termsLeft, width: termsWidth } = contractTermsHorizontalLayout(settings.termsStartX, settings.termsWidth, DESIGN_W);
-  const lineHeight = settings.termsLineHeight || 65; // نفس المعاينة
+  const lineHeight = settings.termsLineHeight || 65;
+  const spacing = settings.termsSpacing ?? 40;
   const goldLineSettings = settings.termsGoldLine || { visible: true, heightPercent: 30, color: '#D4AF37' };
-  
-  let termsSvg = '';
-  let currentY = settings.termsStartY;
-  const activeTerms = terms.filter(t => t.is_active);
-
-  activeTerms.forEach((term) => {
-    const termY = currentY;
+  const contentBottom = 2860;
+  const termsTop = Math.min(settings.termsStartY, contentBottom - 1);
+  const availableHeight = contentBottom - termsTop;
+  const scale = 'var(--contract-terms-scale, 1)';
+  const termParagraphs = terms.filter(term => term.is_active).map(term => {
     const fontSize = term.font_size || 42;
-    const titleText = `${term.term_title}:`;
-    const contentText = replaceVariables(term.term_content, contractData, contractDetails, currencyInfo, billboards.length, paymentsHtml);
-    const fullText = `${titleText} ${contentText}`;
-    const contentLines = wrapText(fullText, termsWidth, fontSize);
-    let termHeight = contentLines.length * lineHeight;
-
     const goldColor = goldLineSettings.color || '#D4AF37';
-    const titleWeight = settings.termsTitleWeight || 'bold';
-    const contentWeight = settings.termsContentWeight || 'normal';
-
-    // الخط الذهبي خلف العنوان فقط - نفس المعاينة بالضبط (بنسبة ارتفاع ديناميكية)
-    const heightPercent = goldLineSettings.heightPercent || 30;
-    const insetPercent = (100 - heightPercent) / 2;
-    const goldHighlight = goldLineSettings.visible !== false 
-      ? `<span style="position: absolute; inset: ${insetPercent}% 0 ${insetPercent}% 0; background-color: ${goldColor}; background-image: url('${solidFillDataUri(goldColor)}'); background-size: 100% 100%; background-repeat: no-repeat; z-index: -1; border-radius: 2px; width: 100%; -webkit-print-color-adjust: exact; print-color-adjust: exact;"></span>`
+    const insetPercent = (100 - (goldLineSettings.heightPercent || 30)) / 2;
+    const goldHighlight = goldLineSettings.visible !== false
+      ? `<span style="position:absolute;inset:${insetPercent}% 0;background-color:${goldColor};background-image:url('${solidFillDataUri(goldColor)}');background-size:100% 100%;z-index:-1;border-radius:2px;-webkit-print-color-adjust:exact;print-color-adjust:exact;"></span>`
       : '';
-
-    const titleSpan = `<span style="position: relative; display: inline-block; z-index: 1; margin-left: 6px; white-space: nowrap;">
-      ${goldHighlight}
-      <span style="position: relative; z-index: 2; font-weight: 700; padding: 0 4px;">${escapeHtmlText(titleText)}</span>
-    </span>`;
-
-    // استخدام text-align: justify لضبط نهايات الأسطر وعلاج قفز علامات التنصيص والفواصل في الاتجاه الصحيح
-    const htmlContent = `
-      <div xmlns="http://www.w3.org/1999/xhtml" class="contract-term-paragraph" lang="ar" style="direction: rtl; width:100%; margin:0; padding:0; text-align: justify; text-align-last: right; text-justify: inter-word; letter-spacing:0; word-spacing:0; overflow-wrap: break-word; orphans: 2; widows: 2; font-family: ContractDoran, Doran, 'Noto Sans Arabic', sans-serif; font-size: ${fontSize}px; line-height: ${lineHeight}px; color: #000; font-weight: 400;">
-        ${titleSpan}${escapeHtmlText(contentText)}
-      </div>
-    `;
-
-    // ✅ قياس الارتفاع الفعلي للبند حتى لا يُقص أو يتداخل مع البند التالي
-    termHeight = Math.max(termHeight, measureTermHtmlHeightPx(htmlContent, termsWidth));
-
-    // حساب موقع Y التالي بعد هذا البند مع التباعد - نفس المعاينة
-    currentY = termY + termHeight + (settings.termsSpacing ?? 40);
-
-    termsSvg += `<foreignObject x="${termsLeft}" y="${termY}" width="${termsWidth}" height="${termHeight + 10}" class="term-fo" data-min-h="${termHeight}" data-spacing="${settings.termsSpacing ?? 40}" style="overflow: visible;">
-      ${htmlContent}
-    </foreignObject>`;
-  });
-  
-  // ✅ استخدام ارتفاع ثابت = DESIGN_H مثل المعاينة في ContractTermsSettings
-  // المعاينة تستخدم viewBox="0 0 2480 3508" ثابت ولا تغيره
-  const svgHeight = DESIGN_H;
+    const content = replaceVariables(term.term_content, contractData, contractDetails, currencyInfo, billboards.length, paymentsHtml);
+    const titleSpan = `<span style="position:relative;display:inline-block;z-index:1;margin-left:calc(6px * ${scale});">${goldHighlight}<span style="font-weight:700;padding:0 calc(4px * ${scale});">${escapeHtmlText(term.term_title)}:</span></span>`;
+    return `<div class="contract-term-paragraph" style="margin:0;padding:0;text-align:justify;text-align-last:right;text-justify:inter-word;letter-spacing:0;word-spacing:0;overflow-wrap:anywhere;font-size:calc(${fontSize}px * ${scale});line-height:calc(${lineHeight}px * ${scale});font-weight:400;">${titleSpan}<span style="white-space:pre-line;">${escapeHtmlText(content)}</span></div>`;
+  }).join('');
+  let termsHtml = `<div lang="ar" dir="rtl" data-contract-terms-height="${availableHeight}"
+    style="display:grid;grid-template-columns:minmax(0,1fr);row-gap:calc(${spacing}px * ${scale});font-family:ContractDoran,Doran,'Noto Sans Arabic',sans-serif;color:#000;">${termParagraphs}</div>`;
+  if (typeof document !== 'undefined' && document.body && termParagraphs) {
+    const host = document.createElement('div');
+    host.style.cssText = `position:fixed;left:-100000px;top:0;width:${termsWidth}px;visibility:hidden;`;
+    host.innerHTML = termsHtml;
+    document.body.appendChild(host);
+    try {
+      fitContractTerms(host);
+      termsHtml = host.innerHTML;
+    } finally {
+      host.remove();
+    }
+  }
   
   // SVG overlay - نفس بنية المعاينة تماماً بدون تغييرات ديناميكية
-  const svg = `
+  return `
     <svg 
       class="overlay-svg" 
       viewBox="0 0 ${DESIGN_W} ${DESIGN_H}" 
@@ -713,12 +677,12 @@ function buildFirstPageSVG(options: UnifiedPrintOptions): { svg: string; svgHeig
           </g>
         ` : ''}
       
-      <!-- البنود الديناميكية -->
-      ${termsSvg}
     </svg>
+    <div class="contract-terms-area" style="position:absolute;z-index:10;left:${termsLeft}px;top:${termsTop}px;width:${termsWidth}px;height:${availableHeight}px;overflow:hidden;">
+      ${termsHtml}
+    </div>
   `;
   
-  return { svg, svgHeight };
 }
 
 // ===== BUILD TABLE PAGE HTML (متطابق مع المعاينة في ContractTermsSettings) =====
@@ -1166,7 +1130,7 @@ export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Pr
   }
   
   // Build first page
-  const { svg: firstPageSVG } = buildFirstPageSVG({ ...options, settings });
+  const firstPageOverlay = buildFirstPageOverlay({ ...options, settings });
   const { bankAccounts } = !letterhead || sameContractCompany ? await fetchInvoiceExtras() : { bankAccounts: [] };
   const customHeading = options.documentLabels?.heading?.trim();
   const headingLines = customHeading ? customHeading.split(/\n+/).slice(0, 2)
@@ -1175,7 +1139,7 @@ export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Pr
   const stationeryHeading = settings.header.visible ? `<h2 class="contract-stationery-heading" dir="rtl" style="--heading-accent:${brandColor}">
     ${headingLines.map(line => `<span>${escapeSvgText(line)}</span>`).join('')}
   </h2>` : '';
-  const firstPageHTML = `
+  const contractPageHtml = `
     <div class="contract-preview-container" style="
       position: relative;
       width: ${DESIGN_W}px;
@@ -1193,7 +1157,7 @@ export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Pr
         display: block;
       " />` : ''}
       ${stationeryHeading}
-      ${firstPageSVG}
+      ${firstPageOverlay}
 
       ${renderContractBankAccount(bankAccounts)}
     </div>
@@ -1247,7 +1211,7 @@ export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Pr
   const amendmentPages = options.printAllAmendments
     ? buildFormalAmendmentPages(options.amendmentHistory || [], embeddedTableBgUrl, contractData.contractNumber, options.currencyInfo.symbol, { includeSigningFields: false })
     : buildAmendmentHistoryPages(options.amendmentHistory || [], embeddedTableBgUrl, contractData.contractNumber);
-  const designedPages = `<div class="print-page contract-first-page">${firstPageHTML}</div>`
+  const designedPages = `<div class="print-page contract-first-page">${contractPageHtml}</div>`
     + tablePages.map((page, idx) => `<div class="print-page${idx === tablePages.length - 1 ? ' last-table-page' : ''}">${page}</div>`).join('')
     + amendmentPages;
   let pageIndex = 0;
@@ -1704,7 +1668,15 @@ export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Pr
           });
         });
       </script>
-      ${TERMS_RELAYOUT_SCRIPT}
+      <script>
+        (function () {
+          var fit = function () { (${fitContractTerms.toString()})(document); };
+          fit();
+          if (document.fonts) document.fonts.ready.then(fit);
+          window.addEventListener('load', fit);
+          window.addEventListener('beforeprint', fit);
+        })();
+      </script>
     </body>
     </html>
   `;

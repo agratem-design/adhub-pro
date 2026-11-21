@@ -2928,6 +2928,7 @@ export type Database = {
       }
       customers: {
         Row: {
+          contract_term_overrides: Json
           stamp_image?: string | null
           stamp_enabled?: boolean
           stamp_x?: number
@@ -2953,6 +2954,7 @@ export type Database = {
           updated_at: string | null
         }
         Insert: {
+          contract_term_overrides?: Json
           stamp_image?: string | null
           stamp_enabled?: boolean
           stamp_x?: number
@@ -2978,6 +2980,7 @@ export type Database = {
           updated_at?: string | null
         }
         Update: {
+          contract_term_overrides?: Json
           stamp_image?: string | null
           stamp_enabled?: boolean
           stamp_x?: number

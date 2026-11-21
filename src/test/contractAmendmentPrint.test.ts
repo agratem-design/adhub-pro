@@ -3,6 +3,7 @@ import { writeFileSync, copyFileSync } from 'node:fs';
 import { DEFAULT_SECTION_SETTINGS } from '@/hooks/useContractTemplateSettings';
 import { generateUnifiedPrintHTML, type UnifiedPrintOptions } from '@/lib/unifiedContractPrint';
 import type { LetterheadCompany } from '@/services/correspondence';
+import { applyCustomerContractTerms } from '@/lib/customerContractTerms';
 
 vi.mock('@/utils/invoiceExtras', () => ({ fetchInvoiceExtras: async () => ({ bankAccounts: [], stampImageUrl: '' }) }));
 
@@ -30,7 +31,7 @@ describe('amendments use the existing contract print template', () => {
     const html = await generateUnifiedPrintHTML(options);
     const dom = new DOMParser().parseFromString(html.replace(/<link\b[^>]*>/g, '').replace(/@import[^;]*;/g, ''), 'text/html');
     expect(dom.querySelector('svg.overlay-svg')?.textContent).toContain('ملحق العقد رقم: 2 للعقد رقم: 1294');
-    expect(dom.querySelector('svg.overlay-svg')?.textContent).toContain('نفس بنود العقد المحفوظة.');
+    expect(dom.querySelector('.contract-terms-area')?.textContent).toContain('نفس بنود العقد المحفوظة.');
     expect(dom.querySelectorAll('.contract-amendment-history')).toHaveLength(1);
     expect(dom.querySelectorAll('.print-page')).toHaveLength(2);
     expect(dom.title).toContain('ملحق العقد رقم: 2 للعقد رقم: 1294');
@@ -132,17 +133,36 @@ describe('stamps on all contract pages', () => {
 });
 
 describe('shared contract stationery', () => {
+  it('keeps long customer terms and their full text together on the first page', async () => {
+    const base = options.terms;
+    const terms = applyCustomerContractTerms(base, [
+      { id: base[0].id, baseTermId: base[0].id, title: 'بند العميل المعدّل', content: 'صياغة العميل لهذا العقد' },
+      { id: 'extra', baseTermId: null, title: 'بند إضافي', content: `${'نص إضافي لتفاصيل العميل. '.repeat(240)}آخر البند الإضافي` },
+    ]);
+    const html = await generateUnifiedPrintHTML({ ...options, terms });
+    const doc = new DOMParser().parseFromString(html.replace(/<link\b[^>]*>/g, '').replace(/@import[^;]*;/g, ''), 'text/html');
+    const pages = [...doc.querySelectorAll('.contract-first-page, .contract-terms-continuation')];
+    expect(pages).toHaveLength(1);
+    expect(pages[0].textContent).toContain('صياغة العميل لهذا العقد');
+    expect(pages[0].textContent).not.toContain(base[0].term_content);
+    const area = pages[0].querySelector<HTMLElement>('.contract-terms-area')!;
+    expect(area.textContent).toContain('آخر البند الإضافي');
+    expect([...area.querySelectorAll('.contract-term-paragraph')].at(-1)?.textContent).toContain('بند إضافي');
+    expect(parseFloat(area.style.top) + parseFloat(area.style.height)).toBe(2860);
+    expect(applyCustomerContractTerms(base, [])).toBe(base);
+  });
+
   it('uses equal side margins for all contract paragraphs in saved templates', async () => {
     const html = await generateUnifiedPrintHTML({
       ...options,
       settings: { ...options.settings, termsStartX: 2280, termsWidth: 2000 },
     });
     const doc = new DOMParser().parseFromString(html.replace(/<link\b[^>]*>/g, '').replace(/@import[^;]*;/g, ''), 'text/html');
-    const paragraphs = [...doc.querySelectorAll('.term-fo')];
+    const paragraphs = [...doc.querySelectorAll<HTMLElement>('.contract-terms-area')];
     expect(paragraphs.length).toBeGreaterThan(0);
     for (const paragraph of paragraphs) {
-      expect(paragraph.getAttribute('x')).toBe('200');
-      expect(paragraph.getAttribute('width')).toBe('2080');
+      expect(paragraph.style.left).toBe('200px');
+      expect(paragraph.style.width).toBe('2080px');
     }
   });
 

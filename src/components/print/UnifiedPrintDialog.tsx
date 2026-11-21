@@ -24,6 +24,7 @@ interface UnifiedPrintDialogProps {
   icon?: ReactNode;
   /** HTML string to render in iframe mode */
   html?: string;
+  onPreviewDocumentReady?: (document: Document) => void;
   /** React children to render directly */
   children?: ReactNode;
   /** Controls to show in the header bar */
@@ -47,6 +48,7 @@ export function UnifiedPrintDialog({
   subtitle,
   icon,
   html,
+  onPreviewDocumentReady,
   children,
   headerControls,
   pdfFilename,
@@ -82,6 +84,10 @@ export function UnifiedPrintDialog({
       };
 
       updateHeight();
+      if (onPreviewDocumentReady) {
+        onPreviewDocumentReady(doc);
+        void doc.fonts?.ready.then(() => onPreviewDocumentReady(doc));
+      }
       setTimeout(updateHeight, 150);
       setTimeout(updateHeight, 600);
 
