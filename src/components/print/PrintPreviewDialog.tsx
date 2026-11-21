@@ -62,10 +62,13 @@ export function PrintPreviewDialog() {
   const hasRentalNotes = job?.html?.includes('invoice-rental-notes') ?? false;
   const hasInvoiceDate = job?.html?.includes('invoice-meta') ?? false;
   const isPaymentReceipt = job?.html?.includes('data-payment-receipt') ?? false;
+  const isContractDocument = job?.html?.includes('data-contract-document') ?? false;
+  const hasContractInk = job?.html?.includes('data-contract-ink') ?? false;
 
   const handleEvent = useCallback((e: Event) => {
     const detail = (e as CustomEvent).detail as PrintJob;
     setJob(detail);
+    setShowSignature(detail.html.includes('data-contract-document') && detail.html.includes('data-contract-ink'));
     setOpen(true);
   }, []);
 
@@ -84,6 +87,7 @@ export function PrintPreviewDialog() {
   // Strip auto-print scripts & toggle signature/meters visibility in HTML
   const getProcessedHtml = useCallback((html: string, showSig: boolean, showMeters: boolean, hidDate: boolean, hidNotes: boolean, showDetails = true) => {
     const isReceipt = html.includes('data-payment-receipt');
+    const isContract = html.includes('data-contract-document');
     let processed = replaceImageUrlsInHtml(html);
     processed = processed
       .replace(/<script[^>]*>(?:(?!<\/script>)[\s\S])*?window\.print\(\)[\s\S]*?<\/script>/gi, '')
@@ -99,7 +103,11 @@ export function PrintPreviewDialog() {
         processed = processed.replace('</head>', '<style>[data-payment-receipt] .measurements-stats-cards, [data-payment-receipt] .payment-details-section, [data-payment-receipt] .receipt-transfer, [data-payment-receipt] .measurements-notes, [data-payment-receipt] .measurements-table thead, [data-payment-receipt] .measurements-table tr.even-row, [data-payment-receipt] .measurements-table tr.odd-row, [data-payment-receipt] .measurements-table tr.subtotal-row { display: none !important; }</style></head>');
       }
     }
-    if (!showSig) {
+    if (isContract) {
+      if (!showSig) {
+        processed = processed.replace('</head>', '<style>[data-contract-ink] { display:none !important; }</style></head>');
+      }
+    } else if (!showSig) {
       processed = processed.replace('</head>', '<style>.signature-stamp-section { display: none !important; }</style></head>');
     } else {
       if (!isReceipt && !processed.includes('class="signature-stamp-section"')) {
@@ -408,13 +416,13 @@ export function PrintPreviewDialog() {
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 mt-3 pt-3 border-t border-border/40 text-sm bg-muted/20 p-2.5 rounded-xl">
             <span className="text-xs font-semibold text-muted-foreground">خيارات العرض والطباعة:</span>
             
-            <div className="flex items-center gap-2">
+            {(!isContractDocument || hasContractInk) && <div className="flex items-center gap-2">
               <Switch id="print-signature-toggle" checked={showSignature} onCheckedChange={setShowSignature} />
               <Label htmlFor="print-signature-toggle" className="text-xs cursor-pointer whitespace-nowrap flex items-center gap-1 select-none font-medium">
                 <Stamp className="h-3.5 w-3.5 text-amber-500" />
                 <span>إدراج الختم والتوقيع</span>
               </Label>
-            </div>
+            </div>}
 
             {isPaymentReceipt && (
               <div className="flex items-center gap-2">

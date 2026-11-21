@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { writeFileSync, copyFileSync } from 'node:fs';
 import { DEFAULT_SECTION_SETTINGS } from '@/hooks/useContractTemplateSettings';
 import { generateUnifiedPrintHTML, type UnifiedPrintOptions } from '@/lib/unifiedContractPrint';
+import type { LetterheadCompany } from '@/services/correspondence';
 
 vi.mock('@/utils/invoiceExtras', () => ({ fetchInvoiceExtras: async () => ({ bankAccounts: [], stampImageUrl: '' }) }));
 
@@ -14,6 +15,14 @@ const options: UnifiedPrintOptions = {
   contractDetails: { finalTotal: '6,500', rentalCost: '6,000', installationCost: '500', duration: 'شهر' },
   paymentsHtml: 'دفعة واحدة عند التوقيع',
   amendmentHistory: [{ id: '2', contract_number: 1294, amendment_number: 2, created_at: '2026-10-26T10:00:00Z', changes: [{ field: 'Total', before: 6000, after: 6500 }], total_before: 6000, total_after: 6500 }],
+};
+
+const letterhead: LetterheadCompany = {
+  id: 'alternate-company', name: 'شركة بديلة', addresses: ['طرابلس'], phones: [],
+  brand_color: '#25b48a', secondary_color: '#203340', font_family: 'Tajawal', reference_prefix: 'CO',
+  show_watermark: true, is_default: false, template: 'r20', logo_url: 'data:image/png;base64,bG9nbw==',
+  watermark_url: 'data:image/png;base64,d2F0ZXJtYXJr', stamp_url: 'data:image/png;base64,c3RhbXA=',
+  signature_url: 'data:image/png;base64,c2lnbmF0dXJl',
 };
 
 describe('amendments use the existing contract print template', () => {
@@ -51,7 +60,7 @@ describe('complete contract and amendment bundle', () => {
     expect(dom.querySelectorAll('.contract-amendment-history')).toHaveLength(0);
     expect(pages[1].textContent).toContain('القيمة الجديدة للعقد');
     expect(pages[1].textContent).toContain((6500).toLocaleString('ar-LY'));
-    expect(pages[1].textContent).toContain('التوقيع');
+    expect(pages[1].querySelectorAll('[data-contract-party]')).toHaveLength(2);
     expect(pages[1].textContent).toContain('متطلبات تنفيذ الإعلان');
     expect(dom.querySelector('svg.overlay-svg')?.textContent).toContain('عقد إيجار مواقع إعلانية');
     writeFileSync('scratch/contract-bundle-preview.html', html.replace(/<script>[\s\S]*?<\/script>/g, '').replace(/data:image\/png;base64,first/g, '/bgc1.svg').replace(/data:image\/png;base64,table/g, '/bgc2.svg').replace(/http:\/\/localhost:3000\//g, '/'));
@@ -61,14 +70,36 @@ describe('complete contract and amendment bundle', () => {
 
 describe('independent company stamp', () => {
   it('toggles the company stamp without changing the background', async () => {
-    const shown = await generateUnifiedPrintHTML({ ...options, showCompanyStamp: true, settings: { ...options.settings, companyStamp: { visible: true, x: 1400, y: 2900, width: 350 } } });
+    const shown = await generateUnifiedPrintHTML({ ...options, letterhead, showCompanyStamp: true, settings: { ...options.settings, companyStamp: { visible: true, x: 1400, y: 2900, width: 350 } } });
     expect(shown).toContain('data-company-stamp="true"');
-    expect(shown).not.toContain('mix-blend-mode:multiply');
-    expect(shown).toContain('left:1400px;top:2900px;width:350px');
-    const hidden = await generateUnifiedPrintHTML({ ...options, showCompanyStamp: false });
+    const shownPage = new DOMParser().parseFromString(shown.replace(/<link\b[^>]*>/g, '').replace(/@import[^;]*;/g, ''), 'text/html').querySelector('.print-page');
+    const seal = shownPage?.querySelector<HTMLImageElement>('[data-company-stamp]');
+    const widthMm = Number.parseFloat(seal?.style.width || '') * 210 / 2480;
+    expect(widthMm).toBeCloseTo(25, 2);
+    expect(seal?.style.transform).toMatch(/^rotate\(-?\d+\.\ddeg\)$/);
+    const inkWidth = Number.parseFloat(seal?.style.width || '');
+    const angle = Math.abs(Number(seal?.style.transform.match(/-?[\d.]+/)?.[0])) * Math.PI / 180;
+    const rotatedHeight = inkWidth * (Math.cos(angle) + Math.sin(angle));
+    const inkCenterY = Number.parseFloat(seal?.style.top || '') + inkWidth / 2;
+    const frame = shownPage?.querySelector<HTMLElement>('.contract-signing');
+    const frameTop = Number.parseFloat(frame?.style.top || '');
+    expect(inkCenterY - rotatedHeight / 2).toBeGreaterThan(frameTop);
+    expect(inkCenterY + rotatedHeight / 2).toBeLessThan(frameTop + Number.parseFloat(frame?.style.height || ''));
+    const signature = shownPage?.querySelector<HTMLImageElement>('[data-company-signature]');
+    const overlap = Number.parseFloat(signature?.style.left || '') + Number.parseFloat(signature?.style.width || '') - Number.parseFloat(seal?.style.left || '');
+    expect(overlap).toBeGreaterThan(0);
+    expect(overlap).toBeLessThan(inkWidth / 4);
+    expect(Number.parseFloat(frame?.style.height || '')).toBe(330);
+    expect(shownPage?.querySelector('.contract-signature-guide, [data-contract-stamp-guide]')).toBeNull();
+    expect(shown).toContain(letterhead.stamp_url);
+    expect(shown).toContain(letterhead.signature_url);
+    const hidden = await generateUnifiedPrintHTML({ ...options, letterhead, showCompanyStamp: false });
     expect(hidden).not.toContain('data-company-stamp="true"');
-    expect(hidden).toContain(options.templateBgUrl);
-    const globallyHidden = await generateUnifiedPrintHTML({ ...options, showCompanyStamp: true, settings: { ...options.settings, companyStamp: { visible: false, x: 1400, y: 2900, width: 350 } } });
+    expect(hidden).toContain('data-contract-letterhead');
+    expect(hidden).toContain('data-company-signature');
+    const hiddenPage = new DOMParser().parseFromString(hidden.replace(/<link\b[^>]*>/g, '').replace(/@import[^;]*;/g, ''), 'text/html').querySelector('.print-page');
+    expect(hiddenPage?.querySelector('.contract-signature-guide, [data-contract-stamp-guide]')).toBeNull();
+    const globallyHidden = await generateUnifiedPrintHTML({ ...options, letterhead, showCompanyStamp: true, settings: { ...options.settings, companyStamp: { visible: false, x: 1400, y: 2900, width: 350 } } });
     expect(globallyHidden).not.toContain('data-company-stamp="true"');
   });
 });
@@ -76,7 +107,7 @@ describe('independent company stamp', () => {
 
 describe('stamps on all contract pages', () => {
   it('repeats the selected stamps on contract, billboard and amendment pages', async () => {
-    const config = { ...options, showCompanyStamp: true,
+    const config = { ...options, letterhead, showCompanyStamp: true,
       settings: { ...options.settings, tableSettings: { ...options.settings.tableSettings, maxRows: 1 } },
       billboards: [{ id: '1', billboardName: 'لوحة 1' }, { id: '2', billboardName: 'لوحة 2' }],
       contractData: { ...options.contractData, customerStamp: { stamp_enabled: true, stamp_image: 'data:image/png;base64,YQ==' } } };
@@ -87,11 +118,71 @@ describe('stamps on all contract pages', () => {
       expect(pages.length).toBeGreaterThanOrEqual(4);
       for (const page of pages) {
         expect(page.querySelectorAll('[data-company-stamp]')).toHaveLength(1);
-        expect(page.querySelectorAll('[data-customer-stamp]')).toHaveLength(1);
+        const customerStamp = page.querySelector('[data-customer-stamp]');
+        const widthMm = Number(customerStamp?.getAttribute('width')) * 210 / 2480;
+        expect(widthMm).toBeCloseTo(25, 2);
+        expect(customerStamp?.parentElement?.getAttribute('transform')).toMatch(/^rotate\(/);
+        expect(page.querySelector('.contract-signature-guide, [data-contract-stamp-guide]')).toBeNull();
       }
     }
     const hidden = await generateUnifiedPrintHTML({ ...config, showCompanyStamp: false, contractData: options.contractData });
     expect(hidden).not.toContain('data-company-stamp');
     expect(hidden).not.toContain('data-customer-stamp');
+  });
+});
+
+describe('shared contract stationery', () => {
+  it('uses equal side margins for all contract paragraphs in saved templates', async () => {
+    const html = await generateUnifiedPrintHTML({
+      ...options,
+      settings: { ...options.settings, termsStartX: 2280, termsWidth: 2000 },
+    });
+    const doc = new DOMParser().parseFromString(html.replace(/<link\b[^>]*>/g, '').replace(/@import[^;]*;/g, ''), 'text/html');
+    const paragraphs = [...doc.querySelectorAll('.term-fo')];
+    expect(paragraphs.length).toBeGreaterThan(0);
+    for (const paragraph of paragraphs) {
+      expect(paragraph.getAttribute('x')).toBe('200');
+      expect(paragraph.getAttribute('width')).toBe('2080');
+    }
+  });
+
+  it('keeps the same structure and headings for companies and preserves the Golden Knight corner', async () => {
+    const company = { ...letterhead, name_en: 'Alternate Company', show_company_name: true };
+    const config = { ...options, billboards: [{ id: '1', billboardName: 'لوحة 1' }], letterhead: company };
+    const golden = { ...company, name: 'الفارس الذهبي للدعاية والإعلان', name_en: 'Golden Knight', template: 'classic', brand_color: '#d4a72c' };
+    const parse = (html: string) => new DOMParser().parseFromString(html.replace(/<link\b[^>]*>/g, '').replace(/@import[^;]*;/g, ''), 'text/html');
+    const standard = parse(await generateUnifiedPrintHTML(config));
+    const goldenDoc = parse(await generateUnifiedPrintHTML({ ...config, letterhead: golden }));
+    expect(standard.querySelector('.overlay-svg')?.textContent).toContain('الطرف الأول: شركة بديلة، طرابلس');
+    expect(standard.querySelector('.wm-img')?.getAttribute('src')).toBe(letterhead.watermark_url);
+    expect(goldenDoc.querySelectorAll('[data-golden-knight-corner]')).toHaveLength(3);
+    expect(goldenDoc.querySelector('.wm-img')).toBeNull();
+    expect(goldenDoc.querySelector('.template-identity img')?.getAttribute('src')).toBe(golden.logo_url);
+    expect(goldenDoc.querySelector('.identity-name, .identity-english')).toBeNull();
+    expect(goldenDoc.querySelector('[id="contract-header-divider"] stop[offset=".5"]')?.getAttribute('stop-color')).toBe('#dab64a');
+    expect(goldenDoc.querySelector('.contract-first-page .contract-header-divider')?.getAttribute('transform')).toBe('translate(0 -29)');
+    expect(goldenDoc.querySelectorAll('.contract-header-divider[transform]')).toHaveLength(1);
+    expect(standard.querySelector('.identity-name')?.textContent).toBe(company.name);
+    expect(standard.querySelector('.identity-english')?.textContent).toBe(company.name_en);
+    const hiddenNames = parse(await generateUnifiedPrintHTML({ ...config, letterhead: { ...company, show_company_name: false } }));
+    expect(hiddenNames.querySelector('.identity-name, .identity-english')).toBeNull();
+    expect(hiddenNames.querySelector('.template-identity img')?.getAttribute('src')).toBe(company.logo_url);
+    expect(standard.querySelector('[data-golden-knight-corner]')).toBeNull();
+    expect(goldenDoc.querySelectorAll('.contract-letterhead')).toHaveLength(3);
+    expect(standard.querySelectorAll('.contract-letterhead')).toHaveLength(3);
+    expect(standard.querySelector('.contract-stationery-heading')?.textContent?.trim()).toBe(goldenDoc.querySelector('.contract-stationery-heading')?.textContent?.trim());
+    expect(standard.querySelector('.contract-frame stop')?.getAttribute('stop-color')).toBe(letterhead.brand_color);
+  });
+
+  it('allows editing headings and hiding the signature without substituting a stamp', async () => {
+    const html = await generateUnifiedPrintHTML({
+      ...options, letterhead: { ...letterhead, stamp_url: null }, showCompanySignature: false,
+      documentLabels: { heading: 'عنوان مخصص', firstParty: 'المؤجر', secondParty: 'المستأجر' },
+    });
+    expect(html).toContain('عنوان مخصص');
+    expect(html).toContain('المؤجر');
+    expect(html).toContain('المستأجر');
+    expect(html).not.toContain('data-company-stamp');
+    expect(html).not.toContain('data-company-signature');
   });
 });

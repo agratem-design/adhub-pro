@@ -17,7 +17,7 @@ import { preparePrintWindow, writePrintWindow } from '@/utils/printWindowHelper'
 import { LetterPreview, MODE_HINT, PrintMenu } from '@/components/correspondence/LetterParts';
 import { LetterBodyEditor } from '@/components/correspondence/LetterBodyEditor';
 import {
-  LETTER_FONTS, NUMBER_FONTS, PRINT_MODE_LABELS, archiveLetter, loadCompanies, loadLetters, nextReference, renderLetterHtml, saveCompany, saveLetter, templatePreviewSvg,
+  LETTER_FONTS, NUMBER_FONTS, PRINT_MODE_LABELS, archiveLetter, letterheadCompaniesQuery, loadLetters, nextReference, renderLetterHtml, saveCompany, saveLetter, templatePreviewSvg,
   type RenderOptions,
   type Letter, type LetterheadCompany, type LetterPrintMode,
 } from '@/services/correspondence';
@@ -319,7 +319,7 @@ function CompanyEditor({ company, initialTab, onSaved, onCancel }: { company: Pa
 export default function Correspondence() {
   const qc = useQueryClient();
   const { confirm } = useSystemDialog();
-  const companiesQ = useQuery({ queryKey: ['letterhead-companies'], queryFn: loadCompanies });
+  const companiesQ = useQuery(letterheadCompaniesQuery);
   const lettersQ = useQuery({ queryKey: ['letters'], queryFn: () => loadLetters(), enabled: companiesQ.isSuccess });
   const companies = companiesQ.data || [];
   const allLetters = lettersQ.data || [];

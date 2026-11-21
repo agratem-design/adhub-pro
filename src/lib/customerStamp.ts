@@ -32,12 +32,10 @@ export function extractCustomerStamp(
   return fromSaved || fromLive;
 }
 
-export function renderCustomerStamp(stamp?: CustomerStamp, isOffer = false): string {
+export function renderCustomerStamp(stamp?: CustomerStamp, isOffer = false, position = { x: 360, y: 3060, width: 300 }): string {
   if (isOffer || !stamp?.stamp_enabled || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(stamp.stamp_image || '')) return '';
   // Fixed to the second-party box in the 2480 × 3508 contract template.
   // Ignore legacy per-customer coordinates so all customer stamps align consistently.
-  const width = 300;
-  const x = 360;
-  const y = 3060;
+  const { x, y, width } = position;
   return `<image data-customer-stamp="true" href="${stamp.stamp_image}" x="${x}" y="${y}" width="${width}" height="${width}" preserveAspectRatio="xMidYMid meet" />`;
 }

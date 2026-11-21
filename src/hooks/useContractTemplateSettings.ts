@@ -1,6 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { contractTemplateQueryOptions } from '@/lib/contractTemplateQuery';
 
+export function contractTermsHorizontalLayout(startX: number, width: number, pageWidth = 2480) {
+  const rightEdge = Number.isFinite(startX) ? startX : pageWidth - 200;
+  const savedWidth = Number.isFinite(width) && width > 0 ? width : 2000;
+  // Mirror the narrower existing margin to recover text space in older templates.
+  const margin = Math.max(0, Math.min(pageWidth - rightEdge, rightEdge - savedWidth, (pageWidth - 500) / 2));
+  return { left: margin, right: pageWidth - margin, width: pageWidth - 2 * margin };
+}
+
 // الأنواع والقيم الافتراضية من ContractTermsSettings
 export interface TableColumnSettings {
   key: string;

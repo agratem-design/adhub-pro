@@ -1,8 +1,9 @@
-import companyStampImage from '@/assets/company-contract-stamp.png?inline';
+import { defaultLetterheadCompany, letterheadCompaniesQuery } from '@/services/correspondence';
 import { companyStampPosition, DEFAULT_COMPANY_STAMP, type CompanyStampSettings } from '@/lib/companyStamp';
 import { fetchInvoiceExtras } from '@/utils/invoiceExtras';
 import { renderContractBankAccount } from '@/lib/contractBankAccount';
 import { contractTemplateQueryOptions } from '@/lib/contractTemplateQuery';
+import { contractTermsHorizontalLayout } from '@/hooks/useContractTemplateSettings';
 import { ContractSettingsNav } from '@/components/contracts/ContractSettingsNav';
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useSystemDialog } from '@/contexts/SystemDialogContext';
@@ -548,6 +549,8 @@ const DEFAULT_SECTION_SETTINGS: PageSectionSettings = {
 
 export default function ContractTermsSettings() {
   const queryClient = useQueryClient();
+  const { data: letterheadCompanies = [] } = useQuery(letterheadCompaniesQuery);
+  const companyStampImage = defaultLetterheadCompany(letterheadCompanies)?.stamp_url;
   const { confirm: systemConfirm } = useSystemDialog();
   const [selectedTerm, setSelectedTerm] = useState<ContractTerm | null>(null);
   const [editedTerm, setEditedTerm] = useState<Partial<ContractTerm> | null>(null);
@@ -620,6 +623,7 @@ export default function ContractTermsSettings() {
   
   // إعدادات مواقع أجزاء الصفحة
   const [sectionSettings, setSectionSettings] = useState<PageSectionSettings>(DEFAULT_SECTION_SETTINGS);
+  const termsLayout = contractTermsHorizontalLayout(sectionSettings.termsStartX, sectionSettings.termsWidth);
   const [contractBankHtml, setContractBankHtml] = useState('');
   useEffect(() => {
     let active = true;
@@ -1158,7 +1162,7 @@ export default function ContractTermsSettings() {
 
   // Split long text into lines that fit within maxWidth (pixel-based measurement)
   const wrapText = (text: string, _maxCharsPerLine: number = 70, fontSize: number = 42): string[] => {
-    const maxWidthPx = sectionSettings.termsWidth;
+    const maxWidthPx = termsLayout.width;
     const words = text.split(' ');
     const lines: string[] = [];
     let currentLine = '';
@@ -1829,9 +1833,8 @@ export default function ContractTermsSettings() {
                       {(() => {
                         let currentY = sectionSettings.termsStartY;
                         const activeTerms = terms.filter(t => t.is_active);
-                        const charsPerLine = Math.floor(sectionSettings.termsWidth / 28);
+                        const charsPerLine = Math.floor(termsLayout.width / 28);
                         const lineHeight = sectionSettings.termsLineHeight || 65;
-                        const termsX = sectionSettings.termsStartX;
                         
                         return activeTerms.map((term, termIndex) => {
                           const termY = currentY;
@@ -1848,7 +1851,6 @@ export default function ContractTermsSettings() {
                           // Find where title ends in the first line
                           const titleLength = titleText.length;
                           
-                          const foX = termsX - sectionSettings.termsWidth;
                           const goldColor = sectionSettings.termsGoldLine?.color || '#D4AF37';
                           const titleWeight = sectionSettings.termsTitleWeight || 'bold';
                           const contentWeight = sectionSettings.termsContentWeight || 'normal';
@@ -1860,9 +1862,9 @@ export default function ContractTermsSettings() {
                             <g key={term.id} onClick={() => handleSelectTerm(term)} style={{ cursor: 'pointer' }}>
                               {isSelected && (
                                 <rect 
-                                  x={termsX - sectionSettings.termsWidth - 20} 
+                                  x={termsLayout.left - 20}
                                   y={termY - 15} 
-                                  width={sectionSettings.termsWidth + 40} 
+                                  width={termsLayout.width + 40}
                                   height={termHeight + 20} 
                                   fill="rgba(201, 162, 39, 0.1)"
                                   stroke="#c9a227"
@@ -1872,7 +1874,7 @@ export default function ContractTermsSettings() {
                                 />
                               )}
                               
-                              <foreignObject x={foX} y={termY} width={sectionSettings.termsWidth} height={termHeight + 10}>
+                              <foreignObject x={termsLayout.left} y={termY} width={termsLayout.width} height={termHeight + 10}>
                                 <div xmlns="http://www.w3.org/1999/xhtml" style={{
                                   direction: 'rtl',
                                   textAlign: 'justify',
@@ -1915,7 +1917,7 @@ export default function ContractTermsSettings() {
                           );
                         });
                       })()}
-                      {companyStampPosition(sectionSettings.companyStamp).visible && (() => {
+                      {companyStampImage && companyStampPosition(sectionSettings.companyStamp).visible && (() => {
                         const stamp = companyStampPosition(sectionSettings.companyStamp);
                         return <image href={companyStampImage} x={stamp.x} y={stamp.y} width={stamp.width} height={stamp.width} preserveAspectRatio="xMidYMid meet" />;
                       })()}
@@ -2519,14 +2521,17 @@ export default function ContractTermsSettings() {
                 <Label className="text-sm font-medium">إعدادات البنود</Label>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <Label className="text-xs">موقع X (أفقي)</Label>
+                    <Label className="text-xs">الهامش الجانبي (px)</Label>
                     <Input
                       type="number"
-                      value={sectionSettings.termsStartX}
-                      onChange={(e) => setSectionSettings(s => ({ ...s, termsStartX: Number(e.target.value) }))}
+                      value={termsLayout.left}
+                      onChange={(e) => {
+                        const margin = Math.max(0, Math.min(990, Number(e.target.value)));
+                        setSectionSettings(s => ({ ...s, termsStartX: 2480 - margin, termsWidth: 2480 - 2 * margin }));
+                      }}
                       className="h-8"
-                      min={200}
-                      max={2480}
+                      min={0}
+                      max={990}
                     />
                   </div>
                   <div>
@@ -2544,11 +2549,15 @@ export default function ContractTermsSettings() {
                     <Label className="text-xs">عرض النص (px)</Label>
                     <Input
                       type="number"
-                      value={sectionSettings.termsWidth}
-                      onChange={(e) => setSectionSettings(s => ({ ...s, termsWidth: Number(e.target.value) }))}
+                      key={termsLayout.width}
+                      defaultValue={termsLayout.width}
+                      onBlur={(e) => {
+                        const width = Math.max(500, Math.min(2480, Number(e.target.value)));
+                        setSectionSettings(s => ({ ...s, termsStartX: (2480 + width) / 2, termsWidth: width }));
+                      }}
                       className="h-8"
                       min={500}
-                      max={2400}
+                      max={2480}
                     />
                   </div>
                   <div>

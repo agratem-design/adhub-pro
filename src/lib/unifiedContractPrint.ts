@@ -1,6 +1,7 @@
-import companyStampImage from '@/assets/company-contract-stamp.png?inline';
 import { companyStampPosition } from '@/lib/companyStamp';
 import { renderCustomerStamp, type CustomerStamp } from '@/lib/customerStamp';
+import { correspondenceSigningPlacement, isGoldenKnightLetterhead, renderContractLetterhead, type LetterheadCompany } from '@/services/correspondence';
+import { normalizeTemplateColor } from '@/services/letterheadTemplates';
 import { renderReplacementLabel } from '@/lib/contractReplacementLabel';
 import { contractDocumentHeading, buildFormalAmendmentPages, buildAmendmentHistoryPages, type ContractAmendment } from '@/utils/contractAmendments';
 /**
@@ -10,7 +11,7 @@ import { contractDocumentHeading, buildFormalAmendmentPages, buildAmendmentHisto
  * مهم: جميع الوحدات والحسابات يجب أن تتطابق مع المعاينة في ContractTermsSettings.tsx
  */
 
-import { PageSectionSettings, DiscountDisplaySettings, FallbackSettings, DEFAULT_DISCOUNT_DISPLAY, DEFAULT_FALLBACK_SETTINGS } from '@/hooks/useContractTemplateSettings';
+import { PageSectionSettings, DiscountDisplaySettings, FallbackSettings, DEFAULT_DISCOUNT_DISPLAY, DEFAULT_FALLBACK_SETTINGS, contractTermsHorizontalLayout } from '@/hooks/useContractTemplateSettings';
 import { buildTableTermHtml } from '@/lib/contractTableTerm';
 import { formatLongArabicDate } from '@/lib/utils';
 import { replaceDurationVariable } from '@/utils/pricingDuration';
@@ -236,6 +237,9 @@ export interface UnifiedPrintOptions {
   billboards: BillboardPrintData[];
   templateBgUrl: string;
   showCompanyStamp?: boolean;
+  showCompanySignature?: boolean;
+  letterhead?: LetterheadCompany;
+  documentLabels?: { heading?: string; firstParty?: string; secondParty?: string };
   noStampBgUrl?: string; // خلفية بدون ختم للصفحة الأولى
   tableBgUrl: string;
   noStampTableBgUrl?: string; // خلفية بدون ختم لجدول اللوحات
@@ -527,8 +531,7 @@ function buildFirstPageSVG(options: UnifiedPrintOptions): { svg: string; svgHeig
   const { settings, contractData, terms, contractDetails, currencyInfo, billboards, paymentsHtml } = options;
   
   // نفس المعاينة بالضبط - المعاينة تستخدم textAnchor="end" دائماً للبنود
-  const termsX = settings.termsStartX;
-  const termsWidth = settings.termsWidth || 2000;
+  const { left: termsLeft, width: termsWidth } = contractTermsHorizontalLayout(settings.termsStartX, settings.termsWidth, DESIGN_W);
   const lineHeight = settings.termsLineHeight || 65; // نفس المعاينة
   const goldLineSettings = settings.termsGoldLine || { visible: true, heightPercent: 30, color: '#D4AF37' };
   
@@ -548,8 +551,6 @@ function buildFirstPageSVG(options: UnifiedPrintOptions): { svg: string; svgHeig
     const goldColor = goldLineSettings.color || '#D4AF37';
     const titleWeight = settings.termsTitleWeight || 'bold';
     const contentWeight = settings.termsContentWeight || 'normal';
-
-    const foX = termsX - termsWidth;
 
     // الخط الذهبي خلف العنوان فقط - نفس المعاينة بالضبط (بنسبة ارتفاع ديناميكية)
     const heightPercent = goldLineSettings.heightPercent || 30;
@@ -576,7 +577,7 @@ function buildFirstPageSVG(options: UnifiedPrintOptions): { svg: string; svgHeig
     // حساب موقع Y التالي بعد هذا البند مع التباعد - نفس المعاينة
     currentY = termY + termHeight + (settings.termsSpacing ?? 40);
 
-    termsSvg += `<foreignObject x="${foX}" y="${termY}" width="${termsWidth}" height="${termHeight + 10}" class="term-fo" data-min-h="${termHeight}" data-spacing="${settings.termsSpacing ?? 40}" style="overflow: visible;">
+    termsSvg += `<foreignObject x="${termsLeft}" y="${termY}" width="${termsWidth}" height="${termHeight + 10}" class="term-fo" data-min-h="${termHeight}" data-spacing="${settings.termsSpacing ?? 40}" style="overflow: visible;">
       ${htmlContent}
     </foreignObject>`;
   });
@@ -664,7 +665,7 @@ function buildFirstPageSVG(options: UnifiedPrintOptions): { svg: string; svgHeig
              fill="#000" 
              text-anchor="${settings.firstParty.textAlign || 'end'}"
              dominant-baseline="middle"
-           >${escapeSvgText(`الطرف الأول: ${settings.firstPartyData.companyName}، ${settings.firstPartyData.address}`)}</text>
+           >${escapeSvgText(`الطرف الأول: ${[settings.firstPartyData.companyName, settings.firstPartyData.address].filter(Boolean).join('، ')}`)}</text>
            <text 
              x="${settings.firstParty.x}" 
              y="${settings.firstParty.y + (settings.firstParty.lineSpacing || 50)}" 
@@ -727,7 +728,8 @@ function buildTablePageHTML(
   tableBgUrl: string,
   pageIndex: number,
   qrDataUrls: Map<string, string>,
-  renderTarget: 'preview' | 'pdf' = 'preview'
+  renderTarget: 'preview' | 'pdf' = 'preview',
+  stationeryHeading = '',
 ): string {
   const tblSettings = settings.tableSettings;
   const tableTerm = settings.tableTerm;
@@ -735,7 +737,7 @@ function buildTablePageHTML(
   const borderWidthPx = Math.max((tblSettings.borderWidth ?? 1) * 0.6, 0.5);
   
   // تحويل mm إلى design px - نفس المعاينة بالضبط (rowHeight * 3.779)
-  const topPositionPx = tblSettings.topPosition * MM_TO_DESIGN_PX;
+  const topPositionPx = Math.max(760, tblSettings.topPosition * MM_TO_DESIGN_PX);
   const rowHeightPx = (tblSettings.rowHeight || 12) * MM_TO_DESIGN_PX;
   const headerRowHeightPx = (tblSettings.headerRowHeight || 14) * MM_TO_DESIGN_PX;
   const cellPaddingPx = tblSettings.cellPadding || 2;
@@ -1053,7 +1055,7 @@ function buildTablePageHTML(
       overflow: hidden;
       background: white;
     ">
-      <img src="${tableBgUrl}" alt="خلفية جدول اللوحات" style="
+      ${tableBgUrl ? `<img src="${tableBgUrl}" alt="خلفية جدول اللوحات" style="
         position: absolute;
         top: 0;
         left: 0;
@@ -1061,7 +1063,8 @@ function buildTablePageHTML(
         height: ${DESIGN_H}px;
         object-fit: cover;
         z-index: 1;
-      " onerror="console.warn('Failed to load table background')" />
+      " onerror="console.warn('Failed to load table background')" />` : ''}
+      ${stationeryHeading}
       
       <div style="
         position: absolute;
@@ -1099,14 +1102,50 @@ function buildTablePageHTML(
 
 // ===== MAIN PRINT FUNCTION =====
 export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Promise<string> {
-  const { settings, contractData, billboards, templateBgUrl, noStampBgUrl, tableBgUrl, noStampTableBgUrl, renderTarget = 'preview' } = options;
-  const effectiveBgUrl = noStampBgUrl || templateBgUrl;
-  const effectiveTableBgUrl = noStampTableBgUrl || tableBgUrl;
+  const { contractData, billboards, templateBgUrl, noStampBgUrl, tableBgUrl, noStampTableBgUrl, letterhead, renderTarget = 'preview' } = options;
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const originalSettings = options.settings;
+  const configuredParty = originalSettings.firstPartyData;
+  const configuredCompany = (configuredParty?.companyName || '').trim();
+  const isGoldenKnight = !!letterhead && isGoldenKnightLetterhead(letterhead);
+  const sameContractCompany = !!letterhead && (configuredCompany === letterhead.name.trim() || (!configuredCompany && isGoldenKnight));
+  const brandColor = normalizeTemplateColor(letterhead?.brand_color);
+  const secondaryColor = normalizeTemplateColor(letterhead?.secondary_color, '#191919');
+  const settings: PageSectionSettings = letterhead ? {
+    ...originalSettings,
+    firstPartyData: {
+      companyName: letterhead.name,
+      address: letterhead.addresses.find(address => address.trim()) || '',
+      representative: [letterhead.signer_name, letterhead.signer_title].filter(Boolean).join('، ')
+        || (sameContractCompany ? configuredParty?.representative || '' : ''),
+    },
+    tableSettings: {
+      ...originalSettings.tableSettings,
+      headerBgColor: secondaryColor,
+      headerTextColor: isColorLight(secondaryColor) !== isColorLight(brandColor)
+        ? brandColor : isColorLight(secondaryColor) ? '#171717' : '#ffffff',
+      highlightedColumnBgColor: brandColor,
+      highlightedColumnTextColor: isColorLight(brandColor) ? '#171717' : '#ffffff',
+    },
+    ...(originalSettings.termsGoldLine
+      ? { termsGoldLine: { ...originalSettings.termsGoldLine, color: brandColor } } : {}),
+  } : originalSettings;
+
   await ensureTermFontsLoaded();
-  const embeddedBgUrl = await rasterizeSvgToDataUrl(effectiveBgUrl);
-  const embeddedTableBgUrl = await rasterizeSvgToDataUrl(effectiveTableBgUrl);
+  const svgAssets = async (url?: string | null) => url && renderTarget === 'pdf' ? embedAssetForPdf(url) : url || '';
+  const [embeddedBgUrl, embeddedTableBgUrl, logo, watermark, stamp, signature] = await Promise.all([
+    letterhead ? '' : rasterizeSvgToDataUrl(noStampBgUrl || templateBgUrl),
+    letterhead ? '' : rasterizeSvgToDataUrl(noStampTableBgUrl || tableBgUrl),
+    letterhead ? svgAssets(letterhead.logo_url) : '',
+    letterhead && letterhead.show_watermark && !isGoldenKnight ? svgAssets(letterhead.watermark_url) : '',
+    options.showCompanyStamp !== false ? svgAssets(letterhead?.stamp_url) : '',
+    options.showCompanySignature !== false ? svgAssets(letterhead?.signature_url) : '',
+  ]);
+  const branding = letterhead
+    ? renderContractLetterhead({ ...letterhead, logo_url: logo, watermark_url: watermark }, origin, DESIGN_W, DESIGN_H)
+    : undefined;
   const companyStamp = companyStampPosition(settings.companyStamp);
-  const showCompanyStamp = (options.showCompanyStamp ?? !options.noStampBgUrl) && companyStamp.visible;
+  const showCompanyStamp = companyStamp.visible && !!stamp;
 
 
   const rowsPerPage = settings.tableSettings.maxRows || 12;
@@ -1127,8 +1166,15 @@ export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Pr
   }
   
   // Build first page
-  const { svg: firstPageSVG } = buildFirstPageSVG(options);
-  const { bankAccounts } = await fetchInvoiceExtras();
+  const { svg: firstPageSVG } = buildFirstPageSVG({ ...options, settings });
+  const { bankAccounts } = !letterhead || sameContractCompany ? await fetchInvoiceExtras() : { bankAccounts: [] };
+  const customHeading = options.documentLabels?.heading?.trim();
+  const headingLines = customHeading ? customHeading.split(/\n+/).slice(0, 2)
+    : contractData.isOffer ? ['عرض سعر'] : contractData.amendmentNumber
+      ? ['ملحق عقد', 'مساحة إعلانية'] : ['عقد استئجار', 'مساحة إعلانية'];
+  const stationeryHeading = settings.header.visible ? `<h2 class="contract-stationery-heading" dir="rtl" style="--heading-accent:${brandColor}">
+    ${headingLines.map(line => `<span>${escapeSvgText(line)}</span>`).join('')}
+  </h2>` : '';
   const firstPageHTML = `
     <div class="contract-preview-container" style="
       position: relative;
@@ -1137,7 +1183,7 @@ export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Pr
       overflow: hidden;
       background: white;
     ">
-      <img src="${embeddedBgUrl}" alt="قالب العقد" crossorigin="anonymous" referrerpolicy="no-referrer" style="
+      ${embeddedBgUrl ? `<img src="${embeddedBgUrl}" alt="قالب العقد" crossorigin="anonymous" referrerpolicy="no-referrer" style="
         position: absolute;
         inset: 0;
         width: 100%;
@@ -1145,7 +1191,8 @@ export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Pr
         object-fit: cover;
         z-index: 0;
         display: block;
-      " />
+      " />` : ''}
+      ${stationeryHeading}
       ${firstPageSVG}
 
       ${renderContractBankAccount(bankAccounts)}
@@ -1164,22 +1211,50 @@ export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Pr
   const tablePages = billboardPages
     .filter(pageBillboards => pageBillboards.length > 0)
     .map((pageBillboards, pageIndex) => 
-      buildTablePageHTML(pageBillboards, settings, embeddedTableBgUrl, pageIndex, qrDataUrls, renderTarget)
+      buildTablePageHTML(pageBillboards, settings, embeddedTableBgUrl, pageIndex, qrDataUrls, renderTarget, stationeryHeading)
     );
   
-  // Apply the same selected stamps to every designed page, including amendments.
-  const pageStamps = `
-    <div class="contract-page-stamps" style="position:absolute;inset:0;pointer-events:none;z-index:30;">
-      ${showCompanyStamp ? `<img data-company-stamp="true" src="${companyStampImage}" alt="ختم الشركة" style="position:absolute;left:${companyStamp.x}px;top:${companyStamp.y}px;width:${companyStamp.width}px;height:${companyStamp.width}px;object-fit:contain;z-index:2;" />` : ''}
-      <svg width="2480" height="3508" viewBox="0 0 2480 3508" style="position:absolute;inset:0;width:100%;height:100%;overflow:visible;">${renderCustomerStamp(contractData.customerStamp, contractData.isOffer)}</svg>
-    </div>`;
+  const signingTop = 3038;
+  const signingHeight = 330;
+  const signatureWidth = 315;
+  const signatureHeight = 140;
+  const signatureBaseline = signingTop + signingHeight / 2 + 44;
+  const signingSeed = [contractData.contractNumber, contractData.yearlyCode, contractData.amendmentNumber].join('|');
+  const companyMark = correspondenceSigningPlacement(`${signingSeed}|company`);
+  const customerMark = correspondenceSigningPlacement(`${signingSeed}|customer`);
+  const stampSizeMm = 25;
+  const stampWidth = stampSizeMm * DESIGN_W / A4_WIDTH_MM;
+  const stampPosition = (centerX: number, mark: typeof companyMark) => {
+    const x = Math.round(centerX + mark.stampDx / 2 - stampWidth / 2);
+    const y = Math.round(signingTop + (signingHeight - stampWidth) / 2 + (mark.stampDy - 2) / 2);
+    return { x, y, width: stampWidth, rotation: (mark.stampRot * .29).toFixed(1) };
+  };
+  const companySeal = stampPosition(1744, companyMark);
+  const customerStampPosition = stampPosition(486, customerMark);
+  const customerStamp = renderCustomerStamp(contractData.customerStamp, contractData.isOffer, customerStampPosition);
+  const signatureX = companySeal.x + 56 - signatureWidth;
+  const firstPartyLabel = options.documentLabels?.firstParty?.trim() || (contractData.isOffer ? 'الشركة' : 'الطرف الأول');
+  const secondPartyLabel = options.documentLabels?.secondParty?.trim() || 'الطرف الثاني';
+  const pageSeals = `<div class="contract-page-stamps" style="position:absolute;inset:0;pointer-events:none;z-index:30;">
+    <div class="contract-signing" dir="rtl" style="top:${signingTop}px;height:${signingHeight}px;">
+      <div data-contract-party="first"><strong>${escapeSvgText(firstPartyLabel)}</strong></div>
+      ${contractData.isOffer ? '' : `<div data-contract-party="second"><strong>${escapeSvgText(secondPartyLabel)}</strong></div>`}
+    </div>
+    ${showCompanyStamp ? `<img class="contract-stamp-ink" data-company-stamp="true" data-contract-ink data-stamp-mm="${stampSizeMm}" src="${escapeSvgText(stamp)}" alt="ختم الشركة" style="position:absolute;left:${companySeal.x}px;top:${companySeal.y}px;width:${companySeal.width}px;height:${companySeal.width}px;object-fit:contain;transform:rotate(${companySeal.rotation}deg);" />` : ''}
+    ${customerStamp ? `<svg class="contract-stamp-ink" data-contract-ink data-stamp-mm="${stampSizeMm}" viewBox="0 0 ${DESIGN_W} ${DESIGN_H}" style="position:absolute;inset:0;width:100%;height:100%;"><g transform="rotate(${customerStampPosition.rotation} ${customerStampPosition.x + customerStampPosition.width / 2} ${customerStampPosition.y + customerStampPosition.width / 2})">${customerStamp}</g></svg>` : ''}
+    ${signature ? `<img class="contract-signature-ink" data-company-signature="true" data-contract-ink src="${escapeSvgText(signature)}" alt="توقيع الشركة" style="position:absolute;left:${signatureX + Math.round(companyMark.sigDx)}px;top:${signatureBaseline - signatureHeight + 18 + Math.round(companyMark.sigDy * 4)}px;width:${signatureWidth}px;height:${signatureHeight}px;object-fit:contain;object-position:right bottom;transform:rotate(${companyMark.sigRot.toFixed(1)}deg);" />` : ''}
+  </div>`;
   const amendmentPages = options.printAllAmendments
-    ? buildFormalAmendmentPages(options.amendmentHistory || [], embeddedTableBgUrl, contractData.contractNumber, options.currencyInfo.symbol)
+    ? buildFormalAmendmentPages(options.amendmentHistory || [], embeddedTableBgUrl, contractData.contractNumber, options.currencyInfo.symbol, { includeSigningFields: false })
     : buildAmendmentHistoryPages(options.amendmentHistory || [], embeddedTableBgUrl, contractData.contractNumber);
-  const designedPages = `<div class="print-page">${firstPageHTML}</div>`
+  const designedPages = `<div class="print-page contract-first-page">${firstPageHTML}</div>`
     + tablePages.map((page, idx) => `<div class="print-page${idx === tablePages.length - 1 ? ' last-table-page' : ''}">${page}</div>`).join('')
     + amendmentPages;
-  const stampedPages = designedPages.replace(/<div class="contract-preview-container"[^>]*>/g, opening => opening + pageStamps);
+  let pageIndex = 0;
+  const stampedPages = designedPages.replace(/<div class="contract-preview-container"[^>]*>/g, opening => {
+    const isFirstPage = pageIndex++ === 0;
+    return opening + (branding?.renderPage(isFirstPage) || '') + pageSeals;
+  });
 
   // Collect styles from page
   const stylesHtml = typeof document !== 'undefined' 
@@ -1187,8 +1262,6 @@ export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Pr
         .map((n) => (n as HTMLElement).outerHTML)
         .join('\n')
     : '';
-  
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
   
   // تحويل A4 إلى px - استخدام قيمة ثابتة مضروبة في 1.5 كما طلب المستخدم
   const a4WidthPx = (210 / 25.4) * 96;
@@ -1222,8 +1295,35 @@ export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Pr
       <base href="${origin}/" />
       <title>${escapeSvgText(titleText)}</title>
       ${stylesHtml}
+      ${branding?.head || ''}
       <style>
         :root { --print-scale: ${printScale}; }
+        .contract-stationery-heading {
+          position:absolute; z-index:5; top:252px; right:145px; width:545px; margin:0;
+          display:flex; flex-direction:column; align-items:center; gap:30px;
+          color:#171717; font-size:84px; font-weight:700; line-height:1.25;
+        }
+        .contract-stationery-heading span {
+          position:relative; isolation:isolate; max-width:100%; overflow:hidden;
+          text-overflow:ellipsis; white-space:nowrap;
+        }
+        .contract-stationery-heading span::after {
+          content:''; position:absolute; left:0; right:0; bottom:16px;
+          height:12px; background:var(--heading-accent); z-index:-1;
+        }
+        .contract-signing {
+          position:absolute; left:166px; right:161px;
+          display:grid; grid-template-columns:repeat(2, minmax(0, 1fr));
+          border:4px solid #292628; border-radius:0 0 60px 60px; color:#171717;
+        }
+        .contract-signing > div {
+          display:flex; align-items:start; padding:20px 65px 0 0;
+          font-size:39px; font-weight:700; line-height:1.45;
+        }
+        .contract-signing [data-contract-party="second"] { padding-right:95px; }
+        .contract-signing strong { max-width:290px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .contract-stamp-ink { mix-blend-mode:multiply; opacity:.92; }
+        .contract-signature-ink { mix-blend-mode:multiply; filter:contrast(1.5) saturate(1.2); transform-origin:center bottom; }
 
         /* ===== منع Chrome من إضافة --print-scale داخلي ===== */
         @page { 
@@ -1404,6 +1504,23 @@ export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Pr
             margin: 20px auto;
             box-shadow: 0 2px 10px rgba(0,0,0,0.2);
           }
+          ${renderTarget === 'preview' ? `
+          @supports (transform: scale(calc(100vw / 2480px))) {
+            html, body {
+              width: 100% !important;
+              max-width: 100% !important;
+              min-width: 0 !important;
+            }
+            .print-page {
+              width: min(210mm, 100vw) !important;
+              min-width: 0 !important;
+              height: calc(min(210mm, 100vw) * 297 / 210) !important;
+              min-height: 0 !important;
+            }
+            .print-page .contract-preview-container {
+              transform: scale(calc(min(210mm, 100vw) / ${DESIGN_W}px)) !important;
+            }
+          }` : ''}
         }
 
         /* ضمان ظهور الألوان والخلفيات في الطباعة */
@@ -1529,7 +1646,7 @@ export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Pr
       </style>
       <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700&display=swap" rel="stylesheet">
     </head>
-    <body data-keep-print-colors="true">
+    <body data-keep-print-colors="true" data-contract-document="true">
       ${stampedPages}
       <script>
         function setDynamicPrintScale() {

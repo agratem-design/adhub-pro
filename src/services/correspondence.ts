@@ -2,6 +2,8 @@ import { supabase } from '@/integrations/supabase/client';
 import frameSvg from '@/assets/letterhead/letterhead-frame.svg?raw';
 import logoSvg from '@/assets/letterhead/letterhead-logo.svg?raw';
 import watermarkSvg from '@/assets/letterhead/letterhead-watermark.svg?raw';
+import goldenKnightCorner from '@/assets/letterhead/golden-knight-contract-corner.svg?inline';
+import goldenKnightLogo from '@/assets/letterhead/golden-knight-contract-logo.svg?inline';
 import { isClassicTemplate, normalizeTemplateColor, templateFooterBand, templateFrameSvg } from '@/services/letterheadTemplates';
 
 export interface LetterheadCompany {
@@ -95,6 +97,19 @@ export async function loadCompanies(): Promise<LetterheadCompany[]> {
     for (const r of rows || []) extras.set(String(r.setting_key).slice(TEMPLATE_KEY.length), parseExtras(r.setting_value));
   } catch { /* القالب الكلاسيكي عند تعذّر القراءة */ }
   return (data || []).map((c: any) => ({ ...c, ...(extras.get(c.id) || parseExtras(null)), addresses: c.addresses || [], phones: c.phones || [] }));
+}
+
+export const letterheadCompaniesQuery = {
+  queryKey: ['letterhead-companies'] as const,
+  queryFn: loadCompanies,
+};
+
+export function defaultLetterheadCompany(companies: LetterheadCompany[]) {
+  return companies.find(company => company.is_default) || companies[0];
+}
+
+export function isGoldenKnightLetterhead(company: Pick<LetterheadCompany, 'name' | 'name_en'>) {
+  return /الفارس\s+الذهبي|golden\s+knight/i.test(`${company.name} ${company.name_en || ''}`);
 }
 
 /** إعدادات الترويسة الإضافية تُحفظ JSON في system_settings (لا تحتاج أعمدة جديدة) */
@@ -221,6 +236,18 @@ function seededRandom(seed: string): () => number {
     h ^= h >>> 16;
     return (h >>> 0) / 4294967296;
   };
+}
+
+export function correspondenceSigningPlacement(seed: string) {
+  const rnd = seededRandom(seed);
+  const stampSide = rnd() < 0.7 ? 1 : -1;                       // غالباً يمين التوقيع (جهة النص)
+  const stampRot = (rnd() < 0.5 ? -1 : 1) * (5 + rnd() * 9);    // 5°–14° يميناً أو يساراً
+  const stampDx = stampSide * (26 + rnd() * 16);                // 26–42pt جانب منتصف التوقيع
+  const stampDy = rnd() * 4;                                    // 0…+4pt: لا يرتفع فوق سطر التوقيع
+  const sigRot = -3 + rnd() * 4;                                // -3°…+1° (اليد تميل للأعلى قليلاً)
+  const sigDx = -stampSide * (2 + rnd() * 4);                   // التوقيع يبتعد قليلاً عن الختم ويبقى على النقاط
+  const sigDy = (rnd() * 2 - 1) * 1.5;
+  return { stampRot, stampDx, stampDy, sigRot, sigDx, sigDy };
 }
 
 /* ---------- تلوين القالب بلون الشركة ---------- */
@@ -617,6 +644,132 @@ function footerContact(color: string, phones: string[], email: string, addresses
   return `<div class="foot${band ? ' on-band' : ''}" style="left:${fb.left}pt;width:${fb.right - fb.left}pt;top:${fb.top}pt;height:${fb.bottom - fb.top}pt;font-size:${fs}pt;line-height:${lh.toFixed(2)}pt">${cells}</div>`;
 }
 
+function letterheadIdentity(company: LetterheadCompany, logo: string) {
+  const showCompanyName = company.show_company_name !== false;
+  return (logo || showCompanyName) ? `<div class="template-identity${logo ? ' has-logo' : ''}${!showCompanyName ? ' logo-only' : ''}">
+    ${logo ? `<img src="${esc(logo)}" alt="${showCompanyName ? '' : esc(company.name)}"/>` : ''}
+    ${showCompanyName ? `<div class="identity-name">${esc(company.name)}</div>${company.name_en ? `<div class="identity-english" dir="ltr">${esc(company.name_en)}</div>` : ''}` : ''}
+  </div>` : '';
+}
+
+function letterheadWatermark(company: LetterheadCompany, url: string, useClassicArtwork: boolean) {
+  if (!company.show_watermark) return '';
+  const opacity = Math.max(0.02, Math.min(0.4, Number(company.watermark_opacity) || 0.06));
+  if (url) return `<img class="wm-img" src="${esc(url)}" alt="" style="opacity:${opacity}"/>`;
+  return useClassicArtwork ? `<div class="layer wm" style="opacity:${(opacity / 0.06).toFixed(2)}">${watermarkSvg}</div>` : '';
+}
+
+function renderLetterheadFooter(company: LetterheadCompany, color: string) {
+  const phones = (company.phones || []).map(p => String(p ?? '').trim()).filter(Boolean);
+  const addresses = (company.addresses || []).map(a => String(a ?? '').trim()).filter(Boolean);
+  return footerContact(color, phones, String(company.email ?? '').trim(), addresses, templateFooterBand(company.template, company.secondary_color));
+}
+
+function letterheadFonts(origin: string, fonts: string[]) {
+  const doran = fonts.includes('Doran')
+    ? `<style>${[['Light', 300], ['Regular', 400], ['Medium', 500], ['Bold', 700], ['ExtraBold', 800]].map(([n, w]) => `@font-face{font-family:'Doran';src:url('${origin}/Doran-${n}.otf') format('opentype');font-weight:${w};font-display:block}`).join('')}</style>`
+    : '';
+  const links = [...new Set(fonts)].filter(font => !LOCAL_FONTS.has(font)).map(font => `<link href="https://fonts.googleapis.com/css2?family=${encodeURIComponent(font).replace(/%20/g, '+')}:wght@400;500;700;800&display=swap" rel="stylesheet">`).join('');
+  return links + doran;
+}
+
+function letterheadTypography(company: LetterheadCompany) {
+  const cleanFont = (value?: string | null) => (value || '').replace(/['"\\;{}<>]/g, '').trim();
+  const font = cleanFont(company.font_family) || 'Tajawal';
+  const numFont = cleanFont(company.number_font) || font;
+  const identityFont = company.show_company_name !== false ? cleanFont(company.company_name_font) || font : font;
+  const nameSize = Number(company.company_name_size);
+  return { font, numFont, identityFont, nameSize: nameSize >= 8 && nameSize <= 32 ? nameSize : null };
+}
+
+function letterheadArtworkStyles(font: string, numFont: string, identityFont: string, nameSize: number | null, scope = '') {
+  const identityStack = [...new Set([identityFont, font, 'Tajawal'])].map(family => `'${family}'`).join(', ');
+  return `
+  ${scope} .layer { position: absolute; inset: 0; pointer-events: none; }
+  ${scope} .layer svg { width: 100%; height: 100%; display: block; }
+  ${scope} .wm-img { position: absolute; left: 50%; top: 52%; width: 150mm; max-height: 170mm; object-fit: contain; transform: translate(-50%, -50%); opacity: .06; }
+  ${scope} .logo-svg { position: absolute; left: 28pt; top: 24pt; width: 280pt; height: 96pt; }
+  ${scope} .logo-svg svg { width: 100%; height: 100%; display: block; }
+  ${scope} .logo-img { position: absolute; left: 30pt; top: 26pt; width: 276pt; height: 92pt; object-fit: contain; object-position: left center; }
+  /* Omit the classic frame's fixed metadata labels when the live fields move left. */
+  ${scope} .classic-base-without-labels { clip-path: polygon(0 0, 100% 0, 100% 4.5%, 60% 4.5%, 60% 14%, 100% 14%, 100% 100%, 0 100%); }
+  ${scope}.logo-on-right .logo-svg, ${scope}.logo-on-right .logo-img, ${scope}.logo-on-right .template-identity { left: auto; right: 28pt; }
+  ${scope}.logo-on-right .logo-img, ${scope}.logo-on-right .template-identity img { object-position: right center; }
+  ${scope}.logo-on-right .template-identity { direction: rtl; align-items: flex-start; text-align: right; }
+  ${scope} .template-identity { position: absolute; left: 28pt; top: 33pt; width: 270pt; height: 96pt; display: flex; flex-direction: column; direction: ltr; align-items: flex-start; justify-content: center; text-align: left; }
+  ${scope} .template-identity img { width: 100%; height: 52pt; min-height: 30pt; flex-shrink: 1; object-fit: contain; object-position: left center; }
+  ${scope} .template-identity.logo-only img { height: 82pt; }
+  ${scope} .identity-name { max-width: 100%; direction: rtl; font-family: ${identityStack}, sans-serif; font-size: ${nameSize ?? 21}pt; line-height: 1.24; font-weight: 800; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  ${scope} .has-logo .identity-name { font-size: ${nameSize ?? 13}pt; -webkit-line-clamp: 1; margin-top: 4pt; }
+  ${scope} .identity-english { max-width: 100%; font-family: ${identityStack}, sans-serif; color: #575157; font-size: 9.5pt; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  ${scope} .foot { position: absolute; display: flex; direction: rtl; align-items: center; font-family: '${font}', 'Tajawal', sans-serif; font-weight: 500; color: #2a2728; }
+  ${scope} .foot.on-band { color: #ffffff; font-weight: 500; }
+  ${scope} .foot .fcell { flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 7pt; }
+  ${scope} .foot .fi { flex: none; display: block; }
+  ${scope} .foot .ftxt { white-space: nowrap; overflow: hidden; text-align: right; }
+  ${scope} .foot .ftxt.ltr { direction: ltr; text-align: left; font-family: '${numFont}', '${font}', sans-serif; letter-spacing: .4pt; }
+  ${scope}.paper-designed .foot { gap: 10pt; }
+  ${scope}.paper-designed .fcell-email { flex-grow: 1.3; }
+  ${scope}.paper-designed .ftxt { white-space: normal; overflow-wrap: anywhere; }
+  ${scope}.paper-designed .ftxt.ltr { letter-spacing: 0; }
+`;
+}
+
+/** The original contract stationery with the selected correspondence company's identity. */
+export function renderContractLetterhead(company: LetterheadCompany, origin: string, width: number, height: number) {
+  const color = normalizeTemplateColor(company.brand_color);
+  const isGoldenKnight = isGoldenKnightLetterhead(company);
+  const originalGold = isGoldenKnight && color.toLowerCase() === '#d4a72c';
+  const uploadedLogo = abs(company.logo_url, origin);
+  const logo = uploadedLogo || (isGoldenKnight ? goldenKnightLogo : '');
+  const watermark = abs(company.watermark_url, origin) || uploadedLogo;
+  const showCompanyName = company.show_company_name !== false && (!logo || !isClassicTemplate(company.template));
+  const { identityFont, nameSize } = letterheadTypography(company);
+  const dividerEdge = originalGold ? '#c0a150' : color;
+  const dividerCenter = originalGold ? '#dab64a' : color;
+  const scale = width / (210 / 25.4 * 96);
+  return {
+    renderPage: (firstPage: boolean) => `<div class="contract-letterhead" data-contract-letterhead dir="rtl"
+      style="position:absolute;top:0;left:0;width:210mm;height:${height / scale}px;transform:scale(${scale});transform-origin:top left;pointer-events:none;">
+      ${isGoldenKnight ? '' : letterheadWatermark(company, watermark, false)}
+      ${isGoldenKnight ? `<img class="layer" data-golden-knight-corner src="${esc(goldenKnightCorner)}" alt="" style="width:100%;height:100%;object-fit:fill;" />` : ''}
+      <svg class="layer contract-frame" xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="7.94 0 594.76 843.12" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="contract-footer-band">
+            <stop stop-color="${originalGold ? '#fef493' : color}" stop-opacity="${originalGold ? 1 : .5}"/>
+            <stop offset="1" stop-color="${originalGold ? '#d7ac3d' : color}"/>
+          </linearGradient>
+          <linearGradient id="contract-header-divider">
+            <stop stop-color="${dividerEdge}" stop-opacity=".15"/>
+            <stop offset=".24" stop-color="${dividerEdge}"/>
+            <stop offset=".5" stop-color="${dividerCenter}"/>
+            <stop offset=".76" stop-color="${dividerEdge}"/>
+            <stop offset="1" stop-color="${dividerEdge}" stop-opacity=".15"/>
+          </linearGradient>
+        </defs>
+        <path class="contract-header-divider" d="M39.84 171.5 Q299.66 165.5 559.47 171.5 L559.47 172.5 H39.84 Z" fill="url(#contract-header-divider)"${firstPage ? ' transform="translate(0 -29)"' : ''}/>
+        <rect x="7.94" y="825.7" width="594.76" height="17.42" fill="url(#contract-footer-band)"/>
+      </svg>
+      ${letterheadIdentity({ ...company, show_company_name: showCompanyName }, logo)}
+    </div>`,
+    head: `${showCompanyName ? letterheadFonts(origin, [identityFont]) : ''}<style>
+      ${letterheadArtworkStyles('ContractDoran', 'ContractDoran', identityFont, nameSize, '.contract-letterhead')}
+      .contract-letterhead .wm-img { height:170mm; }
+      .contract-letterhead .template-identity { left:24pt; top:32pt; width:290pt; height:115pt; }
+      .contract-letterhead .template-identity img { height:73pt; }
+      .contract-letterhead .template-identity.logo-only img { height:104pt; }
+      .contract-preview-container .contract-letterhead .identity-name {
+        font-family:'${identityFont}', 'ContractDoran', sans-serif !important;
+        text-align:left; -webkit-line-clamp:2; flex-shrink:0;
+      }
+      .contract-preview-container .contract-letterhead .identity-english {
+        font-family:'Manrope', Arial, sans-serif !important;
+        font-weight:600; line-height:1.35; margin-top:2pt; flex-shrink:0;
+      }
+    </style>`,
+  };
+}
+
 /** صفحة المراسلة A4 على قالب الترويسة الرسمي — مصدر واحد للمعاينة والطباعة */
 export function renderLetterHtml(company: LetterheadCompany, letter: Letter, origin: string, opts: RenderOptions = {}): string {
   const mode = opts.mode || 'full';
@@ -627,17 +780,10 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   const classic = isClassicTemplate(company.template);
   const logoOnRight = company.logo_side === 'right';
   const classicHeaderPositions = classic && !logoOnRight;
-  const font = company.font_family || 'Tajawal';
-  const numFont = company.number_font || font;
-  const showCompanyName = company.show_company_name !== false;
-  const companyNameFont = (company.company_name_font || '').replace(/['"\\;{}<>]/g, '').trim() || font;
-  const activeIdentityFont = showCompanyName ? companyNameFont : font;
-  const parsedNameSize = Number(company.company_name_size);
-  const customNameSize = Number.isFinite(parsedNameSize) && parsedNameSize >= 8 && parsedNameSize <= 32 ? parsedNameSize : null;
+  const { font, numFont, identityFont: activeIdentityFont, nameSize: customNameSize } = letterheadTypography(company);
   const [y, mo, d] = String(letter.letter_date || '').slice(0, 10).split('-');
   const customLogo = abs(company.logo_url, origin);
   const wmUrl = abs(company.watermark_url, origin) || customLogo;
-  const wmOpacity = Math.max(0.02, Math.min(0.4, Number(company.watermark_opacity) || 0.06));
   const stamp = abs(company.stamp_url, origin);
   const sigImg = abs(company.signature_url, origin);
   const bodyHtml = opts.markup
@@ -648,26 +794,12 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   const withStamp = letter.with_stamp !== false && !!stamp;
   const withSig = letter.with_signature !== false && !!sigImg;
   const hasSign = !!(signer || signerTitle || withStamp || withSig);
-  // ميل عشوائي للختم والتوقيع — ثابت لنفس المراسلة (المعاينة = الطباعة) ويختلف بين المراسلات
-  const rnd = seededRandom(`${letter.id || ''}|${letter.reference_number || ''}|${letter.letter_date || ''}`);
-  // ميل خفيف فقط: الختم والتوقيع يبقيان متمركزين فوق سطر النقاط
-  // كما يُختم باليد: الختم مائل بوضوح ومُزاح جانباً يغطي طرف التوقيع، لا متمركزاً بدقة آلية
-  const stampSide = rnd() < 0.7 ? 1 : -1;                       // غالباً يمين التوقيع (جهة النص)
-  const stampRot = (rnd() < 0.5 ? -1 : 1) * (5 + rnd() * 9);    // 5°–14° يميناً أو يساراً
-  const stampDx = stampSide * (26 + rnd() * 16);                // 26–42pt جانب منتصف التوقيع
-  const stampDy = rnd() * 4;                                    // 0…+4pt: لا يرتفع فوق سطر التوقيع
-  const sigRot = -3 + rnd() * 4;                                // -3°…+1° (اليد تميل للأعلى قليلاً)
-  const sigDx = -stampSide * (2 + rnd() * 4);                   // التوقيع يبتعد قليلاً عن الختم ويبقى على النقاط
-  const sigDy = (rnd() * 2 - 1) * 1.5;
+  const { stampRot, stampDx, stampDy, sigRot, sigDx, sigDy } = correspondenceSigningPlacement(
+    `${letter.id || ''}|${letter.reference_number || ''}|${letter.letter_date || ''}`,
+  );
   const signVars = `--stamp-rot:${stampRot.toFixed(1)}deg;--stamp-dx:${stampDx.toFixed(1)}pt;--stamp-dy:${stampDy.toFixed(1)}pt;--sig-rot:${sigRot.toFixed(1)}deg;--sig-dx:${sigDx.toFixed(1)}pt;--sig-dy:${sigDy.toFixed(1)}pt`;
   const bodyBottom = hasSign ? BODY.bottomWithSign : BODY.bottomPlain;
-  const phones = (company.phones || []).map(p => String(p ?? '').trim()).filter(Boolean);
-  const addresses = (company.addresses || []).map(a => String(a ?? '').trim()).filter(Boolean);
-  const email = String(company.email ?? '').trim();
-  const doranFace = [font, numFont, activeIdentityFont].includes('Doran')
-    ? `<style>${[['Light', 300], ['Regular', 400], ['Medium', 500], ['Bold', 700], ['ExtraBold', 800]].map(([n, w]) => `@font-face{font-family:'Doran';src:url('${origin}/Doran-${n}.otf') format('opentype');font-weight:${w};font-display:block}`).join('')}</style>`
-    : '';
-  const fontLink = [...new Set([font, numFont, activeIdentityFont])].filter(f => !LOCAL_FONTS.has(f)).map(f => `<link href="https://fonts.googleapis.com/css2?family=${encodeURIComponent(f).replace(/%20/g, '+')}:wght@400;500;700;800&display=swap" rel="stylesheet">`).join('');
+  const fonts = letterheadFonts(origin, [font, numFont, activeIdentityFont]);
 
   const ids = headerIds(company);
   const licenseRow = ids.register ? LICENSE_CY : 104.5;
@@ -676,10 +808,7 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   const headerLbl = (cy: number, label: string) => `<div class="abs tpl-lbl" style="${box(468 - headerOffset, 567 - headerOffset, cy)}">${label}</div>`;
   const headerValue = (cy: number, value: string) => `<div class="abs template-value" style="${headerBox(cy)}">${esc(value)}</div>`;
   const classicLogo = customLogo ? `<img class="logo-img" src="${esc(customLogo)}" alt="${esc(company.name)}"/>` : `<div class="logo-svg">${logoSvg}</div>`;
-  const identity = (customLogo || showCompanyName) ? `<div class="template-identity${customLogo ? ' has-logo' : ''}${!showCompanyName ? ' logo-only' : ''}">
-    ${customLogo ? `<img src="${esc(customLogo)}" alt="${showCompanyName ? '' : esc(company.name)}"/>` : ''}
-    ${showCompanyName ? `<div class="identity-name">${esc(company.name)}</div>${company.name_en ? `<div class="identity-english" dir="ltr">${esc(company.name_en)}</div>` : ''}` : ''}
-  </div>` : '';
+  const identity = letterheadIdentity(company, customLogo);
   const classicHeader = `<div class="layer">${classicFrame(color, !!ids.register)}</div>
     ${classicLogo}
     ${ids.register ? `<div class="abs meta-bg" style="${box(370, 481, 104.5)}">${esc(ids.register)}</div>` : ''}
@@ -693,9 +822,9 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
     <div class="abs template-rule" style="${headerBox(65, 1)}"></div>
     ${opts.hideReference ? '' : `<div class="abs template-rule" style="${headerBox(88, 1)}"></div>`}`;
   const background = !showBg ? '' : `
-  ${company.show_watermark ? (wmUrl ? `<img class="wm-img" src="${esc(wmUrl)}" alt="" style="opacity:${wmOpacity}"/>` : classic ? `<div class="layer wm" style="opacity:${(wmOpacity / 0.06).toFixed(2)}">${watermarkSvg}</div>` : '') : ''}
+  ${letterheadWatermark(company, wmUrl, classic)}
   ${classicHeaderPositions ? classicHeader : templateHeader}
-  ${footerContact(color, phones, email, addresses, templateFooterBand(company.template, company.secondary_color))}`;
+  ${renderLetterheadFooter(company, color)}`;
 
   const meta = !showText ? '' : classicHeaderPositions ? `
   <div class="abs meta" style="${box(478, 527, 58)}">${opts.yearOnlyDate ? '' : esc(d || '')}</div>
@@ -871,24 +1000,14 @@ function fitLetterText() {
   return `<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"/>
 <title>${letter.kind === 'report' ? 'تقرير' : 'مراسلة'} ${esc(letter.reference_number)}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-${fontLink}${doranFace}
+${fonts}
 <style>
   @page { size: A4; margin: 0; }
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; background: #fff; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   body { font-family: '${font}', 'Tajawal', sans-serif; color: #1f1d1e; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .paper { position: relative; width: 210mm; height: 297mm; margin: 0 auto; overflow: hidden; background: #fff; }
-  .layer { position: absolute; inset: 0; pointer-events: none; }
-  .layer svg { width: 100%; height: 100%; display: block; }
-  .wm-img { position: absolute; left: 50%; top: 52%; width: 150mm; max-height: 170mm; object-fit: contain; transform: translate(-50%, -50%); opacity: .06; }
-  .logo-svg { position: absolute; left: 28pt; top: 24pt; width: 280pt; height: 96pt; }
-  .logo-svg svg { width: 100%; height: 100%; display: block; }
-  .logo-img { position: absolute; left: 30pt; top: 26pt; width: 276pt; height: 92pt; object-fit: contain; object-position: left center; }
-  /* Omit the classic frame's fixed metadata labels when the live fields move left. */
-  .classic-base-without-labels { clip-path: polygon(0 0, 100% 0, 100% 4.5%, 60% 4.5%, 60% 14%, 100% 14%, 100% 100%, 0 100%); }
-  .logo-on-right .logo-svg, .logo-on-right .logo-img, .logo-on-right .template-identity { left: auto; right: 28pt; }
-  .logo-on-right .logo-img, .logo-on-right .template-identity img { object-position: right center; }
-  .logo-on-right .template-identity { direction: rtl; align-items: flex-start; text-align: right; }
+${letterheadArtworkStyles(font, numFont, activeIdentityFont, customNameSize)}
   .abs { position: absolute; white-space: nowrap; overflow: hidden; }
   x-n, .meta, .meta-bg, .contact { font-family: '${numFont}', '${font}', sans-serif; }
   .meta, .meta-bg { text-align: center; font-size: 11pt; font-weight: 800; letter-spacing: .4pt; direction: ltr; }
@@ -899,24 +1018,8 @@ ${fontLink}${doranFace}
   .template-date { display: grid; grid-template-columns: 24pt 10pt 24pt 10pt 36pt; justify-content: center; }
   .date-separators { color: #807b80; font-weight: 400; }
   .template-rule { background: #dddadd; }
-  .template-identity { position: absolute; left: 28pt; top: 33pt; width: 270pt; height: 96pt; display: flex; flex-direction: column; direction: ltr; align-items: flex-start; justify-content: center; text-align: left; }
-  .template-identity img { width: 100%; height: 52pt; min-height: 30pt; flex-shrink: 1; object-fit: contain; object-position: left center; }
-  .template-identity.logo-only img { height: 82pt; }
-  .identity-name { max-width: 100%; direction: rtl; font-family: '${activeIdentityFont}', '${font}', 'Tajawal', sans-serif; font-size: ${customNameSize ?? 21}pt; line-height: 1.24; font-weight: 800; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-  .has-logo .identity-name { font-size: ${customNameSize ?? 13}pt; -webkit-line-clamp: 1; margin-top: 4pt; }
-  .identity-english { max-width: 100%; font-family: '${activeIdentityFont}', '${font}', 'Tajawal', sans-serif; color: #575157; font-size: 9.5pt; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .contact { direction: ltr; text-align: left; font-size: 9.5pt; letter-spacing: .7pt; max-width: 182pt; }
   .addr { text-align: right; font-size: 9pt; line-height: 13.5pt; white-space: nowrap; max-width: 210pt; overflow: hidden; }
-  .foot { position: absolute; display: flex; direction: rtl; align-items: center; font-family: '${font}', 'Tajawal', sans-serif; font-weight: 500; color: #2a2728; }
-  .foot.on-band { color: #ffffff; font-weight: 500; }
-  .foot .fcell { flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 7pt; }
-  .foot .fi { flex: none; display: block; }
-  .foot .ftxt { white-space: nowrap; overflow: hidden; text-align: right; }
-  .foot .ftxt.ltr { direction: ltr; text-align: left; font-family: '${numFont}', '${font}', sans-serif; letter-spacing: .4pt; }
-  .paper-designed .foot { gap: 10pt; }
-  .paper-designed .fcell-email { flex-grow: 1.3; }
-  .paper-designed .ftxt { white-space: normal; overflow-wrap: anywhere; }
-  .paper-designed .ftxt.ltr { letter-spacing: 0; }
   .content { position: absolute; overflow: hidden; font-size: ${paginate ? 12.5 : 14}pt; line-height: ${paginate ? 1.68 : 1.72}; }
   .letter-body > .flow { display: flow-root; }
   .letter-body { text-align: right; }

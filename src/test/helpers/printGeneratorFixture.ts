@@ -27,8 +27,9 @@ export const tablePrintSettings = new Function(
   `const defaultColumns = ${initializer(tableSource, 'defaultColumns')}; return ${initializer(tableSource, 'defaultTablePrintSettings')}`,
 )();
 const helpers = source.slice(source.indexOf('  const parseDimensions ='), source.indexOf('  const { settings: customSettings'));
+const documentLabels = source.slice(source.indexOf('  const getInstallationOperationLabel ='), source.indexOf('  const getInstallationTitle ='));
 const generators = source.slice(source.indexOf('  const generatePrintHTML ='), source.indexOf('  const handlePrint ='));
-const generatorCode = compile(helpers + generators);
+const generatorCode = compile(helpers + documentLabels + generators);
 const factories = new Map<string, Function>();
 
 /** Exercise the actual generators while replacing only their I/O and React state. */
@@ -47,6 +48,7 @@ export function createPrintGeneratorFixture(overrides: Record<string, any> = {})
     contextType: 'installation', contextNumber: 123, adType: 'حملة تجريبية طويلة',
     customerName: 'العميل التجريبي', companyName: 'الشركة التجريبية',
     resolvedTaskAdType: '', taskName: '', taskId: null, taskIds: [],
+    taskType: 'installation', reinstallationNumber: null, resolvedReinstallationNumber: null,
     includeDesigns: true, showDesignName: false, hideCustomerName: true, hideInstallDate: true,
     hideAdType: false, hideInstalledImages: false, showInstalledImages: false,
     contractNumberMode: false,

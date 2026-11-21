@@ -69,7 +69,6 @@ import { formatFacesCountArabic, cn } from '@/lib/utils';
 import { preparePrintWindow, writePrintWindow, showPrintWindowError } from '@/utils/printWindowHelper';
 import { resolveInstallationFacesCount } from '@/lib/installationFaces';
 import { resolvePrintCardLayout, fitPrintCardText, isTemplateBackground } from '@/lib/printCardLayout';
-import { renderAllBillboardsTablePagesPreviewLike, BillboardRowData, PageSectionSettings, TableColumnSettings, DEFAULT_SECTION_SETTINGS, DEFAULT_TABLE_SETTINGS } from '@/lib/contractTableRenderer';
 import { ScrollArea } from '@/components/ui/scroll-area';
 
 export type PrintContextType = 'installation' | 'removal' | 'contract' | 'offer';
@@ -1298,17 +1297,25 @@ export function UnifiedPrintAllDialog({
   const selectAllTeams = () => setSelectedTeamIds(new Set(Object.keys(itemsByTeam)));
   const clearTeamSelection = () => setSelectedTeamIds(new Set());
 
+  const getInstallationOperationLabel = () => {
+    if (taskType !== 'reinstallation') return 'تركيب جديد';
+    const number = Number(reinstallationNumber ?? resolvedReinstallationNumber);
+    return `إعادة تركيب رقم ${number > 0 ? number : 1}`;
+  };
+
+  const getPrintDocumentLabel = () => {
+    switch (contextType) {
+      case 'installation': return `أمر ${getInstallationOperationLabel()}`;
+      case 'removal': return 'أمر إزالة إعلان';
+      case 'contract': return 'جدول لوحات العقد';
+      case 'offer': return 'جدول لوحات عرض السعر';
+      default: return 'جدول اللوحات';
+    }
+  };
+
   const getInstallationTitle = () => {
     const primaryTaskId = taskId ? String(taskId) : (taskIds && taskIds.length > 0 ? String(taskIds[0]) : '');
     const taskShortId = primaryTaskId ? (primaryTaskId.length > 8 ? primaryTaskId.slice(0, 8) : primaryTaskId) : '';
-    const isReinstall = taskType === 'reinstallation';
-    const rawNum = reinstallationNumber ?? resolvedReinstallationNumber;
-    const reinstallNum = (rawNum !== null && rawNum !== undefined && Number(rawNum) > 0)
-      ? Number(rawNum)
-      : (isReinstall ? 1 : null);
-    const taskTypeLabel = isReinstall
-      ? `إعادة تركيب رقم ${reinstallNum || 1}`
-      : 'تركيب جديد';
 
     const parts: string[] = [];
     if (!hideAdType && contextNumber) {
@@ -1321,7 +1328,7 @@ export function UnifiedPrintAllDialog({
       // رقم المهمة فقط عند تعذر معرفة اسم الفريق
       parts.push(`مهمة #${taskShortId}`);
     }
-    parts.push(taskTypeLabel);
+    parts.push(getInstallationOperationLabel());
     const rawAd = (adType || resolvedTaskAdType || taskName || '').trim();
     const cleanAd = rawAd.replace(/^نوع\s*الإعلان\s*:\s*/, '').trim();
     if (!hideAdType && cleanAd) {
@@ -1659,13 +1666,7 @@ export function UnifiedPrintAllDialog({
 
       let contractInfoText = '';
       if (contextType === 'installation') {
-        if (!hideAdType) {
-          if (cleanAdType) {
-            contractInfoText = `نوع الإعلان: ${cleanAdType}`;
-          } else if (itemContractNumber) {
-            contractInfoText = `تركيب رقم: ${itemContractNumber}`;
-          }
-        }
+        contractInfoText = [getPrintDocumentLabel(), cleanAdType ? `نوع الإعلان: ${cleanAdType}` : (!hideAdType && itemContractNumber ? `عقد رقم: ${itemContractNumber}` : '')].filter(Boolean).join(' · ');
       } else {
         const parts = [
           itemContractNumber ? `${getContextLabel()} رقم: ${itemContractNumber}` : '',
@@ -1839,7 +1840,7 @@ export function UnifiedPrintAllDialog({
 
           ${contractInfoText ? `
           <div class="absolute-field contract-number" style="top: ${layout.contractTop}mm; right: ${s.contract_number_right}; left: auto; width: 85mm; max-width: 85mm; font-size: ${s.contract_number_font_size}; font-weight: ${s.contract_number_font_weight}; color: ${s.contract_number_color}; text-align: right; overflow-wrap: anywhere; ${s.contract_number_offset_x && s.contract_number_offset_x !== '0mm' ? `margin-right: ${s.contract_number_offset_x};` : ''}">
-            ${contractInfoText ? `<div>${contractInfoText}</div>` : ''}
+            <div>${escapePrintHtml(contractInfoText)}</div>
           </div>
           ` : ''}
           ${(showPreviousAd && itemPreviousAd) || (contextType === 'installation' && customerCompanyText) ? `
@@ -2313,7 +2314,7 @@ export function UnifiedPrintAllDialog({
       { id: 'size', label: 'المقاس', enabled: true, width: '10%' },
       { id: 'faces_count', label: 'الأوجه', enabled: true, width: '5%' },
       { id: 'design_images', label: 'التصميم', enabled: Boolean(includeDesigns), width: '11%' },
-      { id: 'installed_images', label: 'صور التركيب', enabled: !hideInstalledImages, width: '11%' },
+      { id: 'installed_images', label: 'صور التركيب', enabled: contextType !== 'removal' && !hideInstalledImages, width: '11%' },
       { id: 'installation_date', label: 'تاريخ التركيب', enabled: !hideInstallDate, width: '8%' },
       { id: 'qr_code', label: 'QR', enabled: Boolean(s.show_qr_code), width: '6%' },
     ].filter(c => c.enabled);
@@ -2365,7 +2366,10 @@ export function UnifiedPrintAllDialog({
     const pages: string[] = [];
     const rowHeightMm = Math.max(10, parseFloat(s.row_height || '60px') * ((s.row_height || '').endsWith('mm') ? 1 : 25.4 / 96));
     const pageHeightMm = s.page_orientation === 'landscape' ? 210 : 297;
-    const availableTableHeight = pageHeightMm - 2 * parseFloat(s.page_margin || '8mm') - parseFloat(s.table_top_margin || '10mm') - 22;
+    const isGoldenStationery = /(?:^|\/)bgc[12](?:not)?\.svg(?:[?#]|$)/i.test(activeBgUrl);
+    const headerHeightMm = isGoldenStationery ? (s.page_orientation === 'landscape' ? 32 : 46) : 0;
+    const contentTopMm = Math.max(parseFloat(s.table_top_margin || '10mm'), headerHeightMm);
+    const availableTableHeight = pageHeightMm - 2 * parseFloat(s.page_margin || '8mm') - contentTopMm - 31;
     const rowsPerPage = Math.max(1, Math.min(s.rows_per_page || 11, Math.floor(availableTableHeight / rowHeightMm)));
 
     // ───── البطاقات المبسطة: عدة لوحات في الصفحة بشكل بطاقات ─────
@@ -2601,7 +2605,7 @@ export function UnifiedPrintAllDialog({
 
     const isLandscape = s.page_orientation === 'landscape';
     const pageMargin = s.page_margin || '8mm';
-    const tableTopMargin = s.table_top_margin || '10mm';
+    const tableTopMargin = isGoldenStationery ? `max(${s.table_top_margin || '10mm'}, ${headerHeightMm}mm)` : s.table_top_margin || '10mm';
     const rowHeight = s.row_height || '60px';
     const baseUrl = window.location.origin;
 
@@ -2643,6 +2647,8 @@ export function UnifiedPrintAllDialog({
             background-size: 100% 100%; background-repeat: no-repeat; z-index: 0;
           }
           .page-content { position: relative; z-index: 1; padding-top: ${tableTopMargin}; }
+          .operation-print-heading { margin:0 0 2mm; font-size:15px; font-weight:800; color:#171717; }
+          .operation-print-heading.on-stationery { position:absolute; right:0; top:${isLandscape ? '10mm' : '16mm'}; max-width:44%; margin:0; font-size:18px; }
           .info-bar { margin-bottom: 8px; padding: 6px 10px; background: ${s.header_bg_color}; display: inline-block; }
           .info-bar span { font-size: 10px; color: ${s.header_text_color}; font-weight: 700; }
           table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-bottom: 10px; font-size: ${s.row_font_size}; background: #fff; }
@@ -2703,7 +2709,10 @@ export function UnifiedPrintAllDialog({
         ${pages.map((pageContent) => `
           <div class="page" data-print-page>
             <div class="page-background"></div>
-            <div class="page-content">${pageContent}</div>
+            <div class="page-content">
+              <h1 class="operation-print-heading${isGoldenStationery ? ' on-stationery' : ''}">${escapePrintHtml(getPrintDocumentLabel())}</h1>
+              ${pageContent}
+            </div>
           </div>
         `).join('\n')}
       </body>

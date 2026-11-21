@@ -7,10 +7,10 @@ import { Button } from '@/components/ui/button';
 import * as UIDialog from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
-import { Printer, X, Download, Eye, Send } from 'lucide-react';
+import { ChevronDown, LoaderCircle, Printer } from 'lucide-react';
 import browserPdf from '@/lib/browserPdf';
 import { useSendWhatsApp } from '@/hooks/useSendWhatsApp';
-import { useContractTemplateSettings, DEFAULT_SECTION_SETTINGS } from '@/hooks/useContractTemplateSettings';
+import { useContractTemplateSettings, DEFAULT_SECTION_SETTINGS, contractTermsHorizontalLayout } from '@/hooks/useContractTemplateSettings';
 import { ContractPDFPreview } from '@/components/contracts/ContractPDFPreview';
 import { ContractPDFSummary } from '@/components/contracts/ContractPDFSummary';
 import { ContractPDFActions } from '@/components/contracts/ContractPDFActions';
@@ -36,6 +36,9 @@ import { getBillboardDimensions } from '@/lib/billboardDimensions';
 import { usePricingDurations } from '@/hooks/usePricingDurations';
 import { getContractDurationName, replaceDurationVariable } from '@/utils/pricingDuration';
 import { extractCustomerStamp, renderCustomerStamp } from '@/lib/customerStamp';
+import { useQuery } from '@tanstack/react-query';
+import { defaultLetterheadCompany, letterheadCompaniesQuery } from '@/services/correspondence';
+import { normalizeTemplateColor } from '@/services/letterheadTemplates';
 
 interface ContractPDFDialogProps {
   open: boolean;
@@ -304,11 +307,18 @@ export default function ContractPDFDialog(props: ContractPDFDialogProps) {
   const [loadingBundle, setLoadingBundle] = useState(false);
   const [history, setHistory] = useState<ContractAmendment[]>([]);
   const [printChoice, setPrintChoice] = useState('latest');
+  const [printIdentity, setPrintIdentity] = useState({
+    companyId: '', withStamp: true, withSignature: true, withCustomerStamp: true,
+  });
   const [retry, setRetry] = useState(0);
   const isSnapshot = props.contract?._document_snapshot === true;
   const isOffer = !props.contract?.Contract_Number || props.contract?.is_offer || props.contract?.offer_number;
   useEffect(() => {
-    if (!props.open) { setResolved(null); setBundle(null); setHistory([]); setPrintChoice('latest'); setFailed(false); return; }
+    if (!props.open) {
+      setResolved(null); setBundle(null); setHistory([]); setPrintChoice('latest'); setFailed(false);
+      setPrintIdentity({ companyId: '', withStamp: true, withSignature: true, withCustomerStamp: true });
+      return;
+    }
     if (isSnapshot || isOffer) return;
     let active = true;
     setFailed(false);
@@ -357,15 +367,44 @@ export default function ContractPDFDialog(props: ContractPDFDialogProps) {
     ...(hasOriginal && amendmentNumbers.length ? [{ value: 'all', label: 'العقد الأصلي وجميع ملاحقه' }] : []),
   ];
   const document = bundle || (isSnapshot || isOffer ? props.contract : resolved?.contract);
-  return <ContractPDFDialogContent key={printChoice} {...props} printOptions={!isOffer && !isSnapshot ? printOptions : undefined} printChoice={printChoice} onChoosePrint={choosePrint} loadingBundle={loadingBundle} contract={document} liveBillboardPrices={document?._document_snapshot ? undefined : props.liveBillboardPrices} />;
+  return <ContractPDFDialogContent key={printChoice} {...props}
+    printOptions={!isOffer && !isSnapshot ? printOptions : undefined}
+    printChoice={printChoice} onChoosePrint={choosePrint} loadingBundle={loadingBundle}
+    printIdentity={printIdentity} onPrintIdentityChange={changes => setPrintIdentity(current => ({ ...current, ...changes }))}
+    contract={document} liveBillboardPrices={document?._document_snapshot ? undefined : props.liveBillboardPrices} />;
 }
 
-function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardPrices, printOptions, printChoice, onChoosePrint, loadingBundle }: ContractPDFDialogProps & { printOptions?: { value: string; label: string }[]; printChoice?: string; onChoosePrint?: (value: string) => void; loadingBundle?: boolean }) {
+interface PrintIdentity {
+  companyId: string;
+  withStamp: boolean;
+  withSignature: boolean;
+  withCustomerStamp: boolean;
+  documentLabels?: { heading?: string; firstParty?: string; secondParty?: string };
+}
+
+interface ContractPDFDialogContentProps extends ContractPDFDialogProps {
+  printOptions?: { value: string; label: string }[];
+  printChoice: string;
+  onChoosePrint: (value: string) => void;
+  loadingBundle: boolean;
+  printIdentity: PrintIdentity;
+  onPrintIdentityChange: (changes: Partial<PrintIdentity>) => void;
+}
+
+function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardPrices, printOptions, printChoice, onChoosePrint, loadingBundle, printIdentity, onPrintIdentityChange }: ContractPDFDialogContentProps) {
   const [isGenerating, setIsGenerating] = useState(false);
   const [printMode, setPrintMode] = useState<'auto' | 'manual'>('auto');
   const [useInstallationImages, setUseInstallationImages] = useState(false);
-  const [withCustomerStamp, setWithCustomerStamp] = useState(true);
-  const [withStamp, setWithStamp] = useState(true); // مع ختم افتراضياً
+  const { companyId, withStamp, withSignature, withCustomerStamp } = printIdentity;
+  const companiesQuery = useQuery(letterheadCompaniesQuery);
+  const companies = companiesQuery.data || [];
+  const company = companyId ? companies.find(item => item.id === companyId) : defaultLetterheadCompany(companies);
+  const brandingOptions = {
+    letterhead: company,
+    showCompanyStamp: withStamp,
+    showCompanySignature: withSignature,
+    documentLabels: printIdentity.documentLabels,
+  };
   const [customerData, setCustomerData] = useState<{
     name: string;
     company: string | null;
@@ -2516,8 +2555,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
               
               ${contractTerms.length > 0 ? (() => {
           let currentY = templateSettings.termsStartY;
-          const termsX = templateSettings.termsStartX;
-          const termsWidth = templateSettings.termsWidth || 2000;
+          const { left: termsLeft, width: termsWidth } = contractTermsHorizontalLayout(templateSettings.termsStartX, templateSettings.termsWidth);
           const charsPerLine = Math.floor(termsWidth / 28);
           const lineHeight = 55;
           const goldLineSettings = templateSettings.termsGoldLine || { visible: true, heightPercent: 30, color: '#D4AF37' };
@@ -2594,7 +2632,6 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
             const titleWeight = templateSettings.termsTitleWeight || 'bold';
             const contentWeight = templateSettings.termsContentWeight || 'normal';
 
-            const foX = termsX - termsWidth;
 
             // بناء خلفية الخط الذهبي خلف العنوان فقط (بنسبة ارتفاع ديناميكية)
             const heightPercent = goldLineSettings.heightPercent || 30;
@@ -2621,7 +2658,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
             // تحديث موقع البند التالي
             currentY = termY + termHeight + (templateSettings.termsSpacing || 40);
 
-            return `<foreignObject x="${foX}" y="${termY}" width="${termsWidth}" height="${termHeight + 10}" class="term-fo" data-min-h="${termHeight}" data-spacing="${templateSettings.termsSpacing || 40}" style="overflow: visible;">
+            return `<foreignObject x="${termsLeft}" y="${termY}" width="${termsWidth}" height="${termHeight + 10}" class="term-fo" data-min-h="${termHeight}" data-spacing="${templateSettings.termsSpacing || 40}" style="overflow: visible;">
               ${htmlContent}
             </foreignObject>`;
           }).join('');
@@ -2745,7 +2782,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
         billboards: sortedBillboards,
         templateBgUrl: templateBgUrl,
         noStampBgUrl: configuredNoStampBgUrl,
-        showCompanyStamp: withStamp,
+        ...brandingOptions,
         tableBgUrl: tableBgUrl,
         noStampTableBgUrl: !withStamp ? configuredNoStampTableBgUrl : undefined,
         currencyInfo: {
@@ -2866,7 +2903,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
         billboards: sortedBillboards,
         templateBgUrl: templateBgUrl,
         noStampBgUrl: configuredNoStampBgUrl,
-        showCompanyStamp: withStamp,
+        ...brandingOptions,
         tableBgUrl: tableBgUrl,
         noStampTableBgUrl: !withStamp ? configuredNoStampTableBgUrl : undefined,
         currencyInfo: {
@@ -3153,7 +3190,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
         billboards: sortedBillboards,
         templateBgUrl: templateBgUrl,
         noStampBgUrl: configuredNoStampBgUrl,
-        showCompanyStamp: withStamp,
+        ...brandingOptions,
         tableBgUrl: tableBgUrl,
         noStampTableBgUrl: !withStamp ? configuredNoStampTableBgUrl : undefined,
         currencyInfo: {
@@ -3436,7 +3473,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
         terms: unifiedTerms, billboards: sortedBillboards,
         templateBgUrl: templateBgUrl,
         noStampBgUrl: configuredNoStampBgUrl,
-        showCompanyStamp: withStamp,
+        ...brandingOptions,
         tableBgUrl: tableBgUrl,
         noStampTableBgUrl: !withStamp ? configuredNoStampTableBgUrl : undefined,
         currencyInfo: { symbol: currencyInfo.symbol, writtenName: currencyInfo.writtenName },
@@ -3668,7 +3705,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
         billboards: sortedBillboards,
         templateBgUrl: templateBgUrl,
         noStampBgUrl: configuredNoStampBgUrl,
-        showCompanyStamp: withStamp,
+        ...brandingOptions,
         tableBgUrl: tableBgUrl,
         noStampTableBgUrl: !withStamp ? configuredNoStampTableBgUrl : undefined,
         currencyInfo: {
@@ -3710,194 +3747,175 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
   const currencyInfo = getCurrencyInfo();
   const discountInfo = getDiscountInfo();
 
+  const adType = contract?.ad_type || contract?.['Ad Type'];
+  const documentLabel = contract?._print_all_amendments ? 'العقد وملاحقه' : contract?._amendment_number ? 'الملحق' : 'العقد';
+  const boardCount = contract?.billboards_count ?? sizesSummary.reduce((total, size) => total + size.count, 0);
+  const isBusy = isGenerating || loadingBundle || sendingWhatsApp;
+  const companyUnavailable = !companiesQuery.data && companiesQuery.isError;
+  const printDisabled = isBusy || companiesQuery.isPending || companyUnavailable || (!!companyId && !company);
+  const selectClass = 'min-h-10 w-full min-w-0 rounded-lg border border-input bg-background px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:opacity-60';
+
   return (
     <UIDialog.Dialog open={open} onOpenChange={onOpenChange}>
-      <UIDialog.DialogContent aria-describedby={undefined} className="max-w-2xl max-h-[70vh] overflow-hidden p-0 bg-gradient-to-br from-background via-background to-primary/5 border-primary/20">
-        <UIDialog.DialogTitle className="sr-only">{contract?._amendment_number ? `ملحق ${contract._amendment_number} للعقد` : 'عقد'} #{contract?.Contract_Number || contract?.id}</UIDialog.DialogTitle>
-        <div className="flex flex-col h-full max-h-[70vh]">
-          {/* Header */}
-          <div className="relative bg-gradient-to-r from-primary via-primary to-primary-glow p-3 text-primary-foreground">
-            <div className="relative flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-lg bg-white/20 backdrop-blur-sm flex items-center justify-center">
-                  <Printer className="h-4 w-4" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-bold">{contract?._amendment_number ? `ملحق ${contract._amendment_number} للعقد` : 'عقد'} #{contract?.Contract_Number || contract?.id}{yearlyContractCode ? ` (${yearlyContractCode})` : ''} • {contract?.['Ad Type'] || 'غير محدد'}</h2>
-                  <p className="text-xs text-primary-foreground/80">{customerData?.name || 'غير محدد'} • {contract?.billboards_count || contract?.billboard_ids?.split(',').length || 1} لوحة • {currencyInfo.name}</p>
-                </div>
-              </div>
-            </div>
-            <UIDialog.DialogClose className="absolute left-2 top-2 rounded-full w-6 h-6 flex items-center justify-center bg-white/20 backdrop-blur-sm hover:bg-white/30 transition-colors">
-              <X className="h-3.5 w-3.5" />
-              <span className="sr-only">إغلاق</span>
-            </UIDialog.DialogClose>
+      <UIDialog.DialogContent aria-describedby={undefined} className="flex max-h-[calc(100dvh-1.5rem)] max-w-4xl flex-col gap-0 p-0 sm:p-0">
+        <header className="flex shrink-0 items-start gap-3 border-b border-border bg-muted/30 px-4 py-4 pl-12 sm:px-6 sm:pl-14">
+          <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-primary/25 bg-primary/10 text-primary">
+            <Printer className="size-5" aria-hidden="true" />
           </div>
+          <div className="min-w-0 space-y-1">
+            <UIDialog.DialogTitle className="text-lg font-bold">طباعة {documentLabel} <bdi>#{contract?.Contract_Number || contract?.id}</bdi></UIDialog.DialogTitle>
+            <p className="break-words text-sm text-muted-foreground">
+              {[customerData?.name, adType, yearlyContractCode && `(${yearlyContractCode})`].filter(Boolean).join(' · ')}
+            </p>
+          </div>
+        </header>
 
-          {/* Content - Compact */}
-          <div className="flex-1 overflow-y-auto p-3 space-y-3">
-            <style>{`@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700&display=swap'); .num { font-family: 'Manrope', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial !important; font-variant-numeric: tabular-nums; font-weight:700; direction:ltr; display:inline-block; text-align:left;} .currency { font-family: 'Doran', 'Noto Sans Arabic', Arial, sans-serif !important; color:#000; font-weight:700; margin-left:6px; display:inline-block;}`}</style>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
+          <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+            <section className="min-w-0 space-y-4" aria-labelledby="contract-print-settings">
+              <h2 id="contract-print-settings" className="text-sm font-semibold">إعدادات الطباعة</h2>
+              {printOptions && (
+                <label className="block space-y-1.5 text-sm">
+                  <span className="font-medium">نسخة العقد</span>
+                  <select value={printChoice} disabled={isBusy} onChange={e => onChoosePrint(e.target.value)} className={selectClass}>
+                    {printOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                  </select>
+                </label>
+              )}
 
-            {/* Compact Summary */}
-            {isGenerating ? (
-              <div className="text-center py-8">
-                <div className="relative mx-auto w-12 h-12">
-                  <div className="absolute inset-0 rounded-full bg-primary/20 animate-ping"></div>
-                  <div className="relative w-12 h-12 rounded-full bg-gradient-to-br from-primary to-primary-glow flex items-center justify-center">
-                    <Printer className="h-5 w-5 text-primary-foreground animate-pulse" />
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="min-w-0 space-y-1.5 text-sm">
+                  <span className="font-medium">شركة المراسلات</span>
+                  <select value={company?.id || ''} disabled={isBusy || companiesQuery.isPending || !companies.length} className={selectClass}
+                    onChange={e => onPrintIdentityChange({ companyId: e.target.value, withStamp: true, withSignature: true })}>
+                    {!company && <option value="">{companiesQuery.isPending ? 'جارٍ تحميل الشركات…' : companies.length ? 'اختر شركة' : 'قالب العقد الحالي'}</option>}
+                    {companies.map(item => <option key={item.id} value={item.id}>{item.name}{item.is_default ? ' (الافتراضية)' : ''}</option>)}
+                  </select>
+                </label>
+                <div className="min-w-0 space-y-1.5 text-sm">
+                  <span className="font-medium">ألوان القالب</span>
+                  <div className="flex min-h-10 items-center gap-2 rounded-lg border border-input px-3 text-xs text-muted-foreground">
+                    {[normalizeTemplateColor(company?.brand_color), normalizeTemplateColor(company?.secondary_color, '#2b2a2e')].map((color, index) => (
+                      <span key={index} className="size-4 shrink-0 rounded-full border border-border" style={{ backgroundColor: color }} aria-hidden="true" />
+                    ))}
+                    من إعدادات المراسلات
                   </div>
                 </div>
-                <p className="text-sm font-medium mt-3 text-foreground">جاري تحضير العقد...</p>
               </div>
-            ) : (
-              <div className="space-y-3">
-                {/* Total & Duration Row */}
-                <div className="flex gap-3">
-                  <div className="flex-1 rounded-xl bg-gradient-to-br from-primary via-primary to-primary-glow p-3 text-primary-foreground">
-                    <p className="text-xs text-primary-foreground/80">المجموع</p>
-                    <div className="flex items-baseline gap-1">
-                      <span className="text-2xl font-bold" style={{ direction: 'ltr', display: 'inline-block' }}>{contractDetails.finalTotal}</span>
-                      <span className="text-sm">{currencyInfo.symbol}</span>
-                    </div>
-                  </div>
-                  {discountInfo && (
-                    <div className="flex-1 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 p-3 text-rose-700 dark:text-rose-300">
-                      <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">الخصم المطبق</p>
-                      <div className="flex items-baseline gap-1">
-                        <span className="text-2xl font-bold" style={{ direction: 'ltr', display: 'inline-block' }}>{discountInfo.display}</span>
-                        <span className="text-sm">{currencyInfo.symbol}</span>
-                      </div>
-                    </div>
-                  )}
-                  <div className="flex-1 rounded-xl bg-card border p-3">
-                    <p className="text-xs text-muted-foreground">المدة</p>
-                    <p className="text-2xl font-bold">{contractDetails.duration}</p>
-                    {contractDetails.durationDays && !contractDetails.duration.includes(contractDetails.durationDays) && (
-                      <p className="text-xs text-muted-foreground mt-0.5">{contractDetails.durationDays} يوم</p>
-                    )}
-                  </div>
+
+              {companyUnavailable && (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/35 p-2.5 text-sm" role="alert">
+                  <span>تعذر تحميل قوالب المراسلات.</span>
+                  <Button type="button" variant="outline" size="sm" onClick={() => void companiesQuery.refetch()}>إعادة المحاولة</Button>
                 </div>
+              )}
 
-                {/* Customer & Contract Info Row */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="rounded-lg bg-card border p-2.5">
-                    <p className="text-xs text-muted-foreground mb-1">العميل</p>
-                    <p className="font-medium text-sm truncate">{customerData?.name || 'غير محدد'}</p>
-                    {customerData?.phone && <p className="text-xs text-muted-foreground" dir="ltr">{customerData.phone}</p>}
-                  </div>
-                  <div className="rounded-lg bg-card border p-2.5">
-                    <p className="text-xs text-muted-foreground mb-1">الفترة</p>
-                    <p className="text-xs">{contractDetails.startDate}</p>
-                    <p className="text-xs">{contractDetails.endDate}</p>
-                  </div>
-                </div>
-
-                {/* Payments - With Dates */}
-                {paymentInstallments.length > 0 && (
-                  <div className="rounded-lg bg-card border p-2.5">
-                    <p className="text-xs text-muted-foreground mb-2">الدفعات ({paymentInstallments.length})</p>
-                    <div className="space-y-1.5">
-                      {paymentInstallments.map((p, i) => (
-                        <div key={i} className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-muted/50 text-xs">
-                          <div className="flex items-center gap-1.5">
-                            <span className="w-5 h-5 rounded-full bg-primary/10 flex items-center justify-center text-[10px] font-bold text-primary">{p.number}</span>
-                            <span className="font-medium">{p.amount} {p.currencySymbol}</span>
-                          </div>
-                          {p.dueDate && (
-                            <span className="text-muted-foreground text-[10px]">{p.dueDate}</span>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
- {/* ملخص المقاسات */}
-                {sizesSummary.length > 0 && (
-                  <div className="rounded-lg bg-gradient-to-br from-blue-50 to-indigo-50 dark:from-blue-950/30 dark:to-indigo-950/30 border border-blue-200/50 dark:border-blue-800/50 p-2.5">
-                    <p className="text-xs text-muted-foreground mb-2">المقاسات ({sizesSummary.reduce((sum, s) => sum + s.count, 0)} لوحة)</p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {sizesSummary.map((item, i) => (
-                        <span
-                          key={i}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-white dark:bg-gray-800 text-xs font-medium shadow-sm border"
-                        >
-                          <span className="text-primary font-bold">{item.count}</span>
-                          <span className="text-muted-foreground">×</span>
-                          <span dir="ltr">{item.size}</span>
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Contract Details Summary */}
-                <div className="grid grid-cols-3 gap-2">
-                  <div className="rounded-lg bg-muted/30 p-2 text-center">
-                    <p className="text-[10px] text-muted-foreground">العملة</p>
-                    <p className="text-xs font-bold">{currencyInfo.name}</p>
-                  </div>
-                  <div className="rounded-lg bg-muted/30 p-2 text-center">
-                    <p className="text-[10px] text-muted-foreground">التركيب</p>
- <p className="text-xs font-bold">{contract?.installation_enabled ? ' مشمول' : ' غير مشمول'}</p>
-                  </div>
-                  <div className="rounded-lg bg-muted/30 p-2 text-center">
-                    <p className="text-[10px] text-muted-foreground">الطباعة</p>
- <p className="text-xs font-bold">{contract?.print_cost_enabled === 'yes' ? ' مشمول' : ' غير مشمول'}</p>
-                  </div>
-                </div>
-
-                {/* Print Options - Compact */}
-                <div className="flex items-center gap-3 p-2 rounded-lg bg-muted/30">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={useInstallationImages}
-                      disabled={!!contract?._document_snapshot}
-                      onChange={(e) => setUseInstallationImages(e.target.checked)}
-                      className="w-3.5 h-3.5 text-primary focus:ring-primary rounded"
-                    />
-                    <span className="text-xs">صور التركيب الفعلية</span>
+              <fieldset className="min-w-0 rounded-xl border border-border p-3">
+                <legend className="px-1.5 text-sm font-medium">الأختام والتوقيع</legend>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="flex items-start gap-2 text-sm">
+                    <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-primary" checked={withStamp && !!company?.stamp_url}
+                      disabled={isBusy || !company?.stamp_url} onChange={e => onPrintIdentityChange({ withStamp: e.target.checked })} />
+                    <span>ختم الشركة{company && !company.stamp_url && <span className="block text-xs text-muted-foreground">غير محفوظ في المراسلات</span>}</span>
+                  </label>
+                  <label className="flex items-start gap-2 text-sm">
+                    <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-primary" checked={withSignature && !!company?.signature_url}
+                      disabled={isBusy || !company?.signature_url} onChange={e => onPrintIdentityChange({ withSignature: e.target.checked })} />
+                    <span>توقيع الشركة{company && !company.signature_url && <span className="block text-xs text-muted-foreground">غير محفوظ في المراسلات</span>}</span>
+                  </label>
+                  <label className="flex items-start gap-2 text-sm">
+                    <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-primary" checked={withCustomerStamp}
+                      disabled={isBusy} onChange={e => onPrintIdentityChange({ withCustomerStamp: e.target.checked })} />
+                    ختم العميل
+                  </label>
+                  <label className="flex items-start gap-2 text-sm">
+                    <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-primary" checked={useInstallationImages}
+                      disabled={isBusy || !!contract?._document_snapshot} onChange={e => setUseInstallationImages(e.target.checked)} />
+                    صور التركيب الفعلية
                   </label>
                 </div>
-              </div>
-            )}
-          </div>
+              </fieldset>
+              <details className="group rounded-xl border border-border px-3 py-2">
+                <summary className="flex cursor-pointer list-none items-center justify-between py-1 text-sm font-medium [&::-webkit-details-marker]:hidden">
+                  تعديل المسميات لهذه الطبعة
+                  <ChevronDown className="size-4 transition-transform group-open:rotate-180" aria-hidden="true" />
+                </summary>
+                <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                  <label className="block space-y-1 text-sm sm:col-span-2">
+                    <span>عنوان المستند</span>
+                    <textarea rows={2} maxLength={65} disabled={isBusy} className={selectClass + ' py-2'}
+                      placeholder={contract?._amendment_number ? 'ملحق عقد\nمساحة إعلانية' : 'عقد استئجار\nمساحة إعلانية'}
+                      value={printIdentity.documentLabels?.heading || ''}
+                      onChange={e => onPrintIdentityChange({ documentLabels: { ...printIdentity.documentLabels, heading: e.target.value } })} />
+                  </label>
+                  {([['firstParty', 'الطرف الأول'], ['secondParty', 'الطرف الثاني']] as const).map(([field, label]) => (
+                    <label key={field} className="block space-y-1 text-sm">
+                      <span>{label}</span>
+                      <input type="text" maxLength={28} disabled={isBusy} className={selectClass} placeholder={label} value={printIdentity.documentLabels?.[field] || ''}
+                        onChange={e => onPrintIdentityChange({ documentLabels: { ...printIdentity.documentLabels, [field]: e.target.value } })} />
+                    </label>
+                  ))}
+                </div>
+              </details>
+            </section>
 
-          {/* Footer Actions */}
-          {printOptions && onChoosePrint && <div className="px-3 py-2 border-t border-primary/20 bg-primary/5 space-y-2" dir="rtl">
-            <label htmlFor="contract-print-choice" className="text-sm font-bold text-primary">اختر النسخة للطباعة</label>
-            <select id="contract-print-choice" value={printChoice} disabled={isGenerating || loadingBundle || sendingWhatsApp} onChange={e => onChoosePrint(e.target.value)} className="w-full min-h-10 rounded-md border border-input bg-background px-3 text-sm cursor-pointer">
-              {printOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-            </select>
-            {loadingBundle && <p className="text-sm text-primary">جارٍ تجهيز النسخة المختارة…</p>}
-            {printChoice === 'all' && <p className="text-sm text-primary">الطباعة والمعاينة وPDF تشمل العقد الأصلي ثم جميع الملاحق وقيمها وتغييراتها بالترتيب.</p>}
-          </div>}
-          <ContractPDFActions
-            isGenerating={isGenerating}
-            sendingWhatsApp={sendingWhatsApp}
-            hasPhone={!!customerData?.phone}
-            printMode={printMode}
-            withCustomerStamp={withCustomerStamp}
-            onWithCustomerStampChange={setWithCustomerStamp}
-            withStamp={withStamp}
-            onWithStampChange={setWithStamp}
-            onPrintInvoice={handlePrintInvoice}
-            onPreviewInvoice={handlePreviewInvoice}
-            onDownloadInvoice={handleDownloadInvoicePDF}
-            onSendInvoiceWhatsApp={handleSendInvoiceWhatsApp}
-            onPrintContract={handleUnifiedPrint}
-            onPreviewContract={handlePreviewContract}
-            onDownloadContract={handleDownloadContractPDF}
-            onSendContractWhatsApp={handleSendContractWhatsApp}
-            documentLabel={contract?._print_all_amendments ? 'العقد وملاحقه' : contract?._amendment_number ? 'الملحق' : 'العقد'}
-            onUnifiedPrint={handleUnifiedPrint}
-            onUploadToDrive={handleUploadContractToDrive}
-          />
+            <section className="min-w-0 space-y-3 rounded-xl border border-border bg-muted/20 p-4" aria-labelledby="contract-print-summary">
+              <h2 id="contract-print-summary" className="text-sm font-semibold">ملخص {documentLabel}</h2>
+              <div className="flex flex-wrap items-end justify-between gap-2 rounded-lg border border-primary/20 bg-primary/5 p-3">
+                <div>
+                  <p className="text-xs text-muted-foreground">إجمالي العقد</p>
+                  <p className="mt-1 text-xl font-bold tabular-nums"><bdi>{contractDetails.finalTotal}</bdi> <span className="text-sm">{currencyInfo.symbol}</span></p>
+                </div>
+                {discountInfo && <p className="text-xs text-muted-foreground">خصم <bdi>{discountInfo.display}</bdi> {currencyInfo.symbol}</p>}
+              </div>
+              <dl className="space-y-2 text-sm">
+                <div className="flex flex-wrap justify-between gap-x-3 gap-y-1"><dt className="text-muted-foreground">الفترة</dt><dd><bdi>{contractDetails.startDate}</bdi> إلى <bdi>{contractDetails.endDate}</bdi></dd></div>
+                <div className="flex justify-between gap-2"><dt className="text-muted-foreground">المدة</dt><dd>{contractDetails.durationLabel || contractDetails.duration}</dd></div>
+                <div className="flex justify-between gap-2"><dt className="text-muted-foreground">اللوحات</dt><dd className="tabular-nums">{boardCount}</dd></div>
+              </dl>
+              <details className="group border-t border-border pt-2">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-1 text-sm font-medium [&::-webkit-details-marker]:hidden">
+                  الدفعات والمقاسات
+                  <ChevronDown className="size-4 transition-transform group-open:rotate-180" aria-hidden="true" />
+                </summary>
+                <div className="mt-2 space-y-3">
+                  {paymentInstallments.length > 0 && <ol className="space-y-1">
+                    {paymentInstallments.map((payment, index) => <li key={index} className="flex flex-wrap justify-between gap-x-2 rounded-md bg-background px-2 py-1.5 text-xs">
+                      <span>{payment.number}. <bdi>{payment.amount}</bdi> {payment.currencySymbol}</span>
+                      <span className="text-muted-foreground">{payment.dueDate}</span>
+                    </li>)}
+                  </ol>}
+                  {sizesSummary.length > 0 && <div className="flex flex-wrap gap-1.5">
+                    {sizesSummary.map(size => <span key={size.size} className="rounded-md border bg-background px-2 py-1 text-xs"><bdi>{size.size}</bdi> · {size.count}</span>)}
+                  </div>}
+                  <p className="text-xs text-muted-foreground">
+                    التركيب {contract?.installation_enabled ? 'مشمول' : 'غير مشمول'} · الطباعة {contract?.print_cost_enabled === 'yes' ? 'مشمولة' : 'غير مشمولة'}
+                  </p>
+                </div>
+              </details>
+            </section>
+          </div>
         </div>
+
+        {isBusy && <div role="status" className="flex shrink-0 items-center gap-2 border-t border-border bg-primary/5 px-4 py-2 text-sm sm:px-6">
+          <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+          {loadingBundle ? 'جارٍ تحميل النسخة المختارة…' : sendingWhatsApp ? 'جارٍ الإرسال…' : 'جارٍ تجهيز المستند…'}
+        </div>}
+        <ContractPDFActions
+          documentLabel={documentLabel}
+          contractDisabled={printDisabled || !customerData}
+          invoiceDisabled={isBusy}
+          onPrintInvoice={handlePrintInvoice}
+          onPreviewInvoice={handlePreviewInvoice}
+          onDownloadInvoice={handleDownloadInvoicePDF}
+          onPrintContract={handleUnifiedPrint}
+          onPreviewContract={handlePreviewContract}
+          onDownloadContract={handleDownloadContractPDF}
+          onSendContractWhatsApp={customerData?.phone ? handleSendContractWhatsApp : undefined}
+          onUploadToDrive={handleUploadContractToDrive}
+        />
       </UIDialog.DialogContent>
 
-      {/* Preview Dialog */}
       <ContractPDFPreview
         open={previewOpen}
         onOpenChange={setPreviewOpen}

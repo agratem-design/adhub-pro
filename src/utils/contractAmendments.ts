@@ -343,7 +343,7 @@ export function buildAmendmentHistoryPages(
   for (const [pageIndex, groupEntries] of groups.entries()) {
     const rows = groupEntries.map(entry => `<tr>${[entry.number, entry.date, entry.label, entry.before, entry.after].map(value => `<td style="padding:24px 18px;border:2px solid #ccc;overflow-wrap:anywhere;vertical-align:top">${escapeDocumentText(value)}</td>`).join('')}</tr>`).join('');
     pages.push(`<div class="print-page contract-amendment-history"><div class="contract-preview-container" style="position:relative;width:2480px;height:3508px;overflow:hidden;background:transparent;direction:rtl;font-family:ContractDoran,Doran,Tajawal,sans-serif;color:#111">
-      <img src="${escapeDocumentText(background)}" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" />
+      ${background ? `<img src="${escapeDocumentText(background)}" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" />` : ''}
       <div style="position:relative;padding:650px 150px 300px"><h2 style="font-size:64px;margin:0 0 24px">سجل تعديلات العقد رقم ${escapeDocumentText(contractNumber)}</h2>
       <p style="font-size:38px;margin:0 0 40px">الأصل محفوظ، وكل ملحق يمثل نسخة العقد بعد التعديل.</p>
       <table style="width:100%;table-layout:fixed;border-collapse:collapse;font-size:34px;line-height:1.6;background:transparent"><thead><tr>${['الملحق', 'التاريخ', 'التغيير', 'قبل', 'بعد'].map(label => `<th style="padding:22px 12px;border:2px solid #ccc;background:#f5eedb">${label}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>
@@ -358,7 +358,7 @@ export function buildFormalAmendmentPages(
   background: string,
   contractNumber: string | number,
   currency: string,
-  options?: AmendmentFormatOptions,
+  options?: AmendmentFormatOptions & { includeSigningFields?: boolean },
 ): string {
   const e = escapeDocumentText;
   return [...history].filter(row => row.amendment_number > 0).sort((a, b) => a.amendment_number - b.amendment_number).map(row => {
@@ -374,7 +374,7 @@ export function buildFormalAmendmentPages(
     }
     if (group.length || !groups.length) groups.push(group);
     return groups.map((items, index) => `<div class="print-page contract-formal-amendment" data-amendment="${row.amendment_number}"><div class="contract-preview-container" style="position:relative;width:2480px;height:3508px;overflow:hidden;background:transparent;direction:rtl;font-family:ContractDoran,Doran,Tajawal,sans-serif;color:#171717">
-      <img src="${e(background)}" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" />
+      ${background ? `<img src="${e(background)}" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" />` : ''}
       <div style="position:relative;padding:600px 170px 170px;font-size:38px;line-height:1.65">
         <div style="border-bottom:5px solid #b8860b;padding-bottom:24px;margin-bottom:28px"><h1 style="font-size:58px;margin:0">${e(contractDocumentHeading(contractNumber, row.amendment_number))}</h1>
         <p style="margin:12px 0 0;font-size:32px">تاريخ تحرير الملحق: ${e(new Date(row.created_at).toLocaleDateString('ar-LY', { timeZone: 'Africa/Tripoli' }))} · صفحة ${index + 1} من ${groups.length}</p>
@@ -386,7 +386,7 @@ export function buildFormalAmendmentPages(
         <h2 style="font-size:42px;margin:20px 0">${index === 0 ? 'ثانياً: ' : ''}بيان التغييرات</h2>
         <table style="width:100%;table-layout:fixed;border-collapse:collapse;font-size:32px;line-height:1.5;background:transparent"><thead><tr>${['البند المعدّل', 'قبل التعديل', 'بعد التعديل'].map(t => `<th style="border:2px solid #ccc;background:#f5eedb;padding:18px">${t}</th>`).join('')}</tr></thead><tbody>${items.map(line => `<tr>${[line.label, line.before, line.after].map(v => `<td style="border:2px solid #ccc;padding:18px;vertical-align:top;overflow-wrap:anywhere">${e(v)}</td>`).join('')}</tr>`).join('') || '<tr><td colspan="3" style="padding:24px">تحديث بيانات العقد وفق النسخة المحفوظة.</td></tr>'}</tbody></table>
         ${index === groups.length - 1 ? `<h2 style="font-size:42px;margin:32px 0 12px">ثالثاً: استمرار أحكام العقد</h2><p style="margin:0">يُعد هذا الملحق جزءاً مكملاً للعقد الأصلي، وتبقى البنود التي لم يرد تعديلها سارية. وعند تعارض بند معدّل مع نسخة سابقة، يُعمل بالتعديل الأحدث المعتمد من الطرفين في حدود ذلك البند.</p>
-        <div style="display:flex;justify-content:space-between;border-top:2px solid #b8860b;margin-top:42px;padding-top:24px;font-size:34px"><div>الطرف الأول: الشركة<br/>الاسم: ................................<br/>التوقيع: ..............................</div><div>الطرف الثاني: الزبون<br/>الاسم: ................................<br/>التوقيع: ..............................</div></div>` : '<p style="font-size:30px">يتبع في الصفحة التالية من الملحق نفسه.</p>'}
+        ${options?.includeSigningFields === false ? '' : `<div style="display:flex;justify-content:space-between;border-top:2px solid #b8860b;margin-top:42px;padding-top:24px;font-size:34px"><div>الطرف الأول: الشركة<br/>الاسم: ................................<br/>التوقيع: ..............................</div><div>الطرف الثاني: الزبون<br/>الاسم: ................................<br/>التوقيع: ..............................</div></div>`}` : '<p style="font-size:30px">يتبع في الصفحة التالية من الملحق نفسه.</p>'}
       </div></div></div>`).join('');
   }).join('');
 }
