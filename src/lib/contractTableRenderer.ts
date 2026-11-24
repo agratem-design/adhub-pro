@@ -7,6 +7,19 @@ import { renderReplacementLabel } from '@/lib/contractReplacementLabel';
 import { PageSectionSettings, TableColumnSettings } from '@/hooks/useContractTemplateSettings';
 import { buildTableTermHtml } from '@/lib/contractTableTerm';
 import { formatLongArabicDate } from '@/lib/utils';
+import { escapeHtml } from '@/utils/escapeHtml';
+
+export function withPrintSizeColumn(columns: TableColumnSettings[]): TableColumnSettings[] {
+  if (columns.some(col => col.key === 'printSize')) return columns;
+
+  const sizeIndex = columns.findIndex(col => col.key === 'size');
+  const insertAt = sizeIndex < 0 ? columns.length : sizeIndex + 1;
+  return [
+    ...columns.slice(0, insertAt),
+    { ...columns[sizeIndex], key: 'printSize', label: 'مقاس الطباعة', visible: true, width: 8 },
+    ...columns.slice(insertAt),
+  ];
+}
 
 // SVG data URI for solid color backgrounds - ensures colors print correctly
 export function solidFillDataUri(fill: string): string {
@@ -212,16 +225,11 @@ function getCellContent(
       return row.district || '';
     case 'name':
       return row.landmark || '';
-    case 'size': {
-      const sizeStr = row.sizeHtml || row.size || '';
-      const printSizeStr = row.print_size?.trim() || '';
-      if (!printSizeStr) return sizeStr;
-      return `
-        <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; line-height:1.1;">
-          <span>${sizeStr}</span>
-          <span style="font-size:0.75em; font-weight:700; color:#444; white-space:nowrap;">طباعة: <bdi dir="ltr">${printSizeStr}</bdi></span>
-        </div>
-      `;
+    case 'size':
+      return row.sizeHtml || (row.size ? `<bdi>${escapeHtml(row.size)}</bdi>` : '');
+    case 'printSize': {
+      const printSize = row.print_size?.trim();
+      return printSize ? `<bdi dir="ltr">${escapeHtml(printSize)}</bdi>` : '—';
     }
     case 'designs':
     case 'design':
@@ -546,7 +554,7 @@ function renderBillboardsTablePagePreviewLike(options: RenderTableOptions): stri
   }
 
   const headerRow = visibleColumns.map((col) => {
-    const isHighlighted = (tblSettings.highlightedColumns || ['index']).includes(col.key);
+    const isHighlighted = !tblSettings.uniformHeaderColors && (tblSettings.highlightedColumns || ['index']).includes(col.key);
     const headerBg = isHighlighted
       ? (tblSettings.highlightedColumnBgColor || '#1a1a2e')
       : (tblSettings.headerBgColor || '#ffffff');
@@ -558,7 +566,7 @@ function renderBillboardsTablePagePreviewLike(options: RenderTableOptions): stri
     const lineHeight = col.lineHeight !== undefined ? col.lineHeight : 1.3;
 
     return `
-      <th style="
+      <th scope="col" style="
         width: ${col.width}%;
         background-color: ${headerBg};
         color: ${headerFg};
@@ -581,7 +589,7 @@ function renderBillboardsTablePagePreviewLike(options: RenderTableOptions): stri
           z-index: 0;
           pointer-events: none;
         " />
-        <span style="position: relative; z-index: 1; color: ${headerFg}; font-weight: bold;">${col.label}</span>
+        <span style="position: relative; z-index: 1; color: ${headerFg}; -webkit-text-fill-color: ${headerFg}; font-weight: inherit;">${escapeHtml(col.label)}</span>
       </th>
     `;
   }).join('');
@@ -663,7 +671,7 @@ function renderBillboardsTablePagePreviewLike(options: RenderTableOptions): stri
           border-collapse: collapse;
           width: 100%;
           border: ${borderWidthPx} solid ${tblSettings.borderColor};
-          background-color: #ffffff;
+          background-color: ${tblSettings.cellTransparent ? 'transparent' : '#ffffff'};
         ">
           <colgroup>
             ${visibleColumns.map((col) => `<col style="width: ${col.width}%;" />`).join('')}
@@ -731,14 +739,18 @@ function redistributeColumnWidths(
   const visibleColumns = columns.filter(c => c.visible);
   const hiddenColumns = columns.filter(c => !c.visible);
   
-  if (hiddenColumns.length === 0) return columns;
+  if (visibleColumns.length === 0) return columns;
+
+  const normalizeWidths = columns.some(col => col.key === 'printSize');
+  if (!normalizeWidths && hiddenColumns.length === 0) return columns;
   
   // حساب العرض المتاح للإضافة
   const totalHiddenWidth = hiddenColumns.reduce((sum, c) => sum + c.width, 0);
   const totalVisibleWidth = visibleColumns.reduce((sum, c) => sum + c.width, 0);
   
   // توزيع العرض بالتناسب على الأعمدة المرئية
-  const scaleFactor = (totalVisibleWidth + totalHiddenWidth) / totalVisibleWidth;
+  if (totalVisibleWidth <= 0) return columns;
+  const scaleFactor = (normalizeWidths ? 100 : totalVisibleWidth + totalHiddenWidth) / totalVisibleWidth;
   
   return columns.map(col => {
     if (!col.visible) return col;
@@ -759,6 +771,7 @@ export function renderAllBillboardsTablePagesPreviewLike(
 
   // فلترة الأعمدة بناءً على توفر البيانات وإعادة توزيع العرض
   const filteredColumns = filterColumnsBasedOnData(settings.tableSettings.columns, billboards);
+  if (!filteredColumns.some(col => col.visible)) return [];
   const adjustedColumns = redistributeColumnWidths(filteredColumns);
   
   // إنشاء نسخة معدلة من الإعدادات

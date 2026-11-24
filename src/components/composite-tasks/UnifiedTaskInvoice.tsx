@@ -1,5 +1,8 @@
+import { invoiceIssuerCompanyNameVisible } from '@/lib/invoiceIssuerBranding';
+import { letterheadCompaniesQuery, defaultLetterheadCompany, isGoldenKnightLetterhead } from '@/services/correspondence';
+import { commonInvoiceMeterRate, invoiceItemMeterRate } from '@/lib/invoiceMeterRates';
 import { useState, useEffect, useRef, useId, useCallback } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { VisuallyHidden } from '@radix-ui/react-visually-hidden';
 import { Button } from '@/components/ui/button';
@@ -9,7 +12,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
-import { Printer, Loader2, X, FileText, Wrench, Scissors, EyeOff, Eye, RefreshCw, AlertTriangle, Diamond, Download, Percent, MessageCircle } from 'lucide-react';
+import { Printer, Loader2, X, FileText, Wrench, Scissors, EyeOff, Eye, RefreshCw, Diamond, Download, Percent, MessageCircle } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Input } from '@/components/ui/input';
 import { saveHtmlDocAsPdf, htmlToPdfBlob } from '@/utils/pdfHelpers';
@@ -287,6 +290,13 @@ export function UnifiedTaskInvoice({
     return [...new Set(arr.map(Number).filter(Boolean))];
   });
   const [showSignatureSection, setShowSignatureSection] = useState(false);
+  const [issuerCompanyId, setIssuerCompanyId] = useState('');
+  const issuerCompaniesQuery = useQuery({ ...letterheadCompaniesQuery, enabled: open, staleTime: 0, refetchOnMount: 'always' });
+  const issuerCompanies = issuerCompaniesQuery.data || [];
+  const selectedIssuer = issuerCompanyId
+    ? issuerCompanies.find(company => company.id === issuerCompanyId)
+    : issuerCompanies.find(isGoldenKnightLetterhead) || defaultLetterheadCompany(issuerCompanies);
+
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
 
   useEffect(() => {
@@ -319,6 +329,7 @@ export function UnifiedTaskInvoice({
   const [discountTarget, setDiscountTarget] = useState<string>('all');
   const [discountReason, setDiscountReason] = useState<string>('');
   const [savingDiscount, setSavingDiscount] = useState(false);
+  const [invoiceCustomer, setInvoiceCustomer] = useState<{ name?: string; company?: string } | null>(null);
   const [adType, setAdType] = useState<string>('');
   const [contractAdTypesMap, setContractAdTypesMap] = useState<Record<number, string>>({});
 
@@ -327,6 +338,11 @@ export function UnifiedTaskInvoice({
     const loadData = async () => {
       try {
         setIsLoading(true);
+        setInvoiceCustomer(null);
+        if (task.customer_id) {
+          const { data: customer } = await supabase.from('customers').select('name, company').eq('id', task.customer_id).maybeSingle();
+          setInvoiceCustomer(customer);
+        }
         // ✅ استخراج أرقام العقود من المهام والبنود الفعلية للوحات
         const allInstallTaskIdsForContracts = allTasks.map(t => t.installation_task_id).filter(Boolean) as string[];
         const taskContractIds: number[] = [...new Set(
@@ -354,8 +370,8 @@ export function UnifiedTaskInvoice({
           });
         }
 
-        // إذا كانت المهمة تحتوي على لوحات متعددة لنفس الزبون:
-        // نكشف العقود عبر مطابقة لوحات المهمة مع حقل billboard_ids في عقود الزبون
+        // إذا كانت المهمة تحتوي على لوحات متعددة لنفس العميل:
+        // نكشف العقود عبر مطابقة لوحات المهمة مع حقل billboard_ids في عقود العميل
         if (taskContractIds.length <= 1 && allInstallTaskIdsForContracts.length > 0) {
           const { data: itemRows } = await supabase
             .from('installation_task_items')
@@ -651,7 +667,7 @@ export function UnifiedTaskInvoice({
       }
 
       // ===============================================
-      // فواتير المطبعة والقص والتركيب - تستخدم نفس منطق فاتورة الزبون
+      // فواتير المطبعة والقص والتركيب - تستخدم نفس منطق فاتورة العميل
       // لكن مع التكاليف الأساسية (company costs)
       // ===============================================
       if (invoiceType === 'print_vendor' || invoiceType === 'cutout_vendor' || invoiceType === 'installation_team') {
@@ -917,7 +933,7 @@ export function UnifiedTaskInvoice({
                 ? `${billboardSize || 'غير محدد'} (مجسم)`
                 : (billboardSize || 'غير محدد');
 
-              // ✅ جلب بيانات الموقع ونوع اللوحة (مثل فاتورة الزبون)
+              // ✅ جلب بيانات الموقع ونوع اللوحة (مثل فاتورة العميل)
               // ✅ صورة التركيب الحالية من المهمة (وليس الصورة القديمة على اللوحة)
               const billboardImage = item.installed_image_face_a_url || item.billboard?.Image_URL || '';
               const nearestLandmark = item.billboard?.Nearest_Landmark || '';
@@ -1085,7 +1101,7 @@ export function UnifiedTaskInvoice({
 
               // تسمية واضحة حسب نوع التحميل
               const costLabel = reprint.cost_type === 'printer' ? '(على المطبعة)'
-                : reprint.cost_type === 'customer' ? '(على الزبون)'
+                : reprint.cost_type === 'customer' ? '(على العميل)'
                   : reprint.cost_type === 'company' ? '(على الشركة)'
                     : reprint.cost_type === 'split' ? '(مقسّم)' : '';
 
@@ -1825,7 +1841,7 @@ export function UnifiedTaskInvoice({
           cutoutPricePerUnit = totalCutouts > 0 ? aggCustomerCutout / totalCutouts : 0;
         }
 
-        // ✅ جلب إعادات الطباعة المحملة على الزبون وإضافتها للفاتورة (جميع المهام)
+        // ✅ جلب إعادات الطباعة المحملة على العميل وإضافتها للفاتورة (جميع المهام)
         if (allPrintIds.length > 0) {
           const { data: customerReprints } = await supabase
             .from('print_reprints')
@@ -2103,6 +2119,16 @@ export function UnifiedTaskInvoice({
       --invoice-muted: ${customerText};
       --invoice-line: ${tableBorder};
     }
+    [data-invoice-print] .u-company-side {
+      align-items: center !important;
+      text-align: center !important;
+    }
+    [data-invoice-print] .u-company-name,
+    [data-invoice-print] .u-company-subtitle {
+      width: 100%;
+      text-align: center !important;
+      margin-inline: auto;
+    }
     [data-invoice-print] .u-invoice-details > div {
       display: grid;
       grid-template-columns: max-content minmax(0, 1fr);
@@ -2348,9 +2374,15 @@ export function UnifiedTaskInvoice({
     }
   `;
 
-  const buildTaskFooterHtml = () => unifiedFooterHtml({
-    ...unifiedStyles, footerText: '', showPageNumber: false,
-  }).replace('class="u-footer"', 'class="u-footer" data-task-invoice-footer');
+  const buildTaskFooterHtml = () => {
+    const message = String(unifiedStyles.footerText || '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!));
+    // Keep the closing text inside the repeated footer and its reserved space.
+    // A standalone closing paragraph can otherwise spill onto an extra page.
+    return unifiedFooterHtml({ ...unifiedStyles, footerText: '', showPageNumber: false })
+      .replace('class="u-footer"', 'class="u-footer" data-task-invoice-footer')
+      .replace('display:flex;justify-content:space-between;align-items:center;', 'display:flex;flex-direction:column;justify-content:center;align-items:center;gap:4px;')
+      .replace('<div class="u-footer-contacts">', `${message ? `<div class="invoice-footer-message" style="width:100%;text-align:center;font-size:9px;line-height:1.4;margin:0;padding:0;">${message}</div>` : ''}<div class="u-footer-contacts">`);
+  };
 
   const buildPrintableHtml = () => {
     if (!printRef.current) return '';
@@ -2493,7 +2525,7 @@ export function UnifiedTaskInvoice({
 </style>
 </head>
 <body>
-<div class="paper print-container" data-page-title="${getInvoiceTitle() || 'فاتورة المهمة'}" data-invoice-print>
+<div class="paper print-container" data-page-title="${getInvoiceTitle() || 'فاتورة'}" data-invoice-print>
   ${printContent}
 </div>
 </body>
@@ -2503,7 +2535,7 @@ export function UnifiedTaskInvoice({
   const handlePrint = () => {
     if (!printRef.current) return;
 
-    const docTitle = getInvoiceTitle() || 'فاتورة_مهمة';
+    const docTitle = getInvoiceTitle() || 'فاتورة';
     const printWindow = preparePrintWindow(docTitle);
     const html = buildPrintableHtml();
 
@@ -2531,7 +2563,7 @@ export function UnifiedTaskInvoice({
       : (Number(task.customer_cutout_cost) || 0);
 
     const itemsPrintSum = data?.items?.reduce((s, i) => s + (Number(i.printCost) || 0), 0) || 0;
-    const itemsInstallSum = data?.items?.reduce((s, i) => s + (Number(i.installCost) || 0), 0) || 0;
+    const itemsInstallSum = data?.items?.reduce((s, i) => s + (Number(i.installationCost) || 0), 0) || 0;
     const itemsCutoutSum = data?.items?.reduce((s, i) => s + (Number(i.cutoutCost) || 0), 0) || 0;
 
     const printCost = taskPrintCost > 0 ? taskPrintCost : itemsPrintSum;
@@ -2547,6 +2579,11 @@ export function UnifiedTaskInvoice({
       cutoutCost,
     };
   }, [allTasks, isGroupInvoice, task.customer_print_cost, task.customer_installation_cost, task.customer_cutout_cost, data?.items]);
+
+  const hasReinstallationOperations = allTasks.some(t => t.task_type === 'reinstallation');
+  const installationServiceLabel = hasReinstallationOperations
+    ? (allTasks.every(t => t.task_type === 'reinstallation') ? 'إعادة تركيب' : 'تركيب وإعادة تركيب')
+    : 'تركيب';
 
   const getInvoiceTitle = () => {
     const contractLabel = contractIds.length > 1
@@ -2565,7 +2602,7 @@ export function UnifiedTaskInvoice({
       const { hasPrint, hasInstall, hasCutout } = getCustomerOperationCosts();
       const services: string[] = [];
       if (hasPrint) services.push('طباعة');
-      if (hasInstall) services.push('تركيب');
+      if (hasInstall) services.push(installationServiceLabel);
       if (hasCutout) services.push('قص');
       prefix = services.length > 0 ? `فاتورة ${services.join(' و ')}` : 'فاتورة';
     } else if (invoiceType === 'print_vendor') {
@@ -2573,7 +2610,7 @@ export function UnifiedTaskInvoice({
     } else if (invoiceType === 'cutout_vendor') {
       prefix = 'فاتورة قص مجسمات';
     } else {
-      prefix = 'فاتورة تركيب';
+      prefix = `فاتورة ${installationServiceLabel}`;
     }
 
     let recipientName = customerName;
@@ -2583,8 +2620,7 @@ export function UnifiedTaskInvoice({
       recipientName = data?.teamName || 'الفرقة';
     }
 
-    const groupLabel = isGroupInvoice ? ` | ${allTasks.length} مهام` : '';
-    return `${prefix} | ${recipientName} | ${contractLabel} | ${invoiceDate} | ${facesCount} وجه | ${totalCost.toLocaleString()} د.ل${groupLabel}`;
+    return `${prefix} | ${recipientName} | ${contractLabel} | ${invoiceDate} | ${facesCount} وجه | ${totalCost.toLocaleString()} د.ل`;
   };
 
   const getInvoiceIcon = () => {
@@ -2598,8 +2634,8 @@ export function UnifiedTaskInvoice({
   };
 
   const getRecipientInfo = () => {
-    const companyName = task.customer?.company;
-    const customerName = task.customer?.name || task.customer_name;
+    const companyName = invoiceCustomer?.company || task.customer?.company;
+    const customerName = invoiceCustomer?.name || task.customer?.name || task.customer_name;
 
     switch (invoiceType) {
       case 'customer':
@@ -2615,7 +2651,7 @@ export function UnifiedTaskInvoice({
     }
   };
 
-  const primaryColor = mergedStyles?.primaryColor || individual.primaryColor || '#D4AF37';
+  const primaryColor = selectedIssuer?.brand_color || mergedStyles?.primaryColor || individual.primaryColor || '#D4AF37';
   const secondaryColor = mergedStyles?.secondaryColor || individual.secondaryColor || '#1a1a2e';
   const headerBgColor = (() => {
     const raw = mergedStyles?.headerBgColor;
@@ -2665,8 +2701,12 @@ export function UnifiedTaskInvoice({
   const customerText = mergedStyles?.customerSectionTextColor || individual.customerSectionTextColor || primaryColor;
   const customerSectionBorderColor = mergedStyles?.customerSectionBorderColor || individual.customerSectionBorderColor || primaryColor;
 
-  const logoPath = mergedStyles?.logoPath || shared.logoPath || '/logofares.svg';
-  const fullLogoUrl = /^(https?:|data:|blob:)/.test(logoPath) ? logoPath : `${window.location.origin}${logoPath}`;
+  const logoPath = selectedIssuer ? selectedIssuer.logo_url || '' : mergedStyles?.logoPath || shared.logoPath || '/logofares.svg';
+  const fullLogoUrl = !logoPath ? '' : /^(https?:|data:|blob:)/.test(logoPath) ? logoPath : `${window.location.origin}${logoPath}`;
+  if (selectedIssuer) {
+    const showIssuerName = invoiceIssuerCompanyNameVisible(selectedIssuer);
+    Object.assign(unifiedStyles, { companyName: showIssuerName ? selectedIssuer.name : '', companySubtitle: showIssuerName ? selectedIssuer.name_en || '' : '', companyAddress: selectedIssuer.addresses.join('، '), companyPhone: selectedIssuer.phones.join(' / '), companyEmail: selectedIssuer.email || '', companyTaxId: selectedIssuer.commercial_register || '', companyWebsite: '', showLogo: Boolean(logoPath), showCompanyName: showIssuerName, showCompanySubtitle: showIssuerName && Boolean(selectedIssuer.name_en), showCompanyInfo: true });
+  }
 
   // Build dynamic invoice title
   const getInvoiceTitleAr = () => {
@@ -2675,7 +2715,7 @@ export function UnifiedTaskInvoice({
       const { hasPrint, hasInstall, hasCutout } = getCustomerOperationCosts();
       const parts: string[] = [];
       if (hasPrint) parts.push('طباعة');
-      if (hasInstall) parts.push('تركيب');
+      if (hasInstall) parts.push(installationServiceLabel);
       if (hasCutout) parts.push('قص');
       base = parts.length > 0 ? `فاتورة ${parts.join(' و ')}` : 'فاتورة';
     } else if (invoiceType === 'print_vendor') {
@@ -2683,7 +2723,7 @@ export function UnifiedTaskInvoice({
     } else if (invoiceType === 'cutout_vendor') {
       base = 'فاتورة قص مجسمات';
     } else {
-      base = 'فاتورة تركيب';
+      base = `فاتورة ${installationServiceLabel}`;
     }
     return base;
   };
@@ -2691,55 +2731,14 @@ export function UnifiedTaskInvoice({
   // Force dynamic title into unified styles
   unifiedStyles.invoiceTitle = getInvoiceTitleAr();
 
-  // تحديد نوع المهمة: تركيب جديد أو إعادة تركيب - من task_type مباشرة
-  const hasReinstallation = allTasks.some(t => t.task_type === 'reinstallation');
-  const hasNewInstallation = allTasks.some(t => t.task_type !== 'reinstallation');
-
-  // أيقونة إعادة التركيب SVG inline
-  const reinstallIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:middle;margin:0 2px;"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>`;
-  // أيقونة تركيب جديد SVG inline
-  const newInstallIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:middle;margin:0 2px;"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>`;
-
-  const taskTypeLabel = hasReinstallation && hasNewInstallation
-    ? `تركيب جديد + إعادة تركيب ${reinstallIcon}`
-    : hasReinstallation
-      ? `إعادة تركيب ${reinstallIcon}`
-      : `تركيب جديد ${newInstallIcon}`;
-
-  // بناء رمز المهمة مثل re1-1114 أو re71-مجمعة
-  const buildTaskSymbol = (t: CompositeTaskWithDetails) => {
-    const prefix = t.task_type === 'reinstallation' ? 're' : 't';
-    const num = t.task_number || 0;
-    if (contractIds.length > 1) {
-      return `${prefix}${num}-مجمعة`;
-    }
-    const contractId = t.contract_id || '';
-    return `${prefix}${num}-${contractId}`;
-  };
-  const taskSymbols = allTasks.map(buildTaskSymbol);
-  const taskSymbolDisplay = taskSymbols.join(' , ');
   // Keep lengthy campaign lists out of the header and contract badges.
   const showAdType = adType.trim().length > 0;
-  const adTypeHeader = adType.trim().length > 80 ? `${adType.trim().slice(0, 78)}…` : adType.trim();
-
-  const taskTypeDetailedLabel = hasReinstallation && hasNewInstallation
-    ? `تركيب جديد + إعادة تركيب ${reinstallIcon}`
-    : hasReinstallation
-      ? (contractIds.length > 1 ? `إعادة تركيب (عدة عقود) ${reinstallIcon}` : `إعادة تركيب ${reinstallIcon}`)
-      : (contractIds.length > 1 ? `تركيب جديد (عدة عقود) ${newInstallIcon}` : `تركيب جديد ${newInstallIcon}`);
 
   const metaLinesHtml = `
     <div><span>التاريخ</span><strong>${formatDateForPrint(task.created_at, mergedStyles?.showHijriDate ?? false)}</strong></div>
-    <div><span>${contractIds.length > 1 ? 'أرقام العقود' : 'رقم العقد'}</span><strong>${contractIds.length > 1
-      ? contractIds.map(id => `#${id}`).join('، ')
-      : `#${contractIds[0] ?? task.contract_id ?? ''}`
-    }</strong></div>
-    <div><span>رمز المهمة</span><strong>${taskSymbolDisplay}</strong></div>
-    ${showAdType ? `<div><span>نوع الإعلان</span><strong>${adTypeHeader}</strong></div>` : ''}
-    <div><span>نوع العمل</span><strong>${taskTypeDetailedLabel}</strong></div>
   `;
 
-  if (isLoading) {
+  if (isLoading || issuerCompaniesQuery.isLoading) {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="max-w-4xl">
@@ -2752,8 +2751,8 @@ export function UnifiedTaskInvoice({
   }
 
   const recipient = getRecipientInfo();
-  const companyName = task.customer?.company;
-  const customerName = task.customer?.name || task.customer_name;
+  const companyName = invoiceCustomer?.company || task.customer?.company;
+  const customerName = invoiceCustomer?.name || task.customer?.name || task.customer_name;
   const overviewItems = (data?.items || []).filter(item => !item.isReprintDeduction);
   const overviewBillboardIds = new Set(
     overviewItems.map(item => item.billboardId).filter((id): id is number => Boolean(id)),
@@ -2817,7 +2816,7 @@ export function UnifiedTaskInvoice({
               </div>
             </div>
             <div className="flex w-full flex-wrap items-center gap-2 xl:w-auto xl:justify-end">
-              {/* زر التبديل بين العرض التفصيلي والمجمّع - لفاتورة الزبون فقط */}
+              {/* زر التبديل بين العرض التفصيلي والمجمّع - لفاتورة العميل فقط */}
               {invoiceType === 'customer' && (
                 <>
                   <div className="flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-border/35 bg-background/60 px-2.5">
@@ -2918,11 +2917,21 @@ export function UnifiedTaskInvoice({
                     onCheckedChange={setShowTasksBreakdown}
                   />
                   <Label htmlFor={`${controlId}-showTasksBreakdown`} className="text-foreground text-xs sm:text-sm cursor-pointer">
-                    <span className="hidden sm:inline">تفصيل المهام</span>
+                    <span className="hidden sm:inline">تفاصيل الأعمال</span>
                     <span className="sm:hidden">التفصيل</span>
                   </Label>
                 </div>
               )}
+              <div className="flex min-w-[200px] items-center gap-2">
+                <Label htmlFor={`${controlId}-issuer-company`} className="shrink-0 text-xs">الشركة المصدرة</Label>
+                <Select value={selectedIssuer?.id || ''} onValueChange={setIssuerCompanyId} disabled={issuerCompaniesQuery.isLoading || issuerCompanies.length === 0}>
+                  <SelectTrigger id={`${controlId}-issuer-company`} className="h-10 cursor-pointer rounded-xl transition-all duration-200 hover:border-primary"><SelectValue placeholder={issuerCompaniesQuery.isLoading ? 'جارٍ تحميل الشركات' : 'اختر الشركة'} /></SelectTrigger>
+                  <SelectContent>{issuerCompanies.map(company => <SelectItem key={company.id} value={company.id} className="cursor-pointer">{company.name}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+              {showSignatureSection && selectedIssuer && (!selectedIssuer.stamp_url || !selectedIssuer.signature_url) && <span className="text-xs text-muted-foreground">{!selectedIssuer.stamp_url && !selectedIssuer.signature_url ? 'الختم والتوقيع غير مضافين' : !selectedIssuer.stamp_url ? 'الختم غير مضاف' : 'التوقيع غير مضاف'} في قالب الشركة المختارة.</span>}
+              {issuerCompaniesQuery.isError && <span className="text-xs text-destructive">تعذر تحميل قوالب المراسلة</span>}
+              {showSignatureSection && !issuerCompaniesQuery.isLoading && !selectedIssuer && <span className="text-xs text-muted-foreground">أضف بيانات الشركة في قوالب المراسلة لتظهر أصول الختم والتوقيع.</span>}
               {/* زر إظهار/إخفاء الختم والتوقيع - لجميع أنواع الفواتير */}
               <div className="flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-border/35 bg-background/60 px-2.5">
                 <Switch
@@ -3168,9 +3177,9 @@ export function UnifiedTaskInvoice({
                   <div className="invoice-recipient-label" style={{ color: customerText }}>{recipient.label}</div>
                   <div className="invoice-recipient-name">{recipient.name}</div>
                   {invoiceType === 'customer' && customerName && companyName && customerName !== companyName && (
-                    <div className="invoice-recipient-subtitle">الزبون: {customerName}</div>
+                    <div className="invoice-recipient-subtitle">العميل: {customerName}</div>
                   )}
-                  {contractIds.length > 1 && (
+                  {contractIds.length > 0 && (
                     <div style={{ marginTop: '5px', display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
                       {contractIds.map(cid => (
                         <span key={cid} style={{
@@ -3182,7 +3191,7 @@ export function UnifiedTaskInvoice({
                           fontWeight: 'bold',
                           color: '#334155'
                         }}>
-                          عقد #{cid}{showAdType && contractAdTypesMap[cid] ? `: ${contractAdTypesMap[cid]}` : ''}
+                          عقد #{cid}{showAdType && (contractAdTypesMap[cid] || (contractIds.length === 1 ? adType : '')) ? `: ${contractAdTypesMap[cid] || adType}` : ''}
                         </span>
                       ))}
                     </div>
@@ -3197,28 +3206,6 @@ export function UnifiedTaskInvoice({
                   ))}
                 </div>
               </div>
-
-              {hasZeroPayableTotal && (
-                <div data-no-break style={{
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  gap: '8px',
-                  marginBottom: '12px',
-                  padding: '9px 12px',
-                  border: '1px solid #d6ac40',
-                  borderRadius: '8px',
-                  backgroundColor: '#fffbeb',
-                  color: '#78350f',
-                  fontSize: '11px',
-                  lineHeight: 1.6,
-                }}>
-                  <AlertTriangle style={{ width: '15px', height: '15px', flexShrink: 0, marginTop: '1px' }} />
-                  <div>
-                    <strong style={{ display: 'block' }}>قيمة الفاتورة صفر</strong>
-                    <span>لم تُسجّل قيمة مالية لهذه العملية. راجع التكاليف قبل اعتماد الفاتورة.</span>
-                  </div>
-                </div>
-              )}
 
               {/* ملخص المقاسات والمجسمات - لجميع أنواع الفواتير */}
               {data?.items && data.items.length > 0 && (() => {
@@ -3264,7 +3251,7 @@ export function UnifiedTaskInvoice({
                     overflow: 'visible',
                   }}>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'flex-start' }}>
-                      <span className="invoice-size-summary-title" style={{ fontSize: '11px', fontWeight: 'bold', color: '#495057', lineHeight: '1.3' }}>تفصيل سريع</span>
+                      <span className="invoice-size-summary-title" style={{ fontSize: '11px', fontWeight: 'bold', color: '#495057', lineHeight: '1.3' }}>بيان المقاسات</span>
                       {Object.entries(sizeCounts).map(([size, counts]) => (
                         <span key={size} className="invoice-size-chip" style={{
                           background: '#fff',
@@ -3293,7 +3280,7 @@ export function UnifiedTaskInvoice({
                 <strong>{displayMode === 'summary' && invoiceType === 'customer' ? 'ملخص الأعمال' : 'تفاصيل الأعمال'}</strong>
                 <span>{data?.items?.length || 0} وجه{showCosts ? ' · القيم بالدينار الليبي' : ''}</span>
               </div>
-              {/* Items Table - يظهر فقط في العرض التفصيلي أو لغير فواتير الزبون */}
+              {/* Items Table - يظهر فقط في العرض التفصيلي أو لغير فواتير العميل */}
               {(displayMode === 'detailed' || invoiceType !== 'customer') && (() => {
                 const isCustomerLike = invoiceType === 'customer' || invoiceType === 'installation_team';
                 const itemsPrintSum = (data?.items || []).reduce((s, it) => s + (it.printCost || 0), 0);
@@ -3303,26 +3290,9 @@ export function UnifiedTaskInvoice({
                 const hasInstallCost = invoiceType === 'installation_team' ? true : (itemsInstallSum > 0 || (task.customer_installation_cost || 0) > 0);
                 const hasCutoutCost = invoiceType === 'installation_team' ? false : (itemsCutoutSum > 0 || (task.customer_cutout_cost || 0) > 0);
                 const totalArea = data?.items?.reduce((sum, item) => sum + (item.area || 0), 0) || 0;
-                const pricePerMeter = data?.pricePerMeter || (() => {
-                  const printItems = data?.items?.filter(item => (item.printCost || 0) > 0) || [];
-                  const printedArea = printItems.reduce((sum, item) => sum + (item.area || 0), 0) || 0;
-                  return printedArea > 0 ? (isCustomerLike ? (task.customer_print_cost || 0) : (task.company_print_cost || 0)) / printedArea : 0;
-                })();
-                const installUnitPrice = (() => {
-                  const installItems = (data?.items || []).filter(it => (it.installationCost || 0) > 0);
-                  if (!installItems.length) return 0;
-                  const total = installItems.reduce((s, it) => s + (it.installationCost || 0), 0);
-                  return total / installItems.length;
-                })();
-                // سعر متر التركيب الفعلي = إجمالي تركيب البنود ÷ مساحتها (التسعير الافتراضي بالمتر)
-                const installPerMeter = (() => {
-                  // سعر محفوظ موحّد لكل البنود يُعرض كما هو
-                  const saved = [...new Set((data?.items || []).map((it: any) => Number(it.installationPricePerMeter) || 0).filter(v => v > 0))];
-                  if (saved.length === 1) return saved[0];
-                  const installItems = (data?.items || []).filter(it => (it.installationCost || 0) > 0 && (it.area || 0) > 0);
-                  const area = installItems.reduce((s, it) => s + (it.area || 0), 0);
-                  return area > 0 ? installItems.reduce((s, it) => s + (it.installationCost || 0), 0) / area : 0;
-                })();
+                const pricePerMeter = commonInvoiceMeterRate(data?.items || [], 'printCost');
+                const installPerMeter = commonInvoiceMeterRate(data?.items || [], 'installationCost');
+                const totalPerMeter = commonInvoiceMeterRate(data?.items || [], 'totalCost');
 
                 const costColumnCount = !showCosts ? 0 :
                   isCustomerLike && (invoiceType !== 'customer' || showServiceBreakdown)
@@ -3353,21 +3323,19 @@ export function UnifiedTaskInvoice({
                         <th style={{ padding: '7px 4px', color: tableHeaderText, border: `1px solid ${tableBorder}`, textAlign: 'center', width: '8%', fontSize: '10px', fontWeight: 'bold' }}>الوجه</th>
                         <th style={{ padding: '7px 4px', color: tableHeaderText, border: `1px solid ${tableBorder}`, textAlign: 'center', width: '11%', fontSize: '10px', fontWeight: 'bold' }}>التصميم</th>
                         <th style={{ padding: '7px 4px', color: tableHeaderText, border: `1px solid ${tableBorder}`, textAlign: 'center', width: '8.5%', fontSize: '10px', fontWeight: 'bold' }}>المساحة</th>
-                        {/* أعمدة التكاليف المنفصلة لفاتورة الزبون/الفرقة */}
+                        {/* أعمدة التكاليف المنفصلة لفاتورة العميل/الفرقة */}
                         {isCustomerLike && showCosts && (invoiceType !== 'customer' || showServiceBreakdown) && (
                           <>
                             {hasPrintCost && (
                               <th style={{ padding: '7px 4px', color: tableHeaderText, border: `1px solid ${tableBorder}`, textAlign: 'center', backgroundColor: tableHeaderBg, fontSize: '10px', fontWeight: 'bold' }}>
                                 الطباعة
-                                {showPriceDetails && <div style={{ fontSize: '7.5px', opacity: 0.85 }}>({pricePerMeter.toFixed(2)} د.ل/م²)</div>}
+                                {showPriceDetails && pricePerMeter !== null && <div style={{ fontSize: '7.5px', opacity: 0.85 }}>({pricePerMeter.toFixed(2)} د.ل/م²)</div>}
                               </th>
                             )}
                             {hasInstallCost && (
                               <th style={{ padding: '7px 4px', color: tableHeaderText, border: `1px solid ${tableBorder}`, textAlign: 'center', backgroundColor: tableHeaderBg, fontSize: '10px', fontWeight: 'bold' }}>
                                 التركيب
-                                {showPriceDetails && (installPerMeter > 0
-                                  ? <div style={{ fontSize: '7.5px', opacity: 0.85 }}>({installPerMeter.toFixed(2)} د.ل/م²)</div>
-                                  : installUnitPrice > 0 && <div style={{ fontSize: '7.5px', opacity: 0.85 }}>({installUnitPrice.toFixed(2)} د.ل/وجه)</div>)}
+                                {showPriceDetails && installPerMeter !== null && <div style={{ fontSize: '7.5px', opacity: 0.85 }}>({installPerMeter.toFixed(2)} د.ل/م²)</div>}
                               </th>
                             )}
                             {hasCutoutCost && (
@@ -3379,13 +3347,13 @@ export function UnifiedTaskInvoice({
                         {invoiceType === 'customer' && showCosts && !showServiceBreakdown && (
                           <th style={{ padding: '7px 4px', color: tableHeaderText, border: `1px solid ${tableBorder}`, textAlign: 'center', backgroundColor: tableHeaderBg, fontSize: '10px', fontWeight: 'bold' }}>
                             الإجمالي
-                            {totalArea > 0 && dynamicTotal > 0 && <div style={{ fontSize: '7.5px', opacity: 0.85 }}>({(dynamicTotal / totalArea).toFixed(2)} د.ل/م²)</div>}
+                            {showPriceDetails && totalPerMeter !== null && <div style={{ fontSize: '7.5px', opacity: 0.85 }}>({totalPerMeter.toFixed(2)} د.ل/م²)</div>}
                           </th>
                         )}
                         {!isCustomerLike && showCosts && (
                           <th style={{ padding: '7px 4px', color: tableHeaderText, border: `1px solid ${tableBorder}`, textAlign: 'center', fontSize: '10px', fontWeight: 'bold' }}>
                             الإجمالي
-                            {pricePerMeter > 0 && <div style={{ fontSize: '7.5px', opacity: 0.85 }}>({pricePerMeter.toFixed(2)} د.ل/م²)</div>}
+                            {pricePerMeter !== null && <div style={{ fontSize: '7.5px', opacity: 0.85 }}>({pricePerMeter.toFixed(2)} د.ل/م²)</div>}
                           </th>
                         )}
                       </tr>
@@ -3421,7 +3389,7 @@ export function UnifiedTaskInvoice({
                                       {billboardCounter}
                                     </td>
                                   )}
-                                  {/* صورة اللوحة - لفاتورة الزبون فقط */}
+                                  {/* صورة اللوحة - لفاتورة العميل فقط */}
                                   {isCustomerLike && (() => {
                                     const isOriginal = item.isOriginalInstallation;
                                     const rawBillboardId = item.rawBillboardId || (
@@ -3533,7 +3501,7 @@ export function UnifiedTaskInvoice({
                                       )}
                                     </td>
                                   )}
-                                  {/* الموقع (أقرب نقطة دالة + المنطقة + المدينة) - لفاتورة الزبون فقط - يُدمج للوحات ذات الوجهين */}
+                                  {/* الموقع (أقرب نقطة دالة + المنطقة + المدينة) - لفاتورة العميل فقط - يُدمج للوحات ذات الوجهين */}
                                   {isCustomerLike && isFirst && (
                                     <td rowSpan={faceCount} data-no-break style={{ padding: '4px 4px', border: `1px solid ${tableBorder}`, textAlign: 'right', fontSize: '9.5px', color: '#1e293b', verticalAlign: 'middle', lineHeight: '1.35', overflow: 'visible', whiteSpace: 'normal', wordBreak: 'break-word' }}>
                                       {item.nearestLandmark && (
@@ -3598,15 +3566,15 @@ export function UnifiedTaskInvoice({
                                   <td style={{ padding: '4px 3px', border: `1px solid ${tableBorder}`, textAlign: 'center', fontFamily: 'Manrope', fontSize: '10px', fontWeight: 'bold' }}>
                                     {item.area.toFixed(2)} م²
                                   </td>
-                                  {/* أعمدة التكاليف المنفصلة لفاتورة الزبون/الفرقة */}
+                                  {/* أعمدة التكاليف المنفصلة لفاتورة العميل/الفرقة */}
                                   {isCustomerLike && showCosts && (invoiceType !== 'customer' || showServiceBreakdown) && (
                                     <>
                                       {hasPrintCost && (
                                         <td style={{ padding: '4px 3px', border: `1px solid ${tableBorder}`, textAlign: 'center', fontFamily: 'Manrope', color: tableText, fontSize: '9.5px', fontWeight: 'bold' }}>
                                           <div>{item.printCost > 0 ? `${item.printCost.toFixed(0)} د.ل` : '-'}</div>
-                                          {showPriceDetails && item.printCost > 0 && pricePerMeter > 0 && (
+                                          {showPriceDetails && invoiceItemMeterRate(item, 'printCost') !== null && (
                                             <div style={{ fontSize: '7.5px', color: '#666', marginTop: '1px' }}>
-                                              {item.area?.toFixed(2)} × {pricePerMeter.toFixed(2)}
+                                              {invoiceItemMeterRate(item, 'printCost')?.toFixed(2)} د.ل/م²
                                             </div>
                                           )}
                                         </td>
@@ -3614,9 +3582,9 @@ export function UnifiedTaskInvoice({
                                       {hasInstallCost && (
                                         <td style={{ padding: '4px 3px', border: `1px solid ${tableBorder}`, textAlign: 'center', fontFamily: 'Manrope', color: tableText, fontSize: '9.5px', fontWeight: 'bold' }}>
                                           <div>{item.installationCost > 0 ? `${item.installationCost.toFixed(0)} د.ل` : '-'}</div>
-                                          {showPriceDetails && item.installationCost > 0 && installUnitPrice > 0 && (
+                                          {showPriceDetails && item.installationCost > 0 && (
                                             <div style={{ fontSize: '7.5px', color: '#666', marginTop: '1px' }}>
-                                              {installUnitPrice.toFixed(2)} د.ل
+                                              {item.installationCalculationType === 'piece' ? `${(item.installationPricePerPiece || item.installationCost).toFixed(2)} د.ل/قطعة` : `${invoiceItemMeterRate(item, 'installationCost')?.toFixed(2) || '—'} د.ل/م²`}
                                             </div>
                                           )}
                                         </td>
@@ -3638,7 +3606,7 @@ export function UnifiedTaskInvoice({
                                       {item.totalCost.toFixed(0)} د.ل
                                     </td>
                                   )}
-                                  {/* عمود الإجمالي لغير فواتير الزبون */}
+                                  {/* عمود الإجمالي لغير فواتير العميل */}
                                   {!isCustomerLike && showCosts && (
                                     <td style={{ padding: '4px 3px', border: `1px solid ${tableBorder}`, textAlign: 'center', fontFamily: 'Manrope', fontWeight: 'bold', color: tableText, fontSize: '10px' }}>
                                       {item.totalCost.toFixed(2)} د.ل
@@ -3651,7 +3619,7 @@ export function UnifiedTaskInvoice({
                         );
                       });
                     })()}
-                    {/* صف الإجمالي - لفاتورة الزبون/الفرقة مع التفصيل */}
+                    {/* صف الإجمالي - لفاتورة العميل/الفرقة مع التفصيل */}
                     {isCustomerLike && showCosts && (invoiceType !== 'customer' || showServiceBreakdown) && (
                       <tfoot data-no-break style={{ pageBreakInside: 'avoid', breakInside: 'avoid' }}>
                         <tr style={{ backgroundColor: tableHeaderBg, fontWeight: 'bold' }}>
@@ -3664,11 +3632,13 @@ export function UnifiedTaskInvoice({
                           {hasPrintCost && (
                             <td style={{ padding: '8px 6px', border: `1px solid ${tableBorder}`, textAlign: 'center', fontFamily: 'Manrope', color: tableHeaderText, fontSize: '10.5px' }}>
                               {(data?.items?.reduce((sum, item) => sum + (item.printCost || 0), 0) || 0).toFixed(0)} د.ل
+                              {showPriceDetails && pricePerMeter !== null && <div style={{ fontSize: '8px' }}>{pricePerMeter.toFixed(2)} د.ل/م²</div>}
                             </td>
                           )}
                           {hasInstallCost && (
                             <td style={{ padding: '8px 6px', border: `1px solid ${tableBorder}`, textAlign: 'center', fontFamily: 'Manrope', color: tableHeaderText, fontSize: '10.5px' }}>
                               {(data?.items?.reduce((sum, item) => sum + (item.installationCost || 0), 0) || 0).toFixed(0)} د.ل
+                              {showPriceDetails && installPerMeter !== null && <div style={{ fontSize: '8px' }}>{installPerMeter.toFixed(2)} د.ل/م²</div>}
                             </td>
                           )}
                           {hasCutoutCost && (
@@ -3678,6 +3648,7 @@ export function UnifiedTaskInvoice({
                           )}
                           <td style={{ padding: '8px 6px', border: `1px solid ${tableBorder}`, textAlign: 'center', fontFamily: 'Manrope', fontWeight: 'bold', color: totalText, backgroundColor: totalBg, fontSize: '11.5px' }}>
                             {dynamicTotal.toLocaleString('ar-LY')} د.ل
+                            {showPriceDetails && commonInvoiceMeterRate(data?.items || [], 'totalCost') !== null && <div style={{ fontSize: '8px' }}>{commonInvoiceMeterRate(data?.items || [], 'totalCost')?.toFixed(2)} د.ل/م²</div>}
                           </td>
                         </tr>
                       </tfoot>
@@ -3693,6 +3664,7 @@ export function UnifiedTaskInvoice({
                           </td>
                           <td style={{ padding: '8px 6px', border: `1px solid ${tableBorder}`, textAlign: 'center', fontFamily: 'Manrope', fontWeight: 'bold', color: totalText, backgroundColor: totalBg, fontSize: '11.5px' }}>
                             {dynamicTotal.toLocaleString('ar-LY')} د.ل
+                            {showPriceDetails && commonInvoiceMeterRate(data?.items || [], 'totalCost') !== null && <div style={{ fontSize: '8px' }}>{commonInvoiceMeterRate(data?.items || [], 'totalCost')?.toFixed(2)} د.ل/م²</div>}
                           </td>
                         </tr>
                       </tfoot>
@@ -3771,7 +3743,7 @@ export function UnifiedTaskInvoice({
                 );
               })()}
 
-              {/* Summary View - العرض المجمّع لفاتورة الزبون - مع دمج الصفوف للوحات ذات الوجهين */}
+              {/* Summary View - العرض المجمّع لفاتورة العميل - مع دمج الصفوف للوحات ذات الوجهين */}
               {displayMode === 'summary' && invoiceType === 'customer' && (() => {
                 // تجميع العناصر حسب اللوحة للدمج في الجدول
                 const billboardGroups: Map<number, InvoiceItem[]> = new Map();
@@ -3816,7 +3788,7 @@ export function UnifiedTaskInvoice({
                         <th style={{ padding: '6px 4px', color: tableHeaderText, border: `1px solid ${tableBorder}`, textAlign: 'center', fontSize: '9px', width: '14%' }}>التصميم</th>
                         <th style={{ padding: '6px 4px', color: tableHeaderText, border: `1px solid ${tableBorder}`, textAlign: 'center', fontSize: '9px' }}>المقاس</th>
                         <th style={{ padding: '6px 4px', color: tableHeaderText, border: `1px solid ${tableBorder}`, textAlign: 'center', fontSize: '9px' }}>المساحة</th>
-                        <th style={{ padding: '6px 4px', color: tableHeaderText, border: `1px solid ${tableBorder}`, textAlign: 'center', fontSize: '9px', width: '12%' }}>الإجمالي{(() => { const area = (data?.items || []).reduce((s, it) => s + (it.area || 0), 0); return area > 0 && dynamicTotal > 0 ? <div style={{ fontSize: '7.5px', opacity: 0.85 }}>({(dynamicTotal / area).toFixed(2)} د.ل/م²)</div> : null; })()}</th>
+                        <th style={{ padding: '6px 4px', color: tableHeaderText, border: `1px solid ${tableBorder}`, textAlign: 'center', fontSize: '9px', width: '12%' }}>الإجمالي{(() => { const rate = commonInvoiceMeterRate(data?.items || [], 'totalCost'); return showPriceDetails && rate !== null ? <div style={{ fontSize: '7.5px', opacity: 0.85 }}>({rate.toFixed(2)} د.ل/م²)</div> : null; })()}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -4002,7 +3974,7 @@ export function UnifiedTaskInvoice({
                   overflow: 'hidden',
                 }}>
                   <div style={{ background: tableHeaderBg, padding: '8px 12px', textAlign: 'center', color: tableHeaderText, fontSize: '12px', fontWeight: 'bold' }}>
-                    تفصيل أوامر العمل ({allTasks.length} مهام)
+                    بيان الأعمال والخدمات
                   </div>
                   <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11px' }}>
                     <thead>
@@ -4061,7 +4033,7 @@ export function UnifiedTaskInvoice({
                   marginTop: '8px',
                   marginBottom: '8px',
                 }}>
-                  {/* عرض المجموع الفرعي والخصم لفاتورة الزبون */}
+                  {/* عرض المجموع الفرعي والخصم لفاتورة العميل */}
                   {invoiceType === 'customer' && (task.discount_amount || 0) > 0 && (
                     <div style={{ marginBottom: '12px' }}>
                       <div style={{
@@ -4101,7 +4073,7 @@ export function UnifiedTaskInvoice({
                       </div>
                       <div style={{ borderTop: '1px solid rgba(255,255,255,0.2)', marginTop: '8px', paddingTop: '12px' }}>
                         <div style={{ fontSize: '14px', color: totalText, opacity: 0.9, marginBottom: '6px' }}>
-                          {hasZeroPayableTotal ? 'الإجمالي صفر - غير معتمد' : `الإجمالي المستحق${isGroupInvoice ? ` (${allTasks.length} مهام)` : ''}`}
+                          {hasZeroPayableTotal ? 'فاتورة بقيمة صفر — غير معتمدة' : 'الإجمالي المستحق'}
                         </div>
                         <div style={{
                           fontSize: '24px',
@@ -4148,7 +4120,7 @@ export function UnifiedTaskInvoice({
                           <thead>
                             <tr style={{ borderBottom: '1px solid #ddd' }}>
                               <th style={{ padding: '4px 8px', textAlign: 'right' }}>الخدمة</th>
-                              <th style={{ padding: '4px 8px', textAlign: 'center' }}>الزبون</th>
+                              <th style={{ padding: '4px 8px', textAlign: 'center' }}>العميل</th>
                               <th style={{ padding: '4px 8px', textAlign: 'center' }}>الشركة</th>
                               {services.some(s => s.data?.printer_pct > 0 || s.data?.printer_amount > 0) && (
                                 <th style={{ padding: '4px 8px', textAlign: 'center' }}>المطبعة</th>
@@ -4197,7 +4169,7 @@ export function UnifiedTaskInvoice({
                   {(invoiceType !== 'customer' || !(task.discount_amount || 0)) && (
                     <>
                       <div style={{ fontSize: '14px', color: totalText, opacity: 0.9, marginBottom: '6px' }}>
-                        {hasZeroPayableTotal ? 'الإجمالي صفر - غير معتمد' : 'الإجمالي المستحق'}
+                        {hasZeroPayableTotal ? 'فاتورة بقيمة صفر — غير معتمدة' : 'الإجمالي المستحق'}
                       </div>
                       <div style={{
                         fontSize: '24px',
@@ -4216,65 +4188,25 @@ export function UnifiedTaskInvoice({
                 </div>
               )}
 
-              {/* Signature and Stamp Section - قسم الختم والتوقيع */}
-              {showSignatureSection && (
-                <div style={{
-                  marginTop: '40px',
-                  paddingTop: '20px',
-                  borderTop: '2px dashed #ccc',
-                }}>
-                  <div style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'flex-start',
-                  }}>
-                    {/* الختم */}
-                    <div style={{
-                      flex: 1,
-                      textAlign: 'center',
-                      paddingLeft: '20px',
-                    }}>
-                      <div style={{
-                        fontSize: '14px',
-                        fontWeight: 'bold',
-                        color: '#333',
-                        marginBottom: '60px',
-                      }}>
-                        الختم
+              {/* Issuer branding and signing assets share the same correspondence company. */}
+              {showSignatureSection && selectedIssuer && (
+                <div data-invoice-signing-company={selectedIssuer.id} style={{ marginTop: '24px', paddingTop: '16px', borderTop: '1px solid #ddd', breakInside: 'avoid', pageBreakInside: 'avoid' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-around', gap: '24px', textAlign: 'center' }}>
+                    {([{ label: 'الختم', url: selectedIssuer.stamp_url }, { label: 'التوقيع', url: selectedIssuer.signature_url }]).map(asset => (
+                      <div key={asset.label} style={{ flex: 1, maxWidth: '220px' }}>
+                        <div style={{ fontSize: '12px', fontWeight: 'bold', marginBottom: '6px' }}>{asset.label}</div>
+                        <div style={{ height: '90px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                          {asset.url && <img src={asset.url} alt={`${asset.label} ${selectedIssuer.name}`} crossOrigin="anonymous" style={{ maxWidth: '130px', maxHeight: '85px', objectFit: 'contain' }} />}
+                        </div>
+                        <div style={{ borderTop: '1px solid #555', marginTop: '6px', paddingTop: '5px', fontSize: '10px' }}>{asset.label === 'التوقيع' ? [selectedIssuer.signer_name, selectedIssuer.signer_title].filter(Boolean).join(' — ') : selectedIssuer.name}</div>
                       </div>
-                      <div style={{
-                        borderTop: '2px solid #333',
-                        width: '120px',
-                        margin: '0 auto',
-                      }}></div>
-                    </div>
-
-                    {/* التوقيع */}
-                    <div style={{
-                      flex: 1,
-                      textAlign: 'center',
-                      paddingRight: '20px',
-                    }}>
-                      <div style={{
-                        fontSize: '14px',
-                        fontWeight: 'bold',
-                        color: '#333',
-                        marginBottom: '60px',
-                      }}>
-                        التوقيع
-                      </div>
-                      <div style={{
-                        borderTop: '2px solid #333',
-                        width: '120px',
-                        margin: '0 auto',
-                      }}></div>
-                    </div>
+                    ))}
                   </div>
                 </div>
               )}
 
                       {/* أرقام الحسابات البنكية في نهاية الفاتورة (LYPay ثم عادي) */}
-                      {bankAccounts.length > 0 && (
+                      {bankAccounts.length > 0 && (!selectedIssuer || isGoldenKnightLetterhead(selectedIssuer)) && (
                         <div
                           className="u-bank-accounts"
                           style={{ marginTop: '12px', paddingTop: '4px' }}
@@ -4282,12 +4214,6 @@ export function UnifiedTaskInvoice({
                         />
                       )}
 
-                      {/* رسالة الختام مرة واحدة في نهاية المحتوى (وليست مع الفوتر المكرر) */}
-                      {unifiedStyles?.footerText ? (
-                        <div className="u-closing-message" style={{ textAlign: 'center', fontSize: 12, lineHeight: 1.8, padding: '12px 0', color: '#555', breakInside: 'avoid' }}>
-                          {unifiedStyles.footerText}
-                        </div>
-                      ) : null}
                     </td>
                   </tr>
                 </tbody>

@@ -728,12 +728,13 @@ export function renderContractLetterhead(company: LetterheadCompany, origin: str
   const dividerEdge = originalGold ? '#c0a150' : color;
   const dividerCenter = originalGold ? '#dab64a' : color;
   const scale = width / (210 / 25.4 * 96);
+  const frameHeight = 843.12;
   return {
-    renderPage: (firstPage: boolean) => `<div class="contract-letterhead" data-contract-letterhead dir="rtl"
+    renderPage: (firstPage: boolean, firstPageDividerY?: number) => `<div class="contract-letterhead" data-contract-letterhead dir="rtl"
       style="position:absolute;top:0;left:0;width:210mm;height:${height / scale}px;transform:scale(${scale});transform-origin:top left;pointer-events:none;">
       ${isGoldenKnight ? '' : letterheadWatermark(company, watermark, false)}
       ${isGoldenKnight ? `<img class="layer" data-golden-knight-corner src="${esc(goldenKnightCorner)}" alt="" style="width:100%;height:100%;object-fit:fill;" />` : ''}
-      <svg class="layer contract-frame" xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="7.94 0 594.76 843.12" preserveAspectRatio="none" aria-hidden="true">
+      <svg class="layer contract-frame" xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="7.94 0 594.76 ${frameHeight}" preserveAspectRatio="none" aria-hidden="true">
         <defs>
           <linearGradient id="contract-footer-band">
             <stop stop-color="${originalGold ? '#fef493' : color}" stop-opacity="${originalGold ? 1 : .5}"/>
@@ -747,7 +748,9 @@ export function renderContractLetterhead(company: LetterheadCompany, origin: str
             <stop offset="1" stop-color="${dividerEdge}" stop-opacity=".15"/>
           </linearGradient>
         </defs>
-        <path class="contract-header-divider" d="M39.84 171.5 Q299.66 165.5 559.47 171.5 L559.47 172.5 H39.84 Z" fill="url(#contract-header-divider)"${firstPage ? ' transform="translate(0 -29)"' : ''}/>
+        ${firstPageDividerY !== undefined
+          ? `<path class="contract-header-divider" d="M39.84 0 Q299.66 -2 559.47 0 L559.47 .5 H39.84 Z" fill="url(#contract-header-divider)" transform="translate(0 ${firstPage ? (firstPageDividerY * frameHeight / height).toFixed(2) : 171.5})"/>`
+          : `<path class="contract-header-divider" d="M39.84 171.5 Q299.66 165.5 559.47 171.5 L559.47 172.5 H39.84 Z" fill="url(#contract-header-divider)"${firstPage ? ' transform="translate(0 -29)"' : ''}/>`}
         <rect x="7.94" y="825.7" width="594.76" height="17.42" fill="url(#contract-footer-band)"/>
       </svg>
       ${letterheadIdentity({ ...company, show_company_name: showCompanyName }, logo)}

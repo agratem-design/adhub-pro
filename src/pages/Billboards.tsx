@@ -1823,6 +1823,7 @@ export default function Billboards() {
         open={advancedPrintOpen}
         onOpenChange={setAdvancedPrintOpen}
         billboards={sortedFilteredBillboards}
+        sizeCatalog={sizes}
         isContractExpired={isContractExpired}
       />
 
@@ -1959,6 +1960,7 @@ export default function Billboards() {
       {/* شريط الاختيار العائم */}
       <BillboardSelectionBar
         selectedBillboards={selectedBillboards}
+        sizeCatalog={sizes}
         filteredBillboards={sortedFilteredBillboards}
         onClearSelection={clearBillboardSelection}
         onSelectAll={() => selectAllFilteredBillboards(excludeFriendlyAndHidden, selectAvailableOnly)}

@@ -11,6 +11,7 @@ interface PrintOptions {
   title?: string;
   designWidth?: number;
   designHeight?: number;
+  keepPrintColors?: boolean;
 }
 
 /**
@@ -241,6 +242,7 @@ export function useContractPrint() {
       title = 'طباعة العقد',
       designWidth = 2480,
       designHeight = 3508,
+      keepPrintColors = false,
     } = options;
 
     if (pagesHtml.length === 0) {
@@ -364,9 +366,9 @@ export function useContractPrint() {
             color-adjust: exact !important;
           }
 
-          th, td {
+          ${keepPrintColors ? '' : `th, td {
             background-color: inherit !important;
-          }
+          }`}
 
           @media print {
             .print-page {
@@ -376,7 +378,7 @@ export function useContractPrint() {
         </style>
         <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700&display=swap" rel="stylesheet">
       </head>
-      <body>
+      <body${keepPrintColors ? ' data-keep-print-colors="true"' : ''}>
         ${pagesContent}
         <script>
           function setDynamicPrintScale() {

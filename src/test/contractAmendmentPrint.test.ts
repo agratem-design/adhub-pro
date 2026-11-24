@@ -180,8 +180,10 @@ describe('shared contract stationery', () => {
     expect(goldenDoc.querySelector('.template-identity img')?.getAttribute('src')).toBe(golden.logo_url);
     expect(goldenDoc.querySelector('.identity-name, .identity-english')).toBeNull();
     expect(goldenDoc.querySelector('[id="contract-header-divider"] stop[offset=".5"]')?.getAttribute('stop-color')).toBe('#dab64a');
-    expect(goldenDoc.querySelector('.contract-first-page .contract-header-divider')?.getAttribute('transform')).toBe('translate(0 -29)');
-    expect(goldenDoc.querySelectorAll('.contract-header-divider[transform]')).toHaveLength(1);
+    const dividers = Array.from(goldenDoc.querySelectorAll('.contract-header-divider'));
+    expect(dividers).toHaveLength(3);
+    expect(dividers.map(divider => divider.getAttribute('d'))).toEqual(Array(3).fill('M39.84 0 Q299.66 -2 559.47 0 L559.47 .5 H39.84 Z'));
+    expect(dividers.slice(1).map(divider => divider.getAttribute('transform'))).toEqual(['translate(0 171.5)', 'translate(0 171.5)']);
     expect(standard.querySelector('.identity-name')?.textContent).toBe(company.name);
     expect(standard.querySelector('.identity-english')?.textContent).toBe(company.name_en);
     const hiddenNames = parse(await generateUnifiedPrintHTML({ ...config, letterhead: { ...company, show_company_name: false } }));
@@ -192,6 +194,72 @@ describe('shared contract stationery', () => {
     expect(standard.querySelectorAll('.contract-letterhead')).toHaveLength(3);
     expect(standard.querySelector('.contract-stationery-heading')?.textContent?.trim()).toBe(goldenDoc.querySelector('.contract-stationery-heading')?.textContent?.trim());
     expect(standard.querySelector('.contract-frame stop')?.getAttribute('stop-color')).toBe(letterhead.brand_color);
+  });
+
+  it('keeps the divider between the contract metadata and the ad type at saved positions', async () => {
+    const settings = {
+      ...options.settings,
+      header: { ...options.settings.header, y: 715, visible: true },
+      date: { ...options.settings.date, y: 740, fontSize: 46, visible: true },
+      adType: { ...options.settings.adType, y: 770, fontSize: 40, visible: true },
+    };
+    const html = await generateUnifiedPrintHTML({ ...options, letterhead, settings });
+    const doc = new DOMParser().parseFromString(html.replace(/<link\b[^>]*>/g, '').replace(/@import[^;]*;/g, ''), 'text/html');
+    const page = doc.querySelector('.contract-first-page')!;
+    const frame = page.querySelector('.contract-frame')!;
+    const overlay = page.querySelector('.overlay-svg')!;
+    const viewHeight = (svg: Element) => Number(svg.getAttribute('viewBox')?.split(' ')[3]);
+    const dividerOffset = Number(frame.querySelector('.contract-header-divider')?.getAttribute('transform')?.match(/translate\(0 ([\d.]+)\)/)?.[1]);
+    // The highest point of the shallow quadratic is one frame unit above its baseline.
+    const dividerTop = (dividerOffset - 1) * viewHeight(overlay) / viewHeight(frame);
+    const metadata = Array.from(overlay.querySelectorAll('.contract-header-doran'));
+    expect(metadata).toHaveLength(3);
+    for (const label of metadata) {
+      const labelBottom = Number(label.getAttribute('y')) + Number(label.getAttribute('font-size')) / 2;
+      expect(dividerTop - labelBottom).toBeGreaterThan(12);
+    }
+    const dividerBottom = (dividerOffset + .5) * viewHeight(overlay) / viewHeight(frame);
+    const adType = Array.from(overlay.querySelectorAll('text')).find(label => label.textContent?.includes('نوع الإعلان:'))!;
+    const adTypeTop = Number(adType.getAttribute('y')) - Number(adType.getAttribute('font-size')) / 2;
+    expect(adTypeTop - dividerBottom).toBeGreaterThan(12);
+  });
+
+  it('uses the contract stationery for offers with a wider heading and a single offer number and validity line', async () => {
+    const config: UnifiedPrintOptions = {
+      ...options,
+      letterhead,
+      billboards: [{ id: '1', billboardName: 'لوحة 1' }],
+      amendmentHistory: [],
+      contractData: { ...options.contractData, amendmentNumber: undefined, isOffer: true, yearlyCode: '2026-12' },
+    };
+    const html = await generateUnifiedPrintHTML(config);
+    const doc = new DOMParser().parseFromString(html.replace(/<link\b[^>]*>/g, '').replace(/@import[^;]*;/g, ''), 'text/html');
+    expect(doc.querySelectorAll('.contract-letterhead')).toHaveLength(2);
+    const headings = [...doc.querySelectorAll('.contract-stationery-heading--offer')];
+    expect(headings).toHaveLength(2);
+    for (const signing of doc.querySelectorAll('.contract-signing')) {
+      expect([...signing.querySelectorAll('strong')].map(label => label.textContent)).toEqual(['الطرف الأول', 'الطرف الثاني']);
+    }
+    for (const heading of headings) {
+      expect([...heading.querySelectorAll('span')].map(line => line.textContent)).toEqual(['عــــرض', 'ســــعــر']);
+    }
+
+    const page = doc.querySelector('.contract-first-page')!;
+    const metadata = [...page.querySelectorAll('.contract-header-doran')];
+    expect(metadata).toHaveLength(3);
+    expect(metadata[0].textContent?.trim()).toBe('عرض السعر رقم: 1294 (\u20662026-12\u2069) — صالح لمدة 24 ساعة');
+    const divider = page.querySelector('.contract-header-divider')!;
+    const designHeight = Number(page.querySelector('.overlay-svg')?.getAttribute('viewBox')?.split(' ')[3]);
+    const frameHeight = Number(page.querySelector('.contract-frame')?.getAttribute('viewBox')?.split(' ')[3]);
+    const dividerOffset = Number(divider.getAttribute('transform')?.match(/translate\(0 ([\d.]+)\)/)?.[1]);
+    const dividerY = dividerOffset * designHeight / frameHeight;
+    const validityBottom = Number(metadata[0].getAttribute('y')) + Number(metadata[0].getAttribute('font-size')) / 2;
+    const adType = [...page.querySelectorAll('.overlay-svg text')].find(line => line.textContent?.includes('نوع الإعلان:'))!;
+    expect(dividerY).toBeGreaterThan(validityBottom);
+    expect(dividerY).toBeLessThan(Number(adType.getAttribute('y')) - Number(adType.getAttribute('font-size')) / 2);
+
+    const custom = await generateUnifiedPrintHTML({ ...config, documentLabels: { heading: 'عرض خاص\nللعميل' } });
+    expect(custom).toContain('<span>عرض خاص</span><span>للعميل</span>');
   });
 
   it('allows editing headings and hiding the signature without substituting a stamp', async () => {

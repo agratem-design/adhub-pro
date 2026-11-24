@@ -513,23 +513,46 @@ function replaceVariables(
     .trim();
 }
 
+function contractHijriDateY(date: PageSectionSettings['date']): number {
+  return date.y + (date.fontSize || 42) * 1.3;
+}
+
+function contractHeaderDividerY(settings: PageSectionSettings): number {
+  const { header, date } = settings;
+  const headerBottom = header.visible ? header.y + header.fontSize / 2 : 0;
+  const bottom = Math.max(
+    headerBottom,
+    date.visible ? contractHijriDateY(date) + (date.fontSize || 42) / 2 : 0,
+  );
+  return Math.max(600, bottom + 24);
+}
+
 // ===== BUILD FIRST PAGE SVG (Contract Terms) - متطابق تماماً مع المعاينة في ContractTermsSettings =====
-function buildFirstPageOverlay(options: UnifiedPrintOptions): string {
+function buildFirstPageOverlay(options: UnifiedPrintOptions, dividerY?: number): string {
   const { settings, contractData, terms, contractDetails, currencyInfo, billboards, paymentsHtml } = options;
+  const adType = settings.adType;
+  const adTypeY = adType && dividerY !== undefined
+    ? Math.max(adType.y, dividerY + 16 + adType.fontSize / 2)
+    : adType?.y;
   const { left: termsLeft, width: termsWidth } = contractTermsHorizontalLayout(settings.termsStartX, settings.termsWidth, DESIGN_W);
   const lineHeight = settings.termsLineHeight || 65;
   const spacing = settings.termsSpacing ?? 40;
   const goldLineSettings = settings.termsGoldLine || { visible: true, heightPercent: 30, color: '#D4AF37' };
+  const goldColor = goldLineSettings.color || '#D4AF37';
+  const highlightHeight = Math.min(28, Math.max(0, goldLineSettings.heightPercent ?? 30));
+  const labelBand = (label: string, x: number, y: number, size: number) => {
+    if (goldLineSettings.visible === false || !highlightHeight) return '';
+    const width = measureTextWidthPx(label, size, 'ContractDoran, Doran, sans-serif', 700);
+    return `<rect x="${x - width}" y="${y + size * .32}" width="${width}" height="${size * highlightHeight / 110}" rx="1.5" fill="${goldColor}" opacity=".58" />`;
+  };
   const contentBottom = 2860;
   const termsTop = Math.min(settings.termsStartY, contentBottom - 1);
   const availableHeight = contentBottom - termsTop;
   const scale = 'var(--contract-terms-scale, 1)';
   const termParagraphs = terms.filter(term => term.is_active).map(term => {
     const fontSize = term.font_size || 42;
-    const goldColor = goldLineSettings.color || '#D4AF37';
-    const insetPercent = (100 - (goldLineSettings.heightPercent || 30)) / 2;
     const goldHighlight = goldLineSettings.visible !== false
-      ? `<span style="position:absolute;inset:${insetPercent}% 0;background-color:${goldColor};background-image:url('${solidFillDataUri(goldColor)}');background-size:100% 100%;z-index:-1;border-radius:2px;-webkit-print-color-adjust:exact;print-color-adjust:exact;"></span>`
+      ? `<span style="position:absolute;left:0;right:0;bottom:12%;height:${highlightHeight}%;opacity:.45;background-color:${goldColor};background-image:url('${solidFillDataUri(goldColor)}');background-size:100% 100%;z-index:-1;border-radius:2px;-webkit-print-color-adjust:exact;print-color-adjust:exact;"></span>`
       : '';
     const content = replaceVariables(term.term_content, contractData, contractDetails, currencyInfo, billboards.length, paymentsHtml);
     const titleSpan = `<span style="position:relative;display:inline-block;z-index:1;margin-left:calc(6px * ${scale});">${goldHighlight}<span style="font-weight:700;padding:0 calc(4px * ${scale});">${escapeHtmlText(term.term_title)}:</span></span>`;
@@ -572,7 +595,7 @@ function buildFirstPageOverlay(options: UnifiedPrintOptions): string {
           dominant-baseline="middle"
         >${escapeSvgText(
           contractData.isOffer
-            ? `عرض سعر رقم: ${contractData.contractNumber}${contractData.yearlyCode ? ` (${contractData.yearlyCode})` : ''} - صالح لمدة 24 ساعة`
+            ? `عرض السعر رقم: ${contractData.contractNumber}${contractData.yearlyCode ? ` (\u2066${contractData.yearlyCode}\u2069)` : ''} — صالح لمدة 24 ساعة`
             : `${contractDocumentHeading(contractData.contractNumber, contractData.amendmentNumber)}${contractData.yearlyCode ? ` (${contractData.yearlyCode})` : ''} سنة ${contractData.year}`
         )}</text>
       ` : ''}
@@ -591,7 +614,7 @@ function buildFirstPageOverlay(options: UnifiedPrintOptions): string {
         >التاريخ: ${escapeSvgText(contractData.startDate)}</text>
         <text class="contract-header-doran" 
           x="${settings.date.x}" 
-          y="${settings.date.y + (settings.date.fontSize || 42) * 1.3}" 
+          y="${contractHijriDateY(settings.date)}"
           font-family="Doran, sans-serif"
           font-weight="500" 
           font-size="${settings.date.fontSize}" 
@@ -603,9 +626,10 @@ function buildFirstPageOverlay(options: UnifiedPrintOptions): string {
       
        <!-- نوع الإعلان - متطابق مع المعاينة في ContractTermsSettings -->
        ${settings.adType?.visible ? `
+         ${labelBand('نوع الإعلان:', settings.adType.x, adTypeY!, settings.adType.fontSize)}
          <text 
            x="${settings.adType.x}" 
-           y="${settings.adType.y}" 
+           y="${adTypeY}"
            font-family="ContractDoran, Doran, sans-serif"
            font-weight="bold" 
            font-size="${settings.adType.fontSize}" 
@@ -614,12 +638,13 @@ function buildFirstPageOverlay(options: UnifiedPrintOptions): string {
            dominant-baseline="middle"
            direction="rtl"
            style="unicode-bidi: plaintext;"
-         >${escapeSvgText(`نوع الإعلان: ${contractData.adType || 'غير محدد'}`)}</text>
+         >نوع الإعلان: ${escapeSvgText(contractData.adType || 'غير محدد')}</text>
        ` : ''}
        
        <!-- الطرف الأول - نفس المعاينة (fontSize + 4 للعنوان) -->
        ${settings.firstParty.visible ? `
          <g>
+           ${labelBand('الطرف الأول:', settings.firstParty.x + (settings.firstParty.textAlign === 'start' ? 1 : settings.firstParty.textAlign === 'middle' ? .5 : 0) * measureTextWidthPx(`الطرف الأول: ${[settings.firstPartyData.companyName, settings.firstPartyData.address].filter(Boolean).join('، ')}`, settings.firstParty.fontSize + 4, 'ContractDoran, Doran, sans-serif', 700), settings.firstParty.y, settings.firstParty.fontSize + 4)}
            <text 
              x="${settings.firstParty.x}" 
              y="${settings.firstParty.y}" 
@@ -629,7 +654,7 @@ function buildFirstPageOverlay(options: UnifiedPrintOptions): string {
              fill="#000" 
              text-anchor="${settings.firstParty.textAlign || 'end'}"
              dominant-baseline="middle"
-           >${escapeSvgText(`الطرف الأول: ${[settings.firstPartyData.companyName, settings.firstPartyData.address].filter(Boolean).join('، ')}`)}</text>
+           >الطرف الأول: ${escapeSvgText([settings.firstPartyData.companyName, settings.firstPartyData.address].filter(Boolean).join('، '))}</text>
            <text 
              x="${settings.firstParty.x}" 
              y="${settings.firstParty.y + (settings.firstParty.lineSpacing || 50)}" 
@@ -645,6 +670,7 @@ function buildFirstPageOverlay(options: UnifiedPrintOptions): string {
         <!-- الطرف الثاني - اسم الشركة -->
         ${settings.secondParty.visible ? `
           <g>
+             ${labelBand('الطرف الثاني:', settings.secondParty.x, settings.secondParty.y, settings.secondParty.fontSize)}
              <text 
                x="${settings.secondParty.x}" 
                y="${settings.secondParty.y}" 
@@ -656,7 +682,7 @@ function buildFirstPageOverlay(options: UnifiedPrintOptions): string {
                dominant-baseline="middle"
                direction="rtl"
                style="unicode-bidi: plaintext;"
-             >${escapeSvgText('الطرف الثاني، ')}${toMixedDirectionSvgSpans(rtlSafe(contractData.customerCompany || contractData.customerName))}</text>
+             >الطرف الثاني: ${toMixedDirectionSvgSpans(rtlSafe(contractData.customerCompany || contractData.customerName))}</text>
            </g>
         ` : ''}
         
@@ -723,7 +749,7 @@ function buildTablePageHTML(
         direction: rtl;
         position: relative;
         left: ${tableTerm?.positionX ?? 0}px;
-        top: ${tableTerm?.positionY ?? 0}px;
+        top: ${(tableTerm?.positionY ?? 0) - 18}px;
         height: ${termWrapHeight}px;
         overflow: visible;
         line-height: normal;
@@ -1130,13 +1156,15 @@ export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Pr
   }
   
   // Build first page
-  const firstPageOverlay = buildFirstPageOverlay({ ...options, settings });
+  const firstPageDividerY = branding ? contractHeaderDividerY(settings) : undefined;
+  const firstPageOverlay = buildFirstPageOverlay({ ...options, settings }, firstPageDividerY);
   const { bankAccounts } = !letterhead || sameContractCompany ? await fetchInvoiceExtras() : { bankAccounts: [] };
   const customHeading = options.documentLabels?.heading?.trim();
   const headingLines = customHeading ? customHeading.split(/\n+/).slice(0, 2)
-    : contractData.isOffer ? ['عرض سعر'] : contractData.amendmentNumber
+    : contractData.isOffer ? ['عــــرض', 'ســــعــر'] : contractData.amendmentNumber
       ? ['ملحق عقد', 'مساحة إعلانية'] : ['عقد استئجار', 'مساحة إعلانية'];
-  const stationeryHeading = settings.header.visible ? `<h2 class="contract-stationery-heading" dir="rtl" style="--heading-accent:${brandColor}">
+  const useOfferHeading = contractData.isOffer && !customHeading;
+  const stationeryHeading = settings.header.visible ? `<h2 class="contract-stationery-heading${useOfferHeading ? ' contract-stationery-heading--offer' : ''}" dir="rtl" style="--heading-accent:${brandColor}">
     ${headingLines.map(line => `<span>${escapeSvgText(line)}</span>`).join('')}
   </h2>` : '';
   const contractPageHtml = `
@@ -1197,12 +1225,12 @@ export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Pr
   const customerStampPosition = stampPosition(486, customerMark);
   const customerStamp = renderCustomerStamp(contractData.customerStamp, contractData.isOffer, customerStampPosition);
   const signatureX = companySeal.x + 56 - signatureWidth;
-  const firstPartyLabel = options.documentLabels?.firstParty?.trim() || (contractData.isOffer ? 'الشركة' : 'الطرف الأول');
+  const firstPartyLabel = options.documentLabels?.firstParty?.trim() || 'الطرف الأول';
   const secondPartyLabel = options.documentLabels?.secondParty?.trim() || 'الطرف الثاني';
   const pageSeals = `<div class="contract-page-stamps" style="position:absolute;inset:0;pointer-events:none;z-index:30;">
     <div class="contract-signing" dir="rtl" style="top:${signingTop}px;height:${signingHeight}px;">
       <div data-contract-party="first"><strong>${escapeSvgText(firstPartyLabel)}</strong></div>
-      ${contractData.isOffer ? '' : `<div data-contract-party="second"><strong>${escapeSvgText(secondPartyLabel)}</strong></div>`}
+      <div data-contract-party="second"><strong>${escapeSvgText(secondPartyLabel)}</strong></div>
     </div>
     ${showCompanyStamp ? `<img class="contract-stamp-ink" data-company-stamp="true" data-contract-ink data-stamp-mm="${stampSizeMm}" src="${escapeSvgText(stamp)}" alt="ختم الشركة" style="position:absolute;left:${companySeal.x}px;top:${companySeal.y}px;width:${companySeal.width}px;height:${companySeal.width}px;object-fit:contain;transform:rotate(${companySeal.rotation}deg);" />` : ''}
     ${customerStamp ? `<svg class="contract-stamp-ink" data-contract-ink data-stamp-mm="${stampSizeMm}" viewBox="0 0 ${DESIGN_W} ${DESIGN_H}" style="position:absolute;inset:0;width:100%;height:100%;"><g transform="rotate(${customerStampPosition.rotation} ${customerStampPosition.x + customerStampPosition.width / 2} ${customerStampPosition.y + customerStampPosition.width / 2})">${customerStamp}</g></svg>` : ''}
@@ -1217,7 +1245,7 @@ export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Pr
   let pageIndex = 0;
   const stampedPages = designedPages.replace(/<div class="contract-preview-container"[^>]*>/g, opening => {
     const isFirstPage = pageIndex++ === 0;
-    return opening + (branding?.renderPage(isFirstPage) || '') + pageSeals;
+    return opening + (branding?.renderPage(isFirstPage, firstPageDividerY) || '') + pageSeals;
   });
 
   // Collect styles from page
@@ -1275,6 +1303,11 @@ export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Pr
           content:''; position:absolute; left:0; right:0; bottom:16px;
           height:12px; background:var(--heading-accent); z-index:-1;
         }
+        .contract-stationery-heading--offer {
+          width:680px; top:286px; gap:2px; font-size:104px; line-height:1.12;
+        }
+        .contract-stationery-heading--offer span { padding-bottom:8px; }
+        .contract-stationery-heading--offer span::after { bottom:2px; height:.12em; background:#d7b451; border-radius:2px; }
         .contract-signing {
           position:absolute; left:166px; right:161px;
           display:grid; grid-template-columns:repeat(2, minmax(0, 1fr));

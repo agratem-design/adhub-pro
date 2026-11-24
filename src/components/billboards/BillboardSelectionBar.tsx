@@ -26,7 +26,7 @@ import {
   DropdownMenuLabel,
 } from '@/components/ui/dropdown-menu';
 import { BillboardReportDialog } from './BillboardReportDialog';
-import { BillboardPrintWithSelection } from './BillboardPrintWithSelection';
+import { BillboardPrintWithSelection, type BillboardPrintSizeCatalogEntry } from './BillboardPrintWithSelection';
 import { BulkRemoveFromContractDialog } from './BulkRemoveFromContractDialog';
 import { BulkMaintenanceDialog } from './BulkMaintenanceDialog';
 import { UnifiedPrintAllDialog, BillboardPrintItem } from '@/components/shared/printing/UnifiedPrintAllDialog';
@@ -34,6 +34,7 @@ import { isBillboardAvailable } from '@/utils/contractUtils';
 
 interface BillboardSelectionBarProps {
   selectedBillboards: any[];
+  sizeCatalog?: BillboardPrintSizeCatalogEntry[];
   filteredBillboards: any[];
   onClearSelection: () => void;
   onSelectAll: () => void;
@@ -51,6 +52,7 @@ interface BillboardSelectionBarProps {
 
 export const BillboardSelectionBar: React.FC<BillboardSelectionBarProps> = ({
   selectedBillboards,
+  sizeCatalog,
   filteredBillboards,
   onClearSelection,
   onSelectAll,
@@ -577,6 +579,7 @@ export const BillboardSelectionBar: React.FC<BillboardSelectionBarProps> = ({
         open={printDialogOpen}
         onOpenChange={setPrintDialogOpen}
         billboards={selectedBillboards}
+        sizeCatalog={sizeCatalog}
         partnerName={selectedBillboards[0]?.Partner_Name || selectedBillboards[0]?.partner_name || undefined}
       />
 

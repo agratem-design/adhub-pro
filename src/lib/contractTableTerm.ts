@@ -21,21 +21,20 @@ export function buildTableTermHtml({ tableTerm, title, content }: BuildTableTerm
   const contentWeight = tableTerm.contentFontWeight || 'normal';
   const textColor = tableTerm.color || '#1a1a2e';
   const termWrapHeight = Math.max(fontSize * 2, 32);
-  const goldHeightPct = tableTerm.goldLine?.heightPercent || 30;
+  const goldHeightPct = Math.min(28, Math.max(0, tableTerm.goldLine?.heightPercent ?? 30));
   const goldColor = tableTerm.goldLine?.color || '#D4AF37';
   const showGold = tableTerm.goldLine?.visible !== false;
 
-  const goldHeightPx = Math.max(2, Math.round(fontSize * (goldHeightPct / 100)));
+  const goldHeightPx = Math.round(fontSize * (goldHeightPct / 100));
   // ارتفاع وسطر صريحان للـ span حتى يتعامل browserCanvas مع الإحداثيات بدقة.
   const lineBoxPx = Math.round(fontSize * 1.2);
-  // توسيط الشريط خلف العنوان مثل بقية البنود ومعاينة الإعدادات.
-  const goldTopPx = Math.round((lineBoxPx - goldHeightPx) / 2);
 
   const goldLineHtml = showGold
     ? `<span style="
         position: absolute;
         left: 0; right: 0;
-        top: ${goldTopPx}px;
+        bottom: 12%;
+        opacity: .45;
         height: ${goldHeightPx}px;
         background-color: ${goldColor};
         background-image: url('${solidFillDataUri(goldColor)}');

@@ -1,3 +1,4 @@
+import { normalizeGoogleImageUrl } from '@/utils/imageUtils';
 import { listContractAmendments, loadContractAmendmentDocument } from '@/services/contractAmendmentService';
 import { contractDocumentHeading, buildFormalAmendmentPages, buildAmendmentHistoryPages, escapeDocumentText, type ContractAmendment } from '@/utils/contractAmendments';
 import { sortBillboardsStandardSync } from '@/lib/billboardSorter';
@@ -290,6 +291,14 @@ function measureTextWidthPx(
 }
 
 // ✅ Interface for contract terms
+function contractPrintImage(board: Record<string, unknown>): string {
+  const value = [board.image, board.Image_URL, board.image_url, board.billboard_image, board.imageUrl, board.img, board.image_name, board.Image_Name]
+    .find((candidate): candidate is string => typeof candidate === 'string' && !!candidate.trim())?.trim();
+  if (!value) return '';
+  if (!/^(?:[a-z]+:|\/)/i.test(value)) return value.startsWith('image/') ? `/${value}` : `/image/${value}`;
+  return normalizeGoogleImageUrl(value);
+}
+
 export default function ContractPDFDialog(props: ContractPDFDialogProps) {
   const [resolved, setResolved] = useState<{ source: unknown; contract: any } | null>(null);
   const [failed, setFailed] = useState(false);
@@ -317,6 +326,10 @@ export default function ContractPDFDialog(props: ContractPDFDialogProps) {
         const history = await listContractAmendments(Number(props.contract.Contract_Number));
         const latest = history.filter(row => row.amendment_number > 0).slice(-1)[0];
         const document = latest ? await loadContractAmendmentDocument(latest.id, history) : { ...props.contract, _amendment_history: [] };
+        if (latest && props.contract.billboard_ids != null) {
+          document.billboard_ids = props.contract.billboard_ids;
+          document._use_current_billboards = true;
+        }
         if (active) { setHistory(history); setResolved({ source: props.contract, contract: document }); }
       } catch { if (active) setFailed(true); }
     })();
@@ -384,6 +397,7 @@ interface ContractPDFDialogContentProps extends ContractPDFDialogProps {
 function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardPrices, printOptions, printChoice, onChoosePrint, loadingBundle, printIdentity, onPrintIdentityChange }: ContractPDFDialogContentProps) {
   const [isGenerating, setIsGenerating] = useState(false);
   const [printMode, setPrintMode] = useState<'auto' | 'manual'>('auto');
+  const [includePausedBillboards, setIncludePausedBillboards] = useState(false);
   const [useInstallationImages, setUseInstallationImages] = useState(false);
   const { companyId, withStamp, withSignature, withCustomerStamp } = printIdentity;
   const companiesQuery = useQuery(letterheadCompaniesQuery);
@@ -535,7 +549,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
         let billboards: any[] = [];
 
         if (contract?._document_snapshot) billboards = contract._snapshot_billboards || [];
-        if (billboardIds && !contract?._document_snapshot) {
+        if (billboardIds && (!contract?._document_snapshot || contract._use_current_billboards)) {
           const idsArray = typeof billboardIds === 'string'
             ? billboardIds.split(',').map(id => id.trim()).filter(Boolean)
             : Array.isArray(billboardIds) ? billboardIds : [];
@@ -909,12 +923,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
     const currencyInfo = getCurrencyInfo();
     const contractDetails = calculateContractDetails();
 
-    let image = '';
-    if (b.image) {
-      image = String(b.image);
-    } else if (b.Image_URL) {
-      image = String(b.Image_URL);
-    }
+    const image = contractPrintImage(b);
 
     const historicalPrice = billboardPrices[id] ?? billboardPrices[Number(id)];
     let price = '';
@@ -1147,12 +1156,12 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
   };
 
   // ✅ REFACTORED: Get billboards data from various sources with installation images option
-  const getBillboardsData = async () => {
+  const getBillboardsData = async (includePaused?: boolean) => {
     let billboardsToShow = contract?._document_snapshot ? structuredClone(contract._snapshot_billboards || []) : [];
 
     // Try to get billboards from billboard_ids column
     const billboardIds = contract?.billboard_ids;
-    if (billboardIds && !contract?._document_snapshot) {
+    if (billboardIds && (!contract?._document_snapshot || contract._use_current_billboards)) {
       try {
         const idsArray = typeof billboardIds === 'string'
           ? billboardIds.split(',').map(id => id.trim()).filter(Boolean)
@@ -1238,14 +1247,14 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
     try {
       const cn = (contract as any)?.Contract_Number ?? (contract as any)?.['Contract Number'];
       if (cn) {
-        const { data: pausedData } = contract?._document_snapshot ? { data: contract._snapshot_paused || [] } : await supabase
+        const { data: pausedData } = contract?._document_snapshot && !contract._use_current_billboards ? { data: contract._snapshot_paused || [] } : await supabase
           .from('paused_billboards' as any)
           .select('*')
           .eq('contract_number', Number(cn));
         const paused = (pausedData || []).filter((p: any) => p.lifecycle_state !== 'cancelled');
         if (Array.isArray(paused) && paused.length > 0) {
           // Fetch replacements for this contract
-          const { data: replacements } = contract?._document_snapshot ? { data: contract._snapshot_replacements || [] } : await supabase
+          const { data: replacements } = contract?._document_snapshot && !contract._use_current_billboards ? { data: contract._snapshot_replacements || [] } : await supabase
             .from('paused_billboard_replacements' as any)
             .select('*')
             .eq('contract_number', Number(cn));
@@ -1257,14 +1266,14 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
           });
           let replBbMap = new Map<string, any>();
           if (replBillboardIds.length > 0) {
-            const { data: replBbs } = contract?._document_snapshot ? { data: contract._snapshot_catalog || [] } : await supabase
+            const { data: replBbs } = contract?._document_snapshot && !contract._use_current_billboards ? { data: contract._snapshot_catalog || [] } : await supabase
               .from('billboards')
               .select('*')
               .in('ID', replBillboardIds);
             replBbMap = new Map((replBbs || []).map((b: any) => [String(b.ID), b]));
           }
           const pausedIds = paused.map((p: any) => p.billboard_id);
-          const { data: pausedBbs } = contract?._document_snapshot ? { data: contract._snapshot_catalog || [] } : await supabase
+          const { data: pausedBbs } = contract?._document_snapshot && !contract._use_current_billboards ? { data: contract._snapshot_catalog || [] } : await supabase
             .from('billboards')
             .select('*')
             .in('ID', pausedIds);
@@ -1473,7 +1482,12 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
       console.warn('Failed to append paused billboards:', e);
     }
 
-    return billboardsToShow;
+    const restrictToCurrent = (!contract?._document_snapshot || contract._use_current_billboards) && !isOfferDocument && billboardIds != null;
+    const currentIds = restrictToCurrent ? new Set(String(billboardIds).split(',').map(id => id.trim()).filter(Boolean)) : null;
+    return billboardsToShow.filter((row: any) => {
+      if (!isOfferDocument && row._paused && includePaused !== undefined) return includePaused;
+      return !currentIds || currentIds.has(String(row.ID ?? row.id ?? row.billboardId ?? row.billboard_id));
+    });
   };
 
   // ✅ REFACTORED: Get billboard prices from contract (FIXED: handle all possible key formats)
@@ -1913,7 +1927,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
       };
 
       // Get billboards data
-      const billboardsToShow = await getBillboardsData();
+      const billboardsToShow = await getBillboardsData(includePausedBillboards);
       const billboardPrices = getBillboardPrices();
       mergePausedPrices(billboardPrices, billboardsToShow);
 
@@ -1923,18 +1937,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
         const num = Number(historicalPrice || 0);
 
         // ✅ FIX: Enhanced image handling - prioritize updated installation images
-        let image = '';
-        // First check if billboard has an updated image (from installation_task_items)
-        if (b.image) {
-          image = String(b.image);
-        } else if (b.Image_URL) {
-          image = String(b.Image_URL);
-        } else {
-          // Fall back to image_name if no direct URL
-          const imageName = b.image_name || b.Image_Name;
-          const imageUrl = b.billboard_image || b.imageUrl || b.img;
-          image = imageName ? `/image/${imageName}` : (imageUrl || '');
-        }
+        const image = contractPrintImage(b);
 
         const municipality = String(b.Municipality ?? b.municipality ?? b.city ?? '');
         const district = String(b.District ?? b.district ?? '');
@@ -2704,7 +2707,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
         !contract?.Contract_Number ||
         contract?.offer_number;
 
-      const billboardsToShow = await getBillboardsData();
+      const billboardsToShow = await getBillboardsData(includePausedBillboards);
       const billboardPrices = getBillboardPrices();
       mergePausedPrices(billboardPrices, billboardsToShow);
 
@@ -2735,7 +2738,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
         font_size: t.font_size,
       }));
 
-      const billboardsCount = contract?.billboards_count || (contract?.billboard_ids ? contract.billboard_ids.split(',').length : sortedBillboards.length);
+      const billboardsCount = sortedBillboards.length;
       const rawStartDate = contract?.start_date || contract?.['Contract Date'] || '';
 
       const htmlContent = await generateUnifiedPrintHTML({
@@ -2825,7 +2828,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
         !contract?.Contract_Number ||
         contract?.offer_number;
 
-      const billboardsToShow = await getBillboardsData();
+      const billboardsToShow = await getBillboardsData(includePausedBillboards);
       const billboardPrices = getBillboardPrices();
       mergePausedPrices(billboardPrices, billboardsToShow);
 
@@ -2856,7 +2859,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
         font_size: t.font_size,
       }));
 
-      const billboardsCount = contract?.billboards_count || (contract?.billboard_ids ? contract.billboard_ids.split(',').length : sortedBillboards.length);
+      const billboardsCount = sortedBillboards.length;
       const rawStartDate = contract?.start_date || contract?.['Contract Date'] || '';
 
       const htmlContent = await generateUnifiedPrintHTML({
@@ -3113,7 +3116,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
         !contract?.Contract_Number ||
         contract?.offer_number;
 
-      const billboardsToShow = await getBillboardsData();
+      const billboardsToShow = await getBillboardsData(includePausedBillboards);
       const billboardPrices = getBillboardPrices();
       mergePausedPrices(billboardPrices, billboardsToShow);
 
@@ -3144,7 +3147,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
         font_size: t.font_size,
       }));
 
-      const billboardsCount = contract?.billboards_count || (contract?.billboard_ids ? contract.billboard_ids.split(',').length : sortedBillboards.length);
+      const billboardsCount = sortedBillboards.length;
       const rawStartDate = contract?.start_date || contract?.['Contract Date'] || '';
 
       const htmlContent = await generateUnifiedPrintHTML({
@@ -3420,7 +3423,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
       const isOfferByAdType = /^عرض(\s|سعر|$)/.test(adTypeValue.trim());
       const isOffer = contract?.is_offer === true || isOfferByAdType || !contract?.Contract_Number || contract?.offer_number;
 
-      const billboardsToShow = await getBillboardsData();
+      const billboardsToShow = await getBillboardsData(includePausedBillboards);
       const billboardPrices = getBillboardPrices();
       mergePausedPrices(billboardPrices, billboardsToShow);
 
@@ -3436,7 +3439,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
       const paymentsSummary = formatPaymentsSummary(contract?.installments_data, currencyInfo.symbol, currencyInfo.writtenName);
       const paymentsText = `${paymentsSummary.replace(/<br>/g, ' ')}`;
       const unifiedTerms: UnifiedContractTerm[] = contractTerms.map(t => ({ id: t.id, term_title: t.term_title, term_content: t.term_content, term_order: t.term_order, is_active: t.is_active, font_size: t.font_size }));
-      const billboardsCount = contract?.billboards_count || (contract?.billboard_ids ? contract.billboard_ids.split(',').length : sortedBillboards.length);
+      const billboardsCount = sortedBillboards.length;
       const rawStartDate = contract?.start_date || contract?.['Contract Date'] || '';
 
       const htmlContent = await generateUnifiedPrintHTML({
@@ -3614,7 +3617,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
         contract?.offer_number;
 
       // Get billboards data
-      const billboardsToShow = await getBillboardsData();
+      const billboardsToShow = await getBillboardsData(includePausedBillboards);
       const billboardPrices = getBillboardPrices();
       mergePausedPrices(billboardPrices, billboardsToShow);
 
@@ -3659,7 +3662,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
       }));
 
       // Generate unified print HTML
-      const billboardsCount = contract?.billboards_count || (contract?.billboard_ids ? contract.billboard_ids.split(',').length : sortedBillboards.length);
+      const billboardsCount = sortedBillboards.length;
 
       // استخدام getYearlyCode المشتركة (معرّفة أعلى المكوّن)
 
@@ -3819,6 +3822,11 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
                       disabled={isBusy} onChange={e => onPrintIdentityChange({ withCustomerStamp: e.target.checked })} />
                     ختم العميل
                   </label>
+                  {!isOfferDocument && <label className="flex items-start gap-2 text-sm">
+                    <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-primary" checked={includePausedBillboards}
+                      disabled={isBusy} onChange={e => setIncludePausedBillboards(e.target.checked)} />
+                    طباعة اللوحات الموقوفة
+                  </label>}
                   <label className="flex items-start gap-2 text-sm">
                     <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-primary" checked={useInstallationImages}
                       disabled={isBusy || !!contract?._document_snapshot} onChange={e => setUseInstallationImages(e.target.checked)} />

@@ -31,23 +31,52 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
-import { renderAllBillboardsTablePagesPreviewLike, BillboardRowData } from '@/lib/contractTableRenderer';
+import { renderAllBillboardsTablePagesPreviewLike, withPrintSizeColumn, BillboardRowData } from '@/lib/contractTableRenderer';
 import { 
   useContractTemplateSettings, 
   DEFAULT_SECTION_SETTINGS,
   DEFAULT_TABLE_COLUMNS,
   PageSectionSettings,
   TableColumnSettings,
-  TableSettings
 } from '@/hooks/useContractTemplateSettings';
 import { useContractPrint } from '@/hooks/useContractPrint';
 import { uploadImage } from '@/services/imageUploadService';
 import { supabase } from '@/integrations/supabase/client';
 
+export interface BillboardPrintSizeCatalogEntry {
+  name: string;
+  print_size?: string | null;
+}
+
+function ColorField({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+  return (
+    <div className="flex items-center justify-between gap-2 rounded-lg border border-border/50 bg-muted/40 p-2">
+      <span className="text-xs font-medium text-foreground">{label}</span>
+      <div className="flex items-center gap-2">
+        <Input
+          aria-label={label}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          className="h-8 w-20 rounded-md px-1.5 text-center font-mono text-xs"
+          dir="ltr"
+        />
+        <input
+          type="color"
+          aria-label={`اختيار ${label}`}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          className="size-8 shrink-0 cursor-pointer rounded-md border border-border bg-background p-0.5"
+        />
+      </div>
+    </div>
+  );
+}
+
 interface BillboardPrintWithSelectionProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   billboards: any[];
+  sizeCatalog?: BillboardPrintSizeCatalogEntry[];
   isContractExpired?: (endDate: string | null) => boolean;
   /** Optional: hide price column */
   hidePrice?: boolean;
@@ -61,13 +90,12 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
   open,
   onOpenChange,
   billboards,
+  sizeCatalog,
   isContractExpired,
   hidePrice = false,
   partnerName,
   sizeSummary,
 }) => {
-  const iframeRef = useRef<HTMLIFrameElement>(null);
-
   // Load persisted settings from localStorage
   const loadSaved = <T,>(key: string, fallback: T): T => {
     try {
@@ -121,7 +149,9 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
 
   // 5. حالات المعاينة الحية والطباعة
   const [previewPageIndex, setPreviewPageIndex] = useState(0);
-  const [zoomScale, setZoomScale] = useState(0.25);
+  const [zoomScale, setZoomScale] = useState(() =>
+    typeof window !== 'undefined' && window.innerWidth < 640 ? 0.125 : 0.15,
+  );
   const [isPrinting, setIsPrinting] = useState(false);
   const lastWheelTimeRef = useRef(0);
 
@@ -216,13 +246,16 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
     return selectedBackground === 'none' ? '' : selectedBackground;
   };
 
+  const availableColumns = useMemo(() => withPrintSizeColumn(
+    columns.length ? columns : (templateData?.settings?.tableSettings?.columns || DEFAULT_TABLE_COLUMNS),
+  ), [columns, templateData]);
+
   // إعداد الإعدادات المخصصة المدمجة لحظياً للمعاينة والطباعة
   const customSettings = useMemo((): PageSectionSettings => {
     const base = templateData?.settings || DEFAULT_SECTION_SETTINGS;
-    const rawColumns = columns.length > 0 ? columns : (base.tableSettings?.columns || DEFAULT_TABLE_COLUMNS);
     
     // إخفاء السعر إذا تم تمرير hidePrice كـ true
-    const processedColumns = rawColumns.map(col => {
+    const processedColumns = availableColumns.map(col => {
       if (col.key === 'price' && hidePrice) {
         return { ...col, visible: false };
       }
@@ -236,16 +269,17 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
         maxRows: maxRows,
         headerBgColor: headerBgColor,
         headerTextColor: headerTextColor,
+        uniformHeaderColors: true,
         borderColor: borderColor,
         alternateRowColor: alternateRowColor,
         columns: processedColumns,
         cellTransparent: cellTransparent,
       }
     };
-  }, [templateData, maxRows, headerBgColor, headerTextColor, borderColor, alternateRowColor, columns, hidePrice, cellTransparent]);
+  }, [templateData, maxRows, headerBgColor, headerTextColor, borderColor, alternateRowColor, availableColumns, hidePrice, cellTransparent]);
 
   // تحويل اللوحات للتنسيق المطلوب
-  const prepareBillboardsData = (billboardsList: any[]): BillboardRowData[] => {
+  const prepareBillboardsData = (billboardsList: any[], defaultPrintSizes: Map<string, string | null | undefined>): BillboardRowData[] => {
     return billboardsList.map((b) => ({
       id: String(b.ID || b.id || ''),
       billboardName: b.Billboard_Name || b.billboard_name || '',
@@ -254,7 +288,7 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
       district: b.District || b.district || '',
       landmark: b.Nearest_Landmark || b.nearest_landmark || '',
       size: b.Size || b.size || '',
-      print_size: b.print_size || '',
+      print_size: b.print_size?.trim() || defaultPrintSizes.get((b.Size || b.size || '').trim().toLowerCase()) || '',
       level: b.Level || b.level || '',
       faces: (() => {
         const val = b.Faces_Count || b.faces_count || b.faces;
@@ -483,7 +517,7 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
       localStorage.setItem('billboard_print_headerTextColor', JSON.stringify(headerTextColor));
       localStorage.setItem('billboard_print_borderColor', JSON.stringify(borderColor));
       localStorage.setItem('billboard_print_alternateRowColor', JSON.stringify(alternateRowColor));
-      localStorage.setItem('billboard_print_columns', JSON.stringify(columns));
+      localStorage.setItem('billboard_print_columns', JSON.stringify(availableColumns));
       localStorage.setItem('billboard_print_cellTransparent', JSON.stringify(cellTransparent));
 
       // 2. تجهيز البيانات للحفظ السحابي
@@ -499,7 +533,7 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
         headerTextColor,
         borderColor,
         alternateRowColor,
-        columns,
+        columns: availableColumns,
         cellTransparent,
       };
 
@@ -622,7 +656,7 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
 
   // تفعيل/إلغاء تفعيل عمود
   const toggleColumnVisibility = (key: string) => {
-    const updated = columns.map(col => {
+    const updated = availableColumns.map(col => {
       if (col.key === key) {
         return { ...col, visible: !col.visible };
       }
@@ -667,8 +701,9 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
   }, [billboards, selectedBillboardIds]);
 
   const billboardsData = useMemo(() => {
-    return prepareBillboardsData(selectedBillboards);
-  }, [selectedBillboards, hidePrice]);
+    const defaultPrintSizes = new Map(sizeCatalog?.map(size => [size.name.trim().toLowerCase(), size.print_size]));
+    return prepareBillboardsData(selectedBillboards, defaultPrintSizes);
+  }, [selectedBillboards, hidePrice, sizeCatalog]);
 
   const bgUrl = getBackgroundUrl();
   const tableBgUrl = bgUrl === '' ? '' : (bgUrl || templateTableBackgroundUrl || '/bgc2.svg');
@@ -709,19 +744,14 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
     return pages[idx] || '';
   }, [pages, previewPageIndex]);
 
-  // تحديث محتوى الـ iframe للمعاينة الحية بشكل آمن وتفاعلي
-  useEffect(() => {
-    const iframe = iframeRef.current;
-    if (!iframe) return;
-    const doc = iframe.contentDocument || iframe.contentWindow?.document;
-    if (!doc) return;
-
-    const fullHTML = `
+  const previewDocument = useMemo(() => `
       <!DOCTYPE html>
-      <html dir="rtl">
+      <html lang="ar" dir="rtl">
       <head>
         <meta charset="utf-8" />
         <style>
+          @font-face { font-family: 'Doran'; src: url('/Doran-Regular.otf') format('opentype'); font-weight: 400; }
+          @font-face { font-family: 'Doran'; src: url('/Doran-Bold.otf') format('opentype'); font-weight: 700; }
           body {
             margin: 0;
             padding: 0;
@@ -730,9 +760,6 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
             height: 3508px;
             overflow: hidden;
           }
-          /* تحميل خطوط الفارس الذهبي */
-          @import url('https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;900&family=Manrope:wght@400;600;800&display=swap');
-          
           .contract-preview-container {
             width: 2480px !important;
             height: 3508px !important;
@@ -745,12 +772,7 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
         ${currentPageHtml}
       </body>
       </html>
-    `;
-
-    doc.open();
-    doc.write(fullHTML);
-    doc.close();
-  }, [currentPageHtml]);
+    `, [currentPageHtml]);
 
   // تصحيح الصفحة الحالية في حال تقلص عدد الصفحات
   useEffect(() => {
@@ -774,54 +796,31 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
         return;
       }
 
-      printMultiplePages(pages, {
+      const opened = printMultiplePages(pages, {
         title: `طباعة اللوحات${partnerName ? ` - ${partnerName}` : ''} - ${selectedBillboards.length} لوحة${sizeSummary && sizeSummary.length > 0 ? ` | ${sizeSummary.map(([s, c]) => `${s}(${c})`).join(' - ')}` : ''}`,
         designWidth: 2480,
         designHeight: 3508,
+        keepPrintColors: true,
       });
 
-      toast.success(`تم تحضير ${selectedBillboards.length} لوحة للطباعة`);
+      if (opened) {
+        toast.success(`تم تحضير ${selectedBillboards.length} لوحة للطباعة`);
+        onOpenChange(false);
+      }
     } catch (error) {
       console.error('Print error:', error);
       toast.error('حدث خطأ أثناء الطباعة');
     } finally {
       setIsPrinting(false);
-      onOpenChange(false);
     }
-  };
-
-  // مكون حقل اللون المطور
-  const ColorField = ({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) => {
-    return (
-      <div className="flex items-center justify-between p-2 rounded-lg bg-muted/40 border border-border/50 hover:bg-muted/60 transition-colors">
-        <span className="text-xs font-medium text-muted-foreground">{label}</span>
-        <div className="flex items-center gap-2">
-          <Input 
-            type="text" 
-            value={value} 
-            onChange={(e) => onChange(e.target.value)} 
-            className="w-20 h-7 text-[11px] px-1.5 text-center font-mono rounded-md"
-            dir="ltr"
-          />
-          <div className="relative w-7 h-7 rounded-md border border-border overflow-hidden cursor-pointer shadow-sm shrink-0">
-            <input 
-              type="color" 
-              value={value} 
-              onChange={(e) => onChange(e.target.value)}
-              className="absolute inset-0 w-full h-full p-0 border-0 cursor-pointer scale-[1.4] transform-gpu"
-            />
-          </div>
-        </div>
-      </div>
-    );
   };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-7xl w-[96vw] h-[92vh] max-h-[92vh] overflow-hidden flex flex-col p-4 bg-background border-border/80 rounded-2xl shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+      <DialogContent dir="rtl" className="h-[94dvh] max-h-[94dvh] w-[96vw] !max-w-7xl overflow-hidden flex flex-col gap-0 p-3 sm:p-4 bg-background border-border/80 rounded-2xl shadow-2xl">
         {/* رأس النافذة */}
-        <DialogHeader className="pb-2 border-b flex flex-row justify-between items-center space-y-0 shrink-0">
-          <DialogTitle className="text-base font-bold leading-relaxed flex items-center gap-2">
+        <DialogHeader className="pb-3 pl-7 border-b flex flex-row flex-wrap justify-between items-center gap-2 space-y-0 shrink-0 text-start">
+          <DialogTitle className="text-base font-bold leading-relaxed flex flex-wrap items-center gap-2">
             <Printer className="h-5 w-5 text-primary shrink-0" />
             <span className="font-semibold text-lg text-foreground">خيارات طباعة اللوحات المتقدمة</span>
             {partnerName && (
@@ -837,10 +836,10 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
         </DialogHeader>
 
         {/* جسم النافذة الرئيسي المقسم */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1 overflow-hidden mt-3 min-h-0">
+        <div className="grid grid-cols-1 lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)] gap-3 flex-1 overflow-y-auto lg:overflow-hidden my-3 min-h-0">
           
           {/* العمود الأول (يمين): تصفية واختيار اللوحات */}
-          <div className="lg:col-span-3 h-full overflow-hidden border border-border/60 rounded-xl bg-card flex flex-col shadow-sm">
+          <div className="order-3 lg:order-none lg:col-span-3 h-72 lg:h-full min-w-0 overflow-hidden border border-border/60 rounded-xl bg-card flex flex-col shadow-sm">
             <div className="flex flex-col h-full overflow-hidden">
               {/* العنوان والعدد */}
               <div className="p-3 border-b flex justify-between items-center bg-muted/40 shrink-0">
@@ -866,7 +865,7 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
 
               {/* تحديد الكل */}
               <div className="p-2.5 border-b bg-muted/20 flex items-center justify-between shrink-0">
-                <div className="flex items-center gap-2 cursor-pointer" onClick={() => handleSelectAll(!selectAll)}>
+                <div className="flex items-center gap-2">
                   <Checkbox 
                     checked={selectAll} 
                     onCheckedChange={handleSelectAll}
@@ -931,8 +930,8 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
           </div>
 
           {/* العمود الثاني (الوسط): لوحة تحكم إعدادات الطباعة والجدول */}
-          <div className="lg:col-span-4 h-full overflow-hidden border border-border/60 rounded-xl bg-card flex flex-col shadow-sm">
-            <div className="p-3 border-b flex justify-between items-center bg-muted/40 shrink-0">
+          <div className="lg:col-span-4 min-w-0 h-auto lg:h-full overflow-hidden border border-border/60 rounded-xl bg-card flex flex-col shadow-sm">
+            <div className="p-3 border-b flex flex-wrap gap-2 justify-between items-center bg-muted/40 shrink-0">
               <div className="flex items-center gap-1.5">
                 <Settings className="h-4 w-4 text-primary" />
                 <span className="font-bold text-xs text-foreground">تخصيص الخيارات والقالب</span>
@@ -965,9 +964,88 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
               </div>
             </div>
 
-            <ScrollArea className="flex-1 min-h-0">
+            <ScrollArea className="h-72 lg:h-auto lg:flex-1 min-h-0">
               <div className="p-3 space-y-4">
+                <fieldset className="min-w-0 space-y-2">
+                  <legend className="text-sm font-semibold text-foreground">أعمدة الجدول</legend>
+                  <div className="grid grid-cols-2 gap-1 rounded-lg border border-border/60 bg-muted/25 p-2">
+                    {availableColumns.filter(col => !hidePrice || col.key !== 'price').map(col => (
+                      <Label key={col.key} className="flex min-h-9 items-center gap-2 rounded-md px-2 text-xs leading-snug cursor-pointer hover:bg-muted/60">
+                        <Checkbox checked={col.visible} onCheckedChange={() => toggleColumnVisibility(col.key)} className="shrink-0" />
+                        {col.label}
+                      </Label>
+                    ))}
+                  </div>
+                </fieldset>
                 
+                {/* القسم الفرعي 2: إعدادات وألوان الجدول */}
+                <div className="space-y-2.5">
+                  <Label className="text-xs font-bold text-foreground block">تصميم وألوان الجدول</Label>
+
+                  <div className="space-y-2">
+                    {/* لون رأس الجدول */}
+                    <ColorField
+                      label="لون رأس الجدول (الخلفية)"
+                      value={headerBgColor}
+                      onChange={setHeaderBgColor}
+                    />
+
+                    {/* لون نص رأس الجدول */}
+                    <ColorField
+                      label="لون نص رأس الجدول"
+                      value={headerTextColor}
+                      onChange={setHeaderTextColor}
+                    />
+
+                    {/* لون حدود الجدول */}
+                    <ColorField
+                      label="لون حدود الجدول والشبكة"
+                      value={borderColor}
+                      onChange={setBorderColor}
+                    />
+
+                    {/* لون الصفوف البديلة */}
+                    <ColorField
+                      label="لون الصفوف الفردية البديلة"
+                      value={alternateRowColor}
+                      onChange={setAlternateRowColor}
+                    />
+
+                    {/* الحد الأقصى للأسطر في كل صفحة */}
+                    <div className="flex items-center justify-between p-2 rounded-lg bg-muted/40 border border-border/50">
+                      <span className="text-xs font-medium text-muted-foreground">عدد الأسطر الأقصى بالصفحة</span>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          variant="outline"
+                          size="icon"
+                          className="h-7 w-7 rounded-md cursor-pointer"
+                          onClick={() => setMaxRows(prev => Math.max(1, prev - 1))}
+                        >
+                          <Minus className="h-3 w-3" />
+                        </Button>
+                        <span className="w-8 text-center text-sm font-semibold tabular-nums text-foreground">{maxRows}</span>
+                        <Button
+                          variant="outline"
+                          size="icon"
+                          className="h-7 w-7 rounded-md cursor-pointer"
+                          onClick={() => setMaxRows(prev => Math.min(30, prev + 1))}
+                        >
+                          <Plus className="h-3 w-3" />
+                        </Button>
+                      </div>
+                    </div>
+
+                    {/* إخفاء خلفية الخلايا وجعلها شفافة */}
+                    <div className="flex items-center justify-between p-2 rounded-lg bg-muted/40 border border-border/50">
+                      <span className="text-xs font-medium text-muted-foreground">خلفية الخلايا شفافة (إخفاء الأبيض)</span>
+                      <Switch
+                        checked={cellTransparent}
+                        onCheckedChange={setCellTransparent}
+                      />
+                    </div>
+                  </div>
+                </div>
+
                 {/* القسم الفرعي 1: قالب خلفية الطباعة */}
                 <div className="space-y-2.5">
                   <Label className="text-xs font-bold text-foreground block">قالب خلفية الصفحة</Label>
@@ -1148,105 +1226,6 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
                   )}
                 </div>
 
-                {/* القسم الفرعي 2: إعدادات وألوان الجدول */}
-                <div className="space-y-2.5">
-                  <Label className="text-xs font-bold text-foreground block">تصميم وألوان الجدول</Label>
-                  
-                  <div className="space-y-2">
-                    {/* لون رأس الجدول */}
-                    <ColorField 
-                      label="لون رأس الجدول (الخلفية)"
-                      value={headerBgColor}
-                      onChange={setHeaderBgColor}
-                    />
-                    
-                    {/* لون نص رأس الجدول */}
-                    <ColorField 
-                      label="لون نص رأس الجدول"
-                      value={headerTextColor}
-                      onChange={setHeaderTextColor}
-                    />
-
-                    {/* لون حدود الجدول */}
-                    <ColorField 
-                      label="لون حدود الجدول والشبكة"
-                      value={borderColor}
-                      onChange={setBorderColor}
-                    />
-
-                    {/* لون الصفوف البديلة */}
-                    <ColorField 
-                      label="لون الصفوف الفردية البديلة"
-                      value={alternateRowColor}
-                      onChange={setAlternateRowColor}
-                    />
-
-                    {/* الحد الأقصى للأسطر في كل صفحة */}
-                    <div className="flex items-center justify-between p-2 rounded-lg bg-muted/40 border border-border/50">
-                      <span className="text-xs font-medium text-muted-foreground">عدد الأسطر الأقصى بالصفحة</span>
-                      <div className="flex items-center gap-2">
-                        <Button 
-                          variant="outline" 
-                          size="icon" 
-                          className="h-7 w-7 rounded-md cursor-pointer"
-                          onClick={() => setMaxRows(prev => Math.max(1, prev - 1))}
-                        >
-                          <Minus className="h-3 w-3" />
-                        </Button>
-                        <span className="w-8 text-center text-sm font-semibold tabular-nums text-foreground">{maxRows}</span>
-                        <Button 
-                          variant="outline" 
-                          size="icon" 
-                          className="h-7 w-7 rounded-md cursor-pointer"
-                          onClick={() => setMaxRows(prev => Math.min(30, prev + 1))}
-                        >
-                          <Plus className="h-3 w-3" />
-                        </Button>
-                      </div>
-                    </div>
-
-                    {/* إخفاء خلفية الخلايا وجعلها شفافة */}
-                    <div className="flex items-center justify-between p-2 rounded-lg bg-muted/40 border border-border/50">
-                      <span className="text-xs font-medium text-muted-foreground">خلفية الخلايا شفافة (إخفاء الأبيض)</span>
-                      <Switch 
-                        checked={cellTransparent} 
-                        onCheckedChange={setCellTransparent}
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* القسم الفرعي 3: التحكم بالأعمدة المعروضة */}
-                {columns.length > 0 && (
-                  <div className="space-y-2">
-                    <Label className="text-xs font-bold text-foreground block">التحكم بالأعمدة (كم عمود)</Label>
-                    <div className="grid grid-cols-2 gap-2 p-2.5 bg-muted/30 rounded-xl border border-border/50">
-                      {columns.map(col => {
-                        // عدم إظهار حقل السعر للتحكم إذا كان hidePrice مفعلاً
-                        if (col.key === 'price' && hidePrice) return null;
-                        
-                        return (
-                          <div 
-                            key={col.key} 
-                            className="flex items-center gap-2 hover:bg-muted/50 p-1 rounded-lg transition-colors cursor-pointer" 
-                            onClick={() => toggleColumnVisibility(col.key)}
-                          >
-                            <Checkbox 
-                              checked={col.visible} 
-                              onCheckedChange={() => toggleColumnVisibility(col.key)}
-                              id={`col-${col.key}`}
-                              className="cursor-pointer border-border"
-                            />
-                            <Label htmlFor={`col-${col.key}`} className="text-xs font-medium cursor-pointer flex-1 text-foreground">
-                              {col.label}
-                            </Label>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
                 {/* القسم الفرعي 4: خيارات تجميلية إضافية */}
                 <div className="space-y-2.5">
                   <Label className="text-xs font-bold text-foreground block">خيارات عامة</Label>
@@ -1288,7 +1267,7 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
           </div>
 
           {/* العمود الثالث (يسار): المعاينة الحية */}
-          <div className="lg:col-span-5 h-full overflow-hidden border border-border/60 rounded-xl bg-card flex flex-col shadow-sm">
+          <div className="lg:col-span-5 h-[55dvh] lg:h-full min-w-0 overflow-hidden border border-border/60 rounded-xl bg-card flex flex-col shadow-sm">
             <div className="p-3 border-b flex justify-between items-center bg-muted/40 shrink-0">
               <div className="flex items-center gap-1.5">
                 <FileImage className="h-4 w-4 text-primary" />
@@ -1332,9 +1311,9 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
 
             {/* منطقة عرض المعاينة باستخدام iframe scaled */}
             <div 
-              className="flex-1 p-3 flex flex-col items-center justify-center bg-muted/10 overflow-auto relative min-h-0"
+              className="flex-1 overflow-auto bg-muted/40 p-3 min-h-0"
               onWheel={(e) => {
-                if (pages.length <= 1) return;
+                if (pages.length <= 1 || e.currentTarget.scrollHeight > e.currentTarget.clientHeight) return;
                 const now = Date.now();
                 if (now - lastWheelTimeRef.current < 200) return;
                 if (e.deltaY > 15) {
@@ -1347,27 +1326,16 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
               }}
             >
               {pages.length > 0 ? (
-                <div 
-                  className="flex items-center justify-center p-1 bg-white border rounded-xl overflow-hidden shadow-inner"
-                  style={{
-                    width: '100%',
-                    height: '100%',
-                    minHeight: '380px',
-                    maxHeight: 'calc(90vh - 230px)',
-                  }}
-                >
                   <div 
-                    className="relative flex items-center justify-center"
+                    className="relative mx-auto overflow-hidden rounded-sm bg-white shadow ring-1 ring-border/60"
                     style={{
                       width: `${2480 * zoomScale}px`,
                       height: `${3508 * zoomScale}px`,
-                      overflow: 'hidden',
-                      transition: 'all 0.15s ease-out',
                     }}
                   >
                     <iframe
-                      ref={iframeRef}
-                      title="live-print-preview"
+                      srcDoc={previewDocument}
+                      title="معاينة جدول اللوحات للطباعة"
                       style={{
                         position: 'absolute',
                         top: 0,
@@ -1382,11 +1350,12 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
                       }}
                     />
                   </div>
-                </div>
               ) : (
                 <div className="text-center p-6 text-muted-foreground flex flex-col items-center gap-2.5">
                   <Printer className="h-9 w-9 text-muted-foreground/30 animate-pulse" />
-                  <p className="text-xs font-bold text-foreground">الرجاء اختيار لوحة واحدة على الأقل لرؤية المعاينة الحية</p>
+                  <p className="text-sm font-medium text-foreground">
+                    {selectedBillboards.length ? 'أظهر عمودًا يحتوي على بيانات لمعاينة الجدول.' : 'اختر لوحة واحدة على الأقل لمعاينة الجدول.'}
+                  </p>
                 </div>
               )}
             </div>
@@ -1403,8 +1372,9 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
                   type="range" 
                   min="0.10" 
                   max="0.45" 
-                  step="0.05"
+                  step="0.025"
                   value={zoomScale} 
+                  aria-label="تكبير معاينة الطباعة"
                   onChange={(e) => setZoomScale(parseFloat(e.target.value))}
                   className="flex-1 h-1 bg-muted-foreground/20 rounded-lg appearance-none cursor-pointer accent-primary"
                 />
@@ -1429,7 +1399,7 @@ export const BillboardPrintWithSelection: React.FC<BillboardPrintWithSelectionPr
           </Button>
           <Button 
             onClick={handlePrint} 
-            disabled={isPrinting || templateLoading || selectedBillboardIds.size === 0}
+            disabled={isPrinting || templateLoading || pages.length === 0}
             className="gap-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground font-bold shadow-md cursor-pointer transition-colors duration-150"
           >
             {isPrinting ? (

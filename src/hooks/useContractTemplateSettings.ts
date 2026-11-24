@@ -41,6 +41,7 @@ export interface TableSettings {
   headerFontWeight: string;
   cellTextAlign: string;
   headerTextAlign: string;
+  uniformHeaderColors?: boolean;
   columns: TableColumnSettings[];
   highlightedColumns: string[];
   highlightedColumnBgColor: string;
