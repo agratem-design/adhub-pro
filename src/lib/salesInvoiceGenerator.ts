@@ -55,7 +55,7 @@ export async function generateSalesInvoiceHTML(data: SalesInvoiceData, previewSt
     if (item.width) dimParts.push(`<span class="num">${item.width}</span>`);
     if (item.height) dimParts.push(`<span class="num">${item.height}</span>`);
     if (item.depth) dimParts.push(`<span class="num">${item.depth}</span>`);
-    const dimHtml = dimParts.length >= 2 ? `<div style="font-size:11px;color:#666;margin-top:3px;direction:rtl;">الأبعاد: ${dimParts.join(' × ')} سم</div>` : '';
+    const dimHtml = dimParts.length >= 1 ? `<div style="font-size:11px;color:#666;margin-top:3px;direction:rtl;">الأبعاد: ${dimParts.join(' × ')} سم</div>` : '';
     return `
     <tr class="${idx % 2 === 0 ? 'even-row' : 'odd-row'}">
       <td style="text-align:right;font-weight:600;direction:rtl;">${item.description}${dimHtml}</td>

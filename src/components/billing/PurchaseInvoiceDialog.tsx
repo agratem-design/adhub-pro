@@ -8,7 +8,7 @@ import { Plus, Trash2, Printer } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { generatePurchaseInvoiceHTML } from '@/components/billing/InvoiceTemplates';
 import { ImageUploadZone } from '@/components/ui/image-upload-zone';
-import { DimensionsRow, DuplicateItemControl } from '@/components/billing/InvoiceItemExtras';
+import { InvoiceItemCard, calculateItemTotalPrice } from '@/components/billing/InvoiceItemExtras';
 import { formatAmount } from '@/lib/formatUtils';
 
 interface PurchaseItem {
@@ -45,6 +45,7 @@ export function PurchaseInvoiceDialog({
   const [invoiceName, setInvoiceName] = useState('فاتورة مشتريات');
   const [notes, setNotes] = useState('');
   const [discount, setDiscount] = useState(0);
+  const [invoiceImageUrl, setInvoiceImageUrl] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [unitSuggestions, setUnitSuggestions] = useState<string[]>([]);
 
@@ -127,10 +128,14 @@ export function PurchaseInvoiceDialog({
     newItems[index] = { ...newItems[index], [field]: value };
     
     // حساب الإجمالي تلقائياً
-    if (field === 'quantity' || field === 'unit_price') {
-      const q = Number(field === 'quantity' ? value : newItems[index].quantity) || 0;
-      const p = Number(field === 'unit_price' ? value : newItems[index].unit_price) || 0;
-      newItems[index].total_price = q * p;
+    if (
+      field === 'quantity' ||
+      field === 'unit_price' ||
+      field === 'width' ||
+      field === 'height' ||
+      field === 'depth'
+    ) {
+      newItems[index].total_price = calculateItemTotalPrice(newItems[index]);
     }
     
     setItems(newItems);
@@ -143,6 +148,14 @@ export function PurchaseInvoiceDialog({
     try {
       setIsSaving(true);
 
+      const unnamedPricedItem = items.find(
+        (item) => !item.item_name.trim() && (Number(item.unit_price) > 0 || Number(item.total_price) > 0)
+      );
+      if (unnamedPricedItem) {
+        toast.error('يرجى إدخال اسم الصنف لجميع الأصناف التي تحتوي على سعر');
+        return;
+      }
+
       // التحقق من البيانات
       const validItems = items
         .filter(item => item.item_name.trim())
@@ -151,7 +164,13 @@ export function PurchaseInvoiceDialog({
           quantity: Number(rest.quantity) || 1,
           unit: rest.unit || 'قطعة',
           unit_price: Number(rest.unit_price) || 0,
-          total_price: (Number(rest.quantity) || 1) * (Number(rest.unit_price) || 0),
+          total_price: calculateItemTotalPrice({
+            quantity: Number(rest.quantity) || 1,
+            unit_price: Number(rest.unit_price) || 0,
+            width: rest.width ?? null,
+            height: rest.height ?? null,
+            depth: rest.depth ?? null,
+          }),
           image_url: rest.image_url ? rest.image_url.trim() : null,
           width: rest.width ?? null,
           height: rest.height ?? null,
@@ -163,6 +182,9 @@ export function PurchaseInvoiceDialog({
         return;
       }
 
+      const savedSubtotal = validItems.reduce((sum, item) => sum + (Number(item.total_price) || 0), 0);
+      const savedTotalAmount = Math.max(0, savedSubtotal - (Number(discount) || 0));
+
       // توليد رقم الفاتورة
       const invoiceNumber = `PUR-${Date.now()}`;
 
@@ -173,9 +195,10 @@ export function PurchaseInvoiceDialog({
           invoice_number: invoiceNumber,
           customer_id: customerId,
           customer_name: customerName,
-          total_amount: totalAmount,
+          total_amount: savedTotalAmount,
           discount: discount || 0,
           invoice_name: invoiceName || 'فاتورة مشتريات',
+          image_url: invoiceImageUrl ? invoiceImageUrl.trim() : null,
           notes: notes || null
         })
         .select()
@@ -208,7 +231,7 @@ export function PurchaseInvoiceDialog({
         .from('customer_payments')
         .insert({
           customer_id: customerId,
-          amount: -totalAmount, // سالب لأنها مشتريات (دين للعميل)
+          amount: -savedTotalAmount, // سالب لأنها مشتريات (دين للعميل)
           method: 'نقدي',
           paid_at: new Date().toISOString().split('T')[0],
           notes: `فاتورة مشتريات ${invoiceNumber}` + (notes ? ` - ${notes}` : ''),
@@ -261,10 +284,11 @@ export function PurchaseInvoiceDialog({
   };
 
   const resetForm = () => {
-    setItems([{ item_name: '', quantity: 1, unit: 'قطعة', unit_price: 0, total_price: 0, image_url: '' }]);
+    setItems([{ id: `item-${Date.now()}`, item_name: '', quantity: 1, unit: 'قطعة', unit_price: 0, total_price: 0, image_url: '' }]);
     setInvoiceName('فاتورة مشتريات');
     setNotes('');
     setDiscount(0);
+    setInvoiceImageUrl('');
   };
 
   return (
@@ -304,123 +328,17 @@ export function PurchaseInvoiceDialog({
 
             <div className="space-y-4">
               {items.map((item, index) => (
-                <div key={item.id || `item-${index}`} className="bg-muted/30 p-4 rounded-xl border border-border space-y-3 relative shadow-sm">
-                  <div className="flex items-center justify-between pb-2 border-b border-border/50">
-                    <span className="font-semibold text-card-foreground text-base">
-                      صنف {index + 1}
-                    </span>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => removeItem(index)}
-                      className="text-destructive hover:text-destructive hover:bg-destructive/10 h-8 px-2.5 gap-1.5 rounded-lg"
-                      title={items.length === 1 ? 'تفريغ بيانات هذا الصنف' : 'حذف هذا الصنف بالكامل'}
-                    >
-                      <Trash2 className="h-4 w-4 text-destructive" />
-                      <span className="text-xs font-semibold">{items.length === 1 ? 'تفريغ الصنف' : 'حذف الصنف'}</span>
-                    </Button>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
-                    <div className="md:col-span-2">
-                      <label className="expenses-form-label block mb-1.5 text-xs">اسم الصنف <span className="text-destructive">*</span></label>
-                      <Input
-                        value={item.item_name}
-                        onChange={(e) => updateItem(index, 'item_name', e.target.value)}
-                        placeholder="مثال: طباعة، تركيب، مواد..."
-                        className="bg-input border-border text-card-foreground"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="expenses-form-label block mb-1.5 text-xs">الوحدة</label>
-                      <Input
-                        list={`unit-suggestions-${index}`}
-                        value={item.unit}
-                        onChange={(e) => updateItem(index, 'unit', e.target.value)}
-                        placeholder="قطعة، متر..."
-                        className="bg-input border-border text-card-foreground"
-                      />
-                      <datalist id={`unit-suggestions-${index}`}>
-                        {unitSuggestions.map(u => (
-                          <option key={u} value={u} />
-                        ))}
-                      </datalist>
-                    </div>
-
-                    <div>
-                      <label className="expenses-form-label block mb-1.5 text-xs">الكمية <span className="text-destructive">*</span></label>
-                      <Input
-                        type="number"
-                        min="1"
-                        value={item.quantity}
-                        onChange={(e) => updateItem(index, 'quantity', Number(e.target.value) || 1)}
-                        className="bg-input border-border text-card-foreground"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="expenses-form-label block mb-1.5 text-xs">سعر الوحدة <span className="text-destructive">*</span></label>
-                      <Input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={item.unit_price}
-                        onChange={(e) => updateItem(index, 'unit_price', Number(e.target.value) || 0)}
-                        className="bg-input border-border text-card-foreground"
-                      />
-                    </div>
-                  </div>
-
-                  {/* صورة الصنف مع زر حذف مباشر */}
-                  <div className="mt-2 pt-2 border-t border-border/40">
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label className="expenses-form-label text-xs">صورة الصنف (اختياري)</label>
-                      {item.image_url && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => {
-                            updateItem(index, 'image_url', '');
-                            toast.success('تم حذف صورة الصنف');
-                          }}
-                          className="text-xs text-destructive hover:text-destructive hover:bg-destructive/10 h-7 px-2 gap-1 font-medium"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          حذف الصورة
-                        </Button>
-                      )}
-                    </div>
-                    <ImageUploadZone
-                      value={item.image_url}
-                      onChange={(url) => updateItem(index, 'image_url', url)}
-                      onClear={() => updateItem(index, 'image_url', '')}
-                      imageName={`purchase-item-${index}`}
-                      folder="invoices"
-                      showUrlInput={false}
-                      showPreview={!!item.image_url}
-                      dropZoneHeight="h-16"
-                      previewHeight="h-24"
-                      label=""
-                    />
-                  </div>
-                  <DimensionsRow
-                    width={item.width}
-                    height={item.height}
-                    depth={item.depth}
-                    onChange={(f, v) => updateItem(index, f, v)}
-                  />
-                  <div className="mt-2 flex items-center justify-between text-sm bg-muted/40 p-2.5 rounded-lg border border-border/50">
-                    <span className="text-muted-foreground font-medium">إجمالي هذا الصنف:</span>
-                    <span className="expenses-amount-calculated font-bold text-base text-primary">{formatAmount(item.total_price)} د.ل</span>
-                  </div>
-                  <DuplicateItemControl
-                    onDuplicate={(c) => duplicateItem(index, c)}
-                    disabled={!item.item_name.trim()}
-                  />
-                </div>
+                <InvoiceItemCard
+                  key={item.id || `item-${index}`}
+                  item={item}
+                  index={index}
+                  totalItems={items.length}
+                  unitSuggestions={unitSuggestions}
+                  imagePrefix="purchase"
+                  onUpdate={updateItem}
+                  onRemove={removeItem}
+                  onDuplicate={duplicateItem}
+                />
               ))}
             </div>
           </div>
@@ -436,6 +354,40 @@ export function PurchaseInvoiceDialog({
               min="0"
               step="0.01"
               className="bg-input border-border text-card-foreground"
+            />
+          </div>
+
+          {/* صورة الفاتورة */}
+          <div className="expenses-preview-item">
+            <div className="flex items-center justify-between mb-2">
+              <h3 className="expenses-preview-label">صورة الفاتورة (اختياري)</h3>
+              {invoiceImageUrl && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setInvoiceImageUrl('');
+                    toast.success('تم حذف صورة الفاتورة');
+                  }}
+                  className="text-xs text-destructive hover:text-destructive hover:bg-destructive/10 h-7 px-2 gap-1 font-medium"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  حذف الصورة
+                </Button>
+              )}
+            </div>
+            <ImageUploadZone
+              value={invoiceImageUrl}
+              onChange={(url) => setInvoiceImageUrl(url)}
+              onClear={() => setInvoiceImageUrl('')}
+              imageName={`purchase-invoice-${Date.now()}`}
+              folder="invoices"
+              showUrlInput={false}
+              showPreview={!!invoiceImageUrl}
+              dropZoneHeight="h-20"
+              previewHeight="h-32"
+              label=""
             />
           </div>
 

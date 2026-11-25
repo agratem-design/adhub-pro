@@ -168,7 +168,11 @@ export function PurchaseInvoicesSection({ customerId, customerName, invoices, on
           unitPrice: item.unit_price,
           total: item.total_price,
           image_url: item.image_url || undefined,
+          width: item.width ?? null,
+          height: item.height ?? null,
+          depth: item.depth ?? null,
         })),
+        discount: Number((invoice as any).discount) || 0,
         totalAmount: invoice.total_amount,
         notes: invoice.notes || undefined,
       } as any);
@@ -256,6 +260,16 @@ export function PurchaseInvoicesSection({ customerId, customerName, invoices, on
                         {inv.locked && <Lock className="h-3 w-3 text-amber-500" aria-label="مقفلة" />}
                       </div>
                       <div className="text-xs tabular-nums text-muted-foreground">#{inv.invoice_number}</div>
+                      {(inv as any).image_url && (
+                        <a
+                          href={(inv as any).image_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline mt-0.5"
+                        >
+                          عرض صورة الفاتورة
+                        </a>
+                      )}
                     </td>
                     <td className="px-3 py-2 text-xs tabular-nums text-muted-foreground">{fmtDate(inv.invoice_date)}</td>
                     <td className="px-3 py-2 text-left font-semibold tabular-nums">{fmtMoney(total)}</td>

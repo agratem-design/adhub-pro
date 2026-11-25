@@ -8,7 +8,7 @@ import { formatAmount } from '@/lib/formatUtils';
 import { supabase } from '@/integrations/supabase/client';
 import { generateSalesInvoiceHTML } from '@/components/billing/InvoiceTemplates';
 import { ImageUploadZone } from '@/components/ui/image-upload-zone';
-import { DimensionsRow, DuplicateItemControl } from '@/components/billing/InvoiceItemExtras';
+import { InvoiceItemCard, calculateItemTotalPrice } from '@/components/billing/InvoiceItemExtras';
 
 interface SalesItem {
   id?: string;
@@ -58,6 +58,7 @@ export function SalesInvoiceEditDialog({
   const [invoiceDate, setInvoiceDate] = useState('');
   const [discount, setDiscount] = useState(0);
   const [notes, setNotes] = useState('');
+  const [invoiceImageUrl, setInvoiceImageUrl] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const lastLoadedInvoiceIdRef = useRef<string | null>(null);
 
@@ -88,18 +89,30 @@ export function SalesInvoiceEditDialog({
             : invoice.items;
 
           const loadedItems: SalesItem[] = Array.isArray(parsedItems) && parsedItems.length > 0
-            ? parsedItems.map((item: any, idx: number) => ({
-                id: `item-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-                item_name: item.item_name || item.description || '',
-                quantity: Number(item.quantity) || 1,
-                unit: item.unit || 'قطعة',
-                unit_price: Number(item.unit_price ?? item.unitPrice) || 0,
-                total_price: Number(item.total_price ?? item.total) || ((Number(item.quantity) || 1) * (Number(item.unit_price ?? item.unitPrice) || 0)),
-                image_url: item.image_url || '',
-                width: item.width ?? null,
-                height: item.height ?? null,
-                depth: item.depth ?? null
-              }))
+            ? parsedItems.map((item: any, idx: number) => {
+                const quantity = Number(item.quantity) || 1;
+                const unit_price = Number(item.unit_price ?? item.unitPrice) || 0;
+                const width = item.width ?? null;
+                const height = item.height ?? null;
+                const depth = item.depth ?? null;
+                const hasDims = (width != null && Number(width) > 0) ||
+                  (height != null && Number(height) > 0) ||
+                  (depth != null && Number(depth) > 0);
+                return {
+                  id: `item-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+                  item_name: item.item_name || item.description || '',
+                  quantity,
+                  unit: item.unit || 'قطعة',
+                  unit_price,
+                  total_price: hasDims
+                    ? calculateItemTotalPrice({ quantity, unit_price, width, height, depth })
+                    : (Number(item.total_price ?? item.total) || (quantity * unit_price)),
+                  image_url: item.image_url || '',
+                  width,
+                  height,
+                  depth,
+                };
+              })
             : [{ id: `item-${Date.now()}`, item_name: '', quantity: 1, unit: 'قطعة', unit_price: 0, total_price: 0, image_url: '' }];
 
           setItems(loadedItems);
@@ -112,6 +125,7 @@ export function SalesInvoiceEditDialog({
         const rawDate = invoice.invoice_date || '';
         setInvoiceDate(rawDate ? rawDate.slice(0, 10) : '');
         setDiscount(Number((invoice as any).discount) || 0);
+        setInvoiceImageUrl((invoice as any).image_url || '');
         setNotes(invoice.notes || '');
       }
     } else if (!open) {
@@ -178,10 +192,14 @@ export function SalesInvoiceEditDialog({
     const newItems = [...items];
     newItems[index] = { ...newItems[index], [field]: value };
 
-    if (field === 'quantity' || field === 'unit_price') {
-      const q = Number(field === 'quantity' ? value : newItems[index].quantity) || 0;
-      const p = Number(field === 'unit_price' ? value : newItems[index].unit_price) || 0;
-      newItems[index].total_price = q * p;
+    if (
+      field === 'quantity' ||
+      field === 'unit_price' ||
+      field === 'width' ||
+      field === 'height' ||
+      field === 'depth'
+    ) {
+      newItems[index].total_price = calculateItemTotalPrice(newItems[index]);
     }
 
     setItems(newItems);
@@ -195,6 +213,14 @@ export function SalesInvoiceEditDialog({
 
     try {
       setIsSaving(true);
+
+      const unnamedPricedItem = items.find(
+        (item) => !item.item_name.trim() && (Number(item.unit_price) > 0 || Number(item.total_price) > 0)
+      );
+      if (unnamedPricedItem) {
+        toast.error('يرجى إدخال اسم الصنف لجميع الأصناف التي تحتوي على سعر');
+        return;
+      }
 
       const validItems = items
         .filter(item => item.item_name.trim())
@@ -215,14 +241,18 @@ export function SalesInvoiceEditDialog({
         return;
       }
 
+      const savedSubtotal = validItems.reduce((sum: number, item: any) => sum + (Number(item.total_price) || 0), 0);
+      const savedTotalAmount = Math.max(0, savedSubtotal - (Number(discount) || 0));
+
       const { data: updatedInvoice, error: invoiceError } = await (supabase as any)
         .from('sales_invoices')
         .update({
           items: JSON.stringify(validItems),
-          total_amount: totalAmount,
+          total_amount: savedTotalAmount,
           invoice_name: invoiceName || null,
           invoice_date: invoiceDate || null,
           discount: Number(discount) || 0,
+          image_url: invoiceImageUrl ? invoiceImageUrl.trim() : null,
           notes: notes || null
         })
         .eq('id', invoice.id)
@@ -321,125 +351,17 @@ export function SalesInvoiceEditDialog({
 
             <div className="space-y-4">
               {items.map((item, index) => (
-                <div key={item.id || `item-${index}`} className="bg-muted/30 p-4 rounded-xl border border-border space-y-3 relative transition-all shadow-sm">
-                  <div className="flex items-center justify-between pb-2 border-b border-border/50">
-                    <span className="font-semibold text-card-foreground text-base">
-                      صنف {index + 1}
-                    </span>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => removeItem(index)}
-                      className="text-destructive hover:text-destructive hover:bg-destructive/10 h-8 px-2.5 gap-1.5 rounded-lg"
-                      title={items.length === 1 ? 'تفريغ بيانات هذا الصنف' : 'حذف هذا الصنف بالكامل'}
-                    >
-                      <Trash2 className="h-4 w-4 text-destructive" />
-                      <span className="text-xs font-semibold">{items.length === 1 ? 'تفريغ الصنف' : 'حذف الصنف'}</span>
-                    </Button>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
-                    <div className="md:col-span-2">
-                      <label className="expenses-form-label block mb-1.5 text-xs">اسم الصنف <span className="text-destructive">*</span></label>
-                      <Input
-                        placeholder="اسم الصنف"
-                        value={item.item_name}
-                        onChange={(e) => updateItem(index, 'item_name', e.target.value)}
-                        className="bg-input border-border text-card-foreground"
-                      />
-                    </div>
-                    <div>
-                      <label className="expenses-form-label block mb-1.5 text-xs">الوحدة</label>
-                      <Input
-                        list={`edit-unit-suggestions-${index}`}
-                        value={item.unit || ''}
-                        onChange={(e) => updateItem(index, 'unit', e.target.value)}
-                        placeholder="قطعة، متر..."
-                        className="bg-input border-border text-card-foreground"
-                      />
-                      <datalist id={`edit-unit-suggestions-${index}`}>
-                        {unitSuggestions.map(u => (
-                          <option key={u} value={u} />
-                        ))}
-                      </datalist>
-                    </div>
-                    <div>
-                      <label className="expenses-form-label block mb-1.5 text-xs">الكمية</label>
-                      <Input
-                        type="number"
-                        placeholder="الكمية"
-                        value={item.quantity}
-                        onChange={(e) => updateItem(index, 'quantity', Number(e.target.value))}
-                        min="1"
-                        className="bg-input border-border text-card-foreground"
-                      />
-                    </div>
-                    <div>
-                      <label className="expenses-form-label block mb-1.5 text-xs">السعر الإفرادي</label>
-                      <Input
-                        type="number"
-                        placeholder="السعر"
-                        value={item.unit_price}
-                        onChange={(e) => updateItem(index, 'unit_price', Number(e.target.value))}
-                        min="0"
-                        step="0.01"
-                        className="bg-input border-border text-card-foreground"
-                      />
-                    </div>
-                  </div>
-
-                  {/* صورة الصنف مع زر حذف مباشر */}
-                  <div className="mt-2 pt-2 border-t border-border/40">
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label className="expenses-form-label text-xs">صورة الصنف (اختياري)</label>
-                      {item.image_url && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => {
-                            updateItem(index, 'image_url', '');
-                            toast.success('تم حذف صورة الصنف');
-                          }}
-                          className="text-xs text-destructive hover:text-destructive hover:bg-destructive/10 h-7 px-2 gap-1 font-medium"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          حذف الصورة
-                        </Button>
-                      )}
-                    </div>
-                    <ImageUploadZone
-                      value={item.image_url}
-                      onChange={(url) => updateItem(index, 'image_url', url)}
-                      onClear={() => updateItem(index, 'image_url', '')}
-                      imageName={`sales-item-${index}`}
-                      folder="invoices"
-                      showUrlInput={false}
-                      showPreview={!!item.image_url}
-                      dropZoneHeight="h-16"
-                      previewHeight="h-24"
-                      label=""
-                    />
-                  </div>
-
-                  <DimensionsRow
-                    width={item.width}
-                    height={item.height}
-                    depth={item.depth}
-                    onChange={(f, v) => updateItem(index, f, v)}
-                  />
-
-                  <div className="mt-2 flex items-center justify-between text-sm bg-muted/40 p-2.5 rounded-lg border border-border/50">
-                    <span className="text-muted-foreground font-medium">إجمالي هذا الصنف:</span>
-                    <span className="expenses-amount-calculated font-bold text-base text-primary">{formatAmount(item.total_price)} د.ل</span>
-                  </div>
-
-                  <DuplicateItemControl
-                    onDuplicate={(c) => duplicateItem(index, c)}
-                    disabled={!item.item_name.trim()}
-                  />
-                </div>
+                <InvoiceItemCard
+                  key={item.id || `item-${index}`}
+                  item={item}
+                  index={index}
+                  totalItems={items.length}
+                  unitSuggestions={unitSuggestions}
+                  imagePrefix="sales-edit"
+                  onUpdate={updateItem}
+                  onRemove={removeItem}
+                  onDuplicate={duplicateItem}
+                />
               ))}
             </div>
           </div>
@@ -455,6 +377,40 @@ export function SalesInvoiceEditDialog({
               placeholder="أدخل قيمة التخفيض"
               min="0"
               step="0.01"
+            />
+          </div>
+
+          {/* صورة الفاتورة */}
+          <div className="expenses-preview-item">
+            <div className="flex items-center justify-between mb-2">
+              <h3 className="expenses-preview-label">صورة الفاتورة (اختياري)</h3>
+              {invoiceImageUrl && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setInvoiceImageUrl('');
+                    toast.success('تم حذف صورة الفاتورة');
+                  }}
+                  className="text-xs text-destructive hover:text-destructive hover:bg-destructive/10 h-7 px-2 gap-1 font-medium"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  حذف الصورة
+                </Button>
+              )}
+            </div>
+            <ImageUploadZone
+              value={invoiceImageUrl}
+              onChange={(url) => setInvoiceImageUrl(url)}
+              onClear={() => setInvoiceImageUrl('')}
+              imageName={`sales-invoice-${invoice.id}`}
+              folder="invoices"
+              showUrlInput={false}
+              showPreview={!!invoiceImageUrl}
+              dropZoneHeight="h-20"
+              previewHeight="h-32"
+              label=""
             />
           </div>
 

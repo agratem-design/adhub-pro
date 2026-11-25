@@ -151,14 +151,14 @@ export async function generatePurchaseInvoiceHTML(data: PurchaseInvoiceData, pre
       if (item.width) dimParts.push(`<span class="num">${item.width}</span>`);
       if (item.height) dimParts.push(`<span class="num">${item.height}</span>`);
       if (item.depth) dimParts.push(`<span class="num">${item.depth}</span>`);
-      const dimHtml = dimParts.length >= 2 ? `<div style="font-size:11px;color:#666;margin-top:3px;">الأبعاد: ${dimParts.join(' × ')} سم</div>` : '';
+      const dimHtml = dimParts.length >= 1 ? `<div style="font-size:11px;color:#666;margin-top:3px;">الأبعاد: ${dimParts.join(' × ')} سم</div>` : '';
       return `
       <tr class="${idx % 2 === 0 ? 'even-row' : 'odd-row'}">
         <td>${idx + 1}</td>
-        <td style="text-align:right;font-weight:600;">
-          <div style="display:flex;align-items:center;gap:10px;flex-direction:row-reverse;">
+        <td style="text-align:right;font-weight:600;direction:rtl;">
+          <div style="display:flex;align-items:center;justify-content:flex-start;gap:10px;text-align:right;direction:rtl;">
             ${imgUrl ? `<img src="${imgUrl}" alt="" style="width:80px;height:55px;object-fit:cover;border-radius:6px;border:1px solid #ddd;flex-shrink:0;" />` : ''}
-            <div><span>${item.description || ''}</span>${dimHtml}</div>
+            <div style="text-align:right;"><span>${item.description || ''}</span>${dimHtml}</div>
           </div>
         </td>
         ${hasDuration ? `<td><span class="num">${item.durationMonths || 0}</span> شهر</td>` : ''}
