@@ -12,12 +12,14 @@ export interface SuggestionOption {
  * 🏛️ القائمة المرجعية الموحدة للمصارف الليبية الشائعة
  */
 export const STANDARD_LIBYAN_BANKS: readonly string[] = [
+  'حساب الزبون',
   'مصرف الجمهورية',
   'مصرف التجارة والتنمية',
   'مصرف الوحدة',
   'المصرف التجاري الوطني',
   'مصرف الصحاري',
   'مصرف شمال أفريقيا',
+  'مصرف الأندلس',
   'مصرف الأمان',
   'مصرف النوران',
   'المصرف الإسلامي الليبي',
@@ -33,19 +35,45 @@ export const STANDARD_LIBYAN_BANKS: readonly string[] = [
 ];
 
 /**
- * قاموس التوحيد الذكي لأسماء المصارف
+ * 🏦 القائمة الثابتة المعتمدة لحسابات الاستلام (المصرف المحول إليه)
+ * محصورة في الخيارات الموحدة لمنع تكرار الإدخالات باختلاف الكتابة
+ */
+export const STANDARD_DESTINATION_ACCOUNTS: readonly string[] = [
+  'حساب الفارس الذهبي الجمهورية',
+  'حساب الفارس الذهبي الإسلامي',
+  'حساب الفارس الذهبي',
+  'حساب جمال الإسلامي',
+  'حساب جمال الجمهورية',
+  'حساب جمال التجارة والتنمية',
+  'حساب جمال الهاشمي',
+  'حساب عبدالملك اليقين',
+  'حساب عبدالملك الأندلس',
+  'حساب عبدالملك',
+  'حساب البحباح',
+  'مصرف الجمهورية',
+  'المصرف الإسلامي الليبي',
+  'مصرف التجارة والتنمية',
+  'مصرف اليقين',
+  'مصرف الأندلس',
+  'مصرف الوحدة',
+];
+
+/**
+ * قاموس التوحيد الذكي لأسماء المصارف (المصرف المحول منه)
  * يدمج الصيغ المختلفة (مع/بدون كلمة مصرف، الأخطاء الإملائية الشائعة) في اسم موحد ومعتمد
  */
 const BANK_CANONICAL_MAP: Array<{ pattern: RegExp; canonical: string }> = [
+  { pattern: /زبون|زبن|حسابه/i, canonical: 'حساب الزبون' },
   { pattern: /جمهور/i, canonical: 'مصرف الجمهورية' },
   { pattern: /تجار.*تنم|تنم.*تجار/i, canonical: 'مصرف التجارة والتنمية' },
   { pattern: /وحد/i, canonical: 'مصرف الوحدة' },
   { pattern: /تجار.*وطن|وطن.*تجار/i, canonical: 'المصرف التجاري الوطني' },
   { pattern: /صحار/i, canonical: 'مصرف الصحاري' },
-  { pattern: /شمال.*[اإأآ]فريق/i, canonical: 'مصرف شمال أفريقيا' },
+  { pattern: /شمال.*[اإأآ]فريق|شمال.*افرق/i, canonical: 'مصرف شمال أفريقيا' },
+  { pattern: /[اإأآ]ندلس|انلدس/i, canonical: 'مصرف الأندلس' },
   { pattern: /[اإأآ]مان/i, canonical: 'مصرف الأمان' },
   { pattern: /نوران/i, canonical: 'مصرف النوران' },
-  { pattern: /[اإأآ]سلام.*ليب|ليب.*[اإأآ]سلام/i, canonical: 'المصرف الإسلامي الليبي' },
+  { pattern: /[اإأآ]سلام.*ليب|ليب.*[اإأآ]سلام|^[اإأآ]?لمصرف\s*[اإأآ]?ل?[اإأآ]سلام|^[اإأآ]سلامي$/i, canonical: 'المصرف الإسلامي الليبي' },
   { pattern: /واح/i, canonical: 'مصرف الواحة' },
   { pattern: /يقين/i, canonical: 'مصرف اليقين' },
   { pattern: /سراي|atib|[اإأآ]تيب/i, canonical: 'مصرف السراي للتجارة والاستثمار' },
@@ -58,7 +86,40 @@ const BANK_CANONICAL_MAP: Array<{ pattern: RegExp; canonical: string }> = [
 ];
 
 /**
- * توحيد اسم المصرف وإعادته للصيغة المعيارية
+ * قاموس التوحيد الذكي لحسابات الاستلام (المصرف المحول إليه)
+ * يطابق الحسابات المحددة (الشركة / الأشخاص + المصرف) قبل المصارف العامة
+ */
+const DESTINATION_ACCOUNT_CANONICAL_MAP: Array<{ pattern: RegExp; canonical: string }> = [
+  // حسابات الفارس الذهبي
+  { pattern: /(فارس|شرك[ةه]).*(جمهور|جمعور)|(جمهور|جمعور).*(فارس|شرك[ةه])/i, canonical: 'حساب الفارس الذهبي الجمهورية' },
+  { pattern: /(فارس|شرك[ةه]).*([اإأآ]?سلام|لسللم)|([اإأآ]?سلام|لسللم).*(فارس|شرك[ةه])/i, canonical: 'حساب الفارس الذهبي الإسلامي' },
+  { pattern: /^(حساب\s*)?(ال)?فارس(\s*الذهبي)?$|^(حساب\s*)?الشرك[ةه]$/i, canonical: 'حساب الفارس الذهبي' },
+
+  // حسابات جمال
+  { pattern: /جمال.*([اإأآ]?سلام|لسللم)|([اإأآ]?سلام|لسللم).*جمال/i, canonical: 'حساب جمال الإسلامي' },
+  { pattern: /جمال.*(جمهور|جمعور)|(جمهور|جمعور).*جمال/i, canonical: 'حساب جمال الجمهورية' },
+  { pattern: /جمال.*تجار|تجار.*جمال/i, canonical: 'حساب جمال التجارة والتنمية' },
+  { pattern: /جمال|زحيلق|ازحيلق/i, canonical: 'حساب جمال الهاشمي' },
+
+  // حسابات عبدالملك
+  { pattern: /عبد\s*ا?لملك.*يقين|يقين.*عبد\s*ا?لملك/i, canonical: 'حساب عبدالملك اليقين' },
+  { pattern: /عبد\s*ا?لملك.*[اإأآ]ندلس|[اإأآ]ندلس.*عبد\s*ا?لملك/i, canonical: 'حساب عبدالملك الأندلس' },
+  { pattern: /عبد\s*ا?لملك/i, canonical: 'حساب عبدالملك' },
+
+  // حساب البحباح
+  { pattern: /بحباح/i, canonical: 'حساب البحباح' },
+
+  // المصارف العامة
+  { pattern: /جمهور|جمعور/i, canonical: 'مصرف الجمهورية' },
+  { pattern: /[اإأآ]?سلام|سلامي|لسللم/i, canonical: 'المصرف الإسلامي الليبي' },
+  { pattern: /تجار.*تنم|تنم.*تجار/i, canonical: 'مصرف التجارة والتنمية' },
+  { pattern: /يقين/i, canonical: 'مصرف اليقين' },
+  { pattern: /[اإأآ]ندلس|انلدس/i, canonical: 'مصرف الأندلس' },
+  { pattern: /وحد/i, canonical: 'مصرف الوحدة' },
+];
+
+/**
+ * توحيد اسم المصرف (المحول منه) وإعادته للصيغة المعيارية
  */
 export function normalizeBankName(raw: string): string {
   if (!raw) return '';
@@ -69,6 +130,23 @@ export function normalizeBankName(raw: string): string {
     }
   }
   return trimmed;
+}
+
+/**
+ * توحيد اسم حساب الاستلام (المحول إليه) وإعادته للصيغة الثابتة المعتمدة
+ */
+export function normalizeDestinationBankName(raw: string): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().replace(/\s+/g, ' ');
+  // التحقق من التطابق المباشر مع القائمة الثابتة أولاً
+  const exact = STANDARD_DESTINATION_ACCOUNTS.find((acc) => acc === trimmed);
+  if (exact) return exact;
+  for (const item of DESTINATION_ACCOUNT_CANONICAL_MAP) {
+    if (item.pattern.test(trimmed)) {
+      return item.canonical;
+    }
+  }
+  return null;
 }
 
 /**
@@ -122,7 +200,8 @@ export function cleanReceiverName(raw: string): string | null {
   return trimmed;
 }
 
-const STORAGE_KEY_BANKS = 'adhub_curated_banks_v2';
+const STORAGE_KEY_BANKS = 'adhub_curated_banks_v3';
+const STORAGE_KEY_DEST_BANKS = 'adhub_curated_dest_banks_v3';
 const STORAGE_KEY_RECEIVERS = 'adhub_curated_receivers_v2';
 
 /**
@@ -142,6 +221,25 @@ export function getCachedBankSuggestions(): SuggestionOption[] {
     // fallback
   }
   return STANDARD_LIBYAN_BANKS.map((b) => ({ value: b, label: b, group: 'standard' }));
+}
+
+/**
+ * قراءة خيارات حسابات الاستلام (المحول إليه) الثابتة المخزنة محلياً
+ */
+export function getCachedDestinationBankSuggestions(): SuggestionOption[] {
+  if (typeof window === 'undefined') {
+    return STANDARD_DESTINATION_ACCOUNTS.map((b) => ({ value: b, label: b, group: 'standard' }));
+  }
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_DEST_BANKS);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {
+    // fallback
+  }
+  return STANDARD_DESTINATION_ACCOUNTS.map((b) => ({ value: b, label: b, group: 'standard' }));
 }
 
 /**
@@ -209,6 +307,63 @@ export function organizeBankSuggestions(rawEntries: Array<string | null | undefi
   if (typeof window !== 'undefined') {
     try {
       localStorage.setItem(STORAGE_KEY_BANKS, JSON.stringify(result));
+    } catch {
+      // ignore
+    }
+  }
+
+  return result;
+}
+
+/**
+ * تنظيم وتوحيد قائمة حسابات الاستلام (المحول إليه) وحصرها في الخيارات الثابتة المعتمدة فقط
+ */
+export function organizeDestinationBankSuggestions(
+  rawEntries: Array<string | null | undefined>
+): SuggestionOption[] {
+  const counts = new Map<string, number>();
+
+  rawEntries.forEach((entry) => {
+    if (!entry) return;
+    const canonical = normalizeDestinationBankName(entry);
+    if (canonical) {
+      counts.set(canonical, (counts.get(canonical) || 0) + 1);
+    }
+  });
+
+  const result: SuggestionOption[] = [];
+
+  // 1. الحسابات الثابتة المستخدمة مرتبة حسب الأكثر استخداماً
+  const usedAccounts = STANDARD_DESTINATION_ACCOUNTS
+    .filter((acc) => (counts.get(acc) || 0) > 0)
+    .sort((a, b) => (counts.get(b) || 0) - (counts.get(a) || 0));
+
+  usedAccounts.forEach((acc) => {
+    const count = counts.get(acc) || 0;
+    result.push({
+      value: acc,
+      label: acc,
+      group: 'frequent',
+      badge: `${count} سابقة`,
+      count,
+    });
+  });
+
+  // 2. باقي الحسابات الثابتة المعتمدة
+  STANDARD_DESTINATION_ACCOUNTS.forEach((acc) => {
+    if (!counts.has(acc)) {
+      result.push({
+        value: acc,
+        label: acc,
+        group: 'standard',
+        count: 0,
+      });
+    }
+  });
+
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(STORAGE_KEY_DEST_BANKS, JSON.stringify(result));
     } catch {
       // ignore
     }
@@ -304,6 +459,7 @@ export function organizeReceiverSuggestions(
  */
 export async function refreshFinancialSuggestions(): Promise<{
   banks: SuggestionOption[];
+  destinationBanks: SuggestionOption[];
   receivers: SuggestionOption[];
 }> {
   try {
@@ -312,7 +468,7 @@ export async function refreshFinancialSuggestions(): Promise<{
         .from('customer_payments')
         .select('source_bank, destination_bank, receiver_name')
         .order('created_at', { ascending: false })
-        .limit(400),
+        .limit(1000),
       supabase
         .from('expenses')
         .select('receiver_name')
@@ -325,13 +481,14 @@ export async function refreshFinancialSuggestions(): Promise<{
         .limit(100),
     ]);
 
-    const bankList: string[] = [];
+    const sourceBankList: string[] = [];
+    const destinationBankList: string[] = [];
     const receiverList: string[] = [];
 
     if (paymentsRes.data) {
       paymentsRes.data.forEach((p: any) => {
-        if (p.source_bank) bankList.push(p.source_bank);
-        if (p.destination_bank) bankList.push(p.destination_bank);
+        if (p.source_bank) sourceBankList.push(p.source_bank);
+        if (p.destination_bank) destinationBankList.push(p.destination_bank);
         if (p.receiver_name) receiverList.push(p.receiver_name);
       });
     }
@@ -344,14 +501,16 @@ export async function refreshFinancialSuggestions(): Promise<{
 
     const employeeNames = (employeesRes.data || []).map((emp: any) => emp.name);
 
-    const banks = organizeBankSuggestions(bankList);
+    const banks = organizeBankSuggestions(sourceBankList);
+    const destinationBanks = organizeDestinationBankSuggestions(destinationBankList);
     const receivers = organizeReceiverSuggestions(receiverList, employeeNames);
 
-    return { banks, receivers };
+    return { banks, destinationBanks, receivers };
   } catch (err) {
     console.warn('تعذر تحديث اقتراحات المصارف والمستلمين من السحابة:', err);
     return {
       banks: getCachedBankSuggestions(),
+      destinationBanks: getCachedDestinationBankSuggestions(),
       receivers: getCachedReceiverSuggestions(),
     };
   }
@@ -360,13 +519,23 @@ export async function refreshFinancialSuggestions(): Promise<{
 /**
  * تسجيل مدخل جديد محلياً فور إدخاله ليكون متاحاً في الاقتراحات القادمة
  */
-export function recordRecentSuggestion(type: 'bank' | 'receiver', rawValue: string) {
+export function recordRecentSuggestion(type: 'bank' | 'destination_bank' | 'receiver', rawValue: string) {
   if (!rawValue || typeof window === 'undefined') return;
-  const value = type === 'bank' ? normalizeBankName(rawValue) : cleanReceiverName(rawValue);
+  const value =
+    type === 'bank'
+      ? normalizeBankName(rawValue)
+      : type === 'destination_bank'
+        ? normalizeDestinationBankName(rawValue)
+        : cleanReceiverName(rawValue);
   if (!value) return;
 
   try {
-    const key = type === 'bank' ? STORAGE_KEY_BANKS : STORAGE_KEY_RECEIVERS;
+    const key =
+      type === 'bank'
+        ? STORAGE_KEY_BANKS
+        : type === 'destination_bank'
+          ? STORAGE_KEY_DEST_BANKS
+          : STORAGE_KEY_RECEIVERS;
     const existing = JSON.parse(localStorage.getItem(key) || '[]') as SuggestionOption[];
     const idx = existing.findIndex((item) => normalizeArabicKey(item.value) === normalizeArabicKey(value));
 
@@ -377,7 +546,7 @@ export function recordRecentSuggestion(type: 'bank' | 'receiver', rawValue: stri
       // نقل للأمام
       const item = existing.splice(idx, 1)[0];
       existing.unshift(item);
-    } else {
+    } else if (type !== 'destination_bank') {
       existing.unshift({
         value,
         label: value,
@@ -387,7 +556,7 @@ export function recordRecentSuggestion(type: 'bank' | 'receiver', rawValue: stri
       });
     }
 
-    localStorage.setItem(key, JSON.stringify(existing.slice(0, 25)));
+    localStorage.setItem(key, JSON.stringify(existing.slice(0, 30)));
   } catch {
     // ignore
   }

@@ -243,12 +243,12 @@ export default function AccountStatementDialog({ open, onOpenChange, customerId,
       if (compInstallIds.length > 0) {
         const { data: itData, error: itErr } = await supabase
           .from('installation_tasks')
-          .select('id, reinstallation_number, task_type, team_id, installation_teams(team_name)')
+          .select('id, contract_id, contract_ids, reinstallation_number, task_type, team_id, installation_teams(team_name)')
           .in('id', compInstallIds);
         if (itErr) {
           const { data: fallbackData } = await supabase
             .from('installation_tasks')
-            .select('id, reinstallation_number, task_type, team_id')
+            .select('id, contract_id, contract_ids, reinstallation_number, task_type, team_id')
             .in('id', compInstallIds);
           const teamIds = (fallbackData || []).map((it: any) => it.team_id).filter(Boolean);
           const teamsMap: Record<string, string> = {};
@@ -276,6 +276,12 @@ export default function AccountStatementDialog({ open, onOpenChange, customerId,
         return {
           ...t,
           reinstallation_number: it?.reinstallation_number ?? t.reinstallation_number ?? null,
+          contract_ids: [...new Set([
+            t.contract_id,
+            ...(Array.isArray(t.contract_ids) ? t.contract_ids : []),
+            it?.contract_id,
+            ...(Array.isArray(it?.contract_ids) ? it.contract_ids : []),
+          ].map(Number).filter(Boolean))],
           task_type: it?.task_type ?? t.task_type,
           team_name: it?.team_name ?? t.team_name ?? null,
         };

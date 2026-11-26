@@ -1,5 +1,9 @@
 import { mergeCompositeOperations, operationKeyOf } from '@/lib/compositeCosts';
-import { compositeTaskLabel, compositeTaskGroupKey } from './compositeTaskLabel';
+import {
+  compositeTaskLabel,
+  compositeTaskGroupKey,
+  resolveCompositeContractIds,
+} from './compositeTaskLabel';
 /**
  * تنسيق موحد لوصف العقد في كشف الحساب:
  * رقم العقد + نوع الإعلان (إن وجد)
@@ -495,10 +499,19 @@ export function buildCanonicalCustomerLedger(
     const taskDate = task.invoice_date || task.created_at || '';
     const taskNum = task.task_number || task.id?.slice(0, 8) || '—';
     
-    // مصفوفة التسمية المحاسبية المعتمدة (Composite Task Naming Matrix):
-    const hasPrint = printAmount > 0 || !!task.print_task_id || task.task_type === 'print' || task.task_type === 'installation_print' || task.task_type === 'installation_print_cutout' || task.task_type === 'print_cutout';
-    const hasInstall = installAmount > 0 || !!task.installation_task_id || task.task_type === 'installation' || task.task_type === 'new_installation' || task.task_type === 'reinstallation' || task.task_type === 'installation_print' || task.task_type === 'installation_print_cutout' || task.task_type === 'installation_cutout';
-    const hasCutout = cutoutAmount > 0 || !!task.cutout_task_id || task.task_type === 'cutout' || task.task_type === 'installation_print_cutout' || task.task_type === 'installation_cutout' || task.task_type === 'print_cutout';
+    // مصفوفة التسمية المحاسبية المعتمدة:
+    // إذا توفرت تكاليف مكونات للزبون، تُسمّى الفاتورة حسب المكونات المفوترة فعلياً (طباعة / تركيب / قص)
+    // حتى لا تظهر فاتورة طباعة فقط (تركيبها مشمول بالعقد) كأنها طباعة وتركيب.
+    const hasExplicitBreakdown = printAmount > 0 || installAmount > 0 || cutoutAmount > 0;
+    const hasPrint = hasExplicitBreakdown
+      ? printAmount > 0
+      : (!!task.print_task_id || task.task_type === 'print' || task.task_type === 'installation_print' || task.task_type === 'installation_print_cutout' || task.task_type === 'print_cutout');
+    const hasInstall = hasExplicitBreakdown
+      ? installAmount > 0
+      : (!!task.installation_task_id || task.task_type === 'installation' || task.task_type === 'new_installation' || task.task_type === 'reinstallation' || task.task_type === 'installation_print' || task.task_type === 'installation_print_cutout' || task.task_type === 'installation_cutout');
+    const hasCutout = hasExplicitBreakdown
+      ? cutoutAmount > 0
+      : (!!task.cutout_task_id || task.task_type === 'cutout' || task.task_type === 'installation_print_cutout' || task.task_type === 'installation_cutout' || task.task_type === 'print_cutout');
     const isReinstall = task.task_type === 'reinstallation' || (Number(task.reinstallation_number || 0) > 0);
 
     let invoiceTitle = 'فاتورة تركيب';
@@ -536,18 +549,32 @@ export function buildCanonicalCustomerLedger(
       badgeTitle = isReinstall ? 'فاتورة إعادة تركيب' : 'فاتورة تركيب';
     }
 
-    const taskContractNum = task.contract_id ? Number(task.contract_id) : null;
-    const linkedContract = taskContractNum ? (contractsMap.get(taskContractNum) || contractsMap.get(Number(taskContractNum))) : null;
-    const taskAdType = linkedContract
-      ? (linkedContract['Ad Type'] || linkedContract['Ad_Type'] || linkedContract.ad_type || '')
-      : (task.ad_type || '');
-    const cleanTaskAdType = taskAdType ? String(taskAdType).trim() : '';
+    const taskContractIds = resolveCompositeContractIds(task);
+    const taskContractNum = task.contract_id ? Number(task.contract_id) : (taskContractIds[0] ?? null);
+    const taskAdTypes = Array.from(
+      new Set(
+        taskContractIds
+          .map((cid) => contractsMap.get(cid))
+          .map((c) => (c ? (c['Ad Type'] || c['Ad_Type'] || c.ad_type || '') : ''))
+          .map((v) => String(v).trim())
+          .filter(Boolean)
+      )
+    );
+    const fallbackAdType = task.ad_type ? String(task.ad_type).trim() : '';
+    const cleanTaskAdType = taskAdTypes.length > 0 ? taskAdTypes.join('، ') : fallbackAdType;
 
     let taskSubtitle: string | undefined = undefined;
-    if (taskContractNum) {
+    if (taskContractIds.length > 1) {
+      const perContractParts = taskContractIds.map((cid) => {
+        const c = contractsMap.get(cid);
+        const ad = c ? String(c['Ad Type'] || c['Ad_Type'] || c.ad_type || '').trim() : '';
+        return ad ? `#${cid} — ${ad}` : `#${cid}`;
+      });
+      taskSubtitle = `(عقود: ${perContractParts.join('، ')})`;
+    } else if (taskContractIds.length === 1) {
       taskSubtitle = cleanTaskAdType
-        ? `(عقد #${taskContractNum} — ${cleanTaskAdType})`
-        : `(عقد #${taskContractNum})`;
+        ? `(عقد #${taskContractIds[0]} — ${cleanTaskAdType})`
+        : `(عقد #${taskContractIds[0]})`;
     }
 
     rawEntries.push({
@@ -727,12 +754,15 @@ export function buildCanonicalCustomerLedger(
       const isGeneralCredit = entryType === 'general_credit';
 
       let payDescription = `دفعة من العميل`;
+      let paySubtitle: string | undefined = undefined;
       if (isGeneralCredit) {
-        payDescription = `تسوية / رصيد دائن: ${payment.notes || targetRef}`;
+        payDescription = `تسوية / رصيد دائن`;
+        const creditDetail = payment.notes || targetRef;
+        if (creditDetail) paySubtitle = `(${creditDetail})`;
       } else if (payContractNum && !payment.composite_task_id) {
-        payDescription = `دفعة من العميل (موزعة على عقد: #${payContractNum}${cleanPayAdType ? ` — ${cleanPayAdType}` : ''})`;
+        paySubtitle = `(سداد: عقد #${payContractNum}${cleanPayAdType ? ` — ${cleanPayAdType}` : ''})`;
       } else if (targetRef && targetRef !== 'على الحساب') {
-        payDescription = `دفعة من العميل (${targetRef})`;
+        paySubtitle = `(${targetRef})`;
       }
 
       rawEntries.push({
@@ -746,6 +776,7 @@ export function buildCanonicalCustomerLedger(
         contractNumber: payContractNum,
         reference: payment.reference ? String(payment.reference) : targetRef,
         description: payDescription,
+        subtitle: paySubtitle,
         notes: cleanNoteText(payment.notes),
         adType: cleanPayAdType || undefined,
         debitEffect: 0,
@@ -1186,14 +1217,15 @@ export function buildCanonicalCustomerLedger(
         );
 
         const isSingle = contractRefs.length === 1;
-        const distDescription = contractRefs.length > 0
-          ? `دفعة من العميل (${isSingle ? 'سداد: ' : 'موزعة على: '}${contractRefs.join('، ')})`
-          : `دفعة من العميل`;
+        const distSubtitle = contractRefs.length > 0
+          ? `(${isSingle ? 'سداد: ' : 'موزعة على: '}${contractRefs.join('، ')})`
+          : undefined;
 
         displayedEntries.push({
           ...first,
           id: `dist-group-${distId}`,
-          description: distDescription,
+          description: `دفعة من العميل`,
+          subtitle: distSubtitle,
           displayCharge: groupTotalCharge,
           displayReduction: groupTotalReduction,
           balanceEffect: groupBalanceEffect,

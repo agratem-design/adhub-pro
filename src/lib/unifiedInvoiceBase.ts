@@ -282,15 +282,20 @@ const flexJustify = (a: string) => a === 'center' ? 'center' : a === 'left' ? 'f
  * Generate base CSS used by all invoices
  */
 export function generateBaseCSS(t: ResolvedPrintStyles): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
   return `
-    @import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700&display=swap');
-    @font-face { font-family: 'Doran'; src: url('${typeof window !== 'undefined' ? window.location.origin : ''}/Doran-Bold.otf') format('opentype'); font-weight: 700; }
-    @font-face { font-family: 'Doran'; src: url('${typeof window !== 'undefined' ? window.location.origin : ''}/Doran-Regular.otf') format('opentype'); font-weight: 400; }
+    @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=Manrope:wght@400;500;600;700&family=Tajawal:wght@400;500;700&display=swap');
+    @font-face { font-family: 'Doran'; src: url('${origin}/Doran-Light.otf') format('opentype'); font-weight: 300; }
+    @font-face { font-family: 'Doran'; src: url('${origin}/Doran-Regular.otf') format('opentype'); font-weight: 400; }
+    @font-face { font-family: 'Doran'; src: url('${origin}/Doran-Medium.otf') format('opentype'); font-weight: 500; }
+    @font-face { font-family: 'Doran'; src: url('${origin}/Doran-Medium.otf') format('opentype'); font-weight: 600; }
+    @font-face { font-family: 'Doran'; src: url('${origin}/Doran-Bold.otf') format('opentype'); font-weight: 700; }
+    @font-face { font-family: 'Doran'; src: url('${origin}/Doran-ExtraBold.otf') format('opentype'); font-weight: 800; }
 
     * { margin:0; padding:0; box-sizing:border-box; -webkit-print-color-adjust:exact!important; print-color-adjust:exact!important; }
     
     html, body {
-      font-family: '${t.fontFamily}', 'Noto Sans Arabic', Arial, sans-serif;
+      font-family: '${t.fontFamily}', 'Cairo', 'Tajawal', 'Noto Sans Arabic', Arial, sans-serif;
       direction: rtl; background: #fff; color: ${t.tableText}; font-size: ${t.bodyFontSize}px; line-height: 1.4;
     }
 
@@ -733,8 +738,11 @@ export function unifiedHeaderFooterCss(styles: UnifiedPrintStyles) {
   const metaText = readablePrintColor(metaBg === 'transparent' ? (headerBgColor === 'transparent' ? '#ffffff' : headerBgColor) : metaBg, styles.documentInfoTextColor || headerTextColor);
   const resolvedLogoHeight = Math.min(200, Math.max(20, logoSize));
 
+  const headerFont = `'${styles.fontFamily || 'Doran'}', 'Cairo', 'Tajawal', 'Noto Sans Arabic', sans-serif`;
+
   return `
   .u-header {
+    font-family: ${headerFont};
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -757,6 +765,7 @@ export function unifiedHeaderFooterCss(styles: UnifiedPrintStyles) {
     min-width: 0;
   }
   .u-invoice-title {
+    font-family: ${headerFont};
     font-size: ${titleArFontSize}px;
     font-weight: bold;
     color: ${headerTextColor !== 'inherit' ? headerTextColor : pc};

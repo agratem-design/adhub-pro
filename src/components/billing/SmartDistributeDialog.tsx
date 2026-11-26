@@ -121,7 +121,7 @@ export function SmartDistributeDialog(props: Props) {
   const [location, setLocation] = useState('');
   const [collectionDate, setCollectionDate] = useState('');
   const [commission, setCommission] = useState(0);
-  const { banks, receivers, recordRecentBank, recordRecentReceiver } = useFinancialSuggestions();
+  const { banks, destinationBanks, receivers, recordRecentBank, recordRecentDestinationBank, recordRecentReceiver } = useFinancialSuggestions();
   const [transferFee, setTransferFee] = useState(0);
   const [saveCredit, setSaveCredit] = useState(true);
   const [filter, setFilter] = useState<'all' | DistTarget['type']>('all');
@@ -306,7 +306,7 @@ export function SmartDistributeDialog(props: Props) {
       });
       if (rpcError) throw rpcError;
       if (sourceBank) recordRecentBank(sourceBank);
-      if (destinationBank) recordRecentBank(destinationBank);
+      if (destinationBank) recordRecentDestinationBank(destinationBank);
       if (receiver) recordRecentReceiver(receiver);
       toast.success(editMode ? 'تم تحديث التوزيع' : 'تم حفظ الدفعة وتوزيعها');
       onSuccess();
@@ -365,7 +365,9 @@ export function SmartDistributeDialog(props: Props) {
                     placeholder="المصرف المستلم"
                     value={destinationBank}
                     onChange={setDestinationBank}
-                    options={banks}
+                    options={destinationBanks}
+                    allowCustom={false}
+                    title="حسابات الاستلام الثابتة المعتمدة"
                     inputClassName="h-9"
                   />
                 </div>

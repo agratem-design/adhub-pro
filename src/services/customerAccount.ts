@@ -85,7 +85,7 @@ export async function loadCustomerAccount(customerId: string): Promise<CustomerA
       ...t,
       reinstallation_number: it?.reinstallation_number ?? t.reinstallation_number ?? null,
       operation_id: t.installation_task_id ? (operationIds as Record<string, string>)[t.installation_task_id] || null : null,
-      contract_ids: [...new Set([t.contract_id, it?.contract_id, ...((it?.contract_ids as number[]) || [])].map(Number).filter(Boolean))],
+      contract_ids: [...new Set([t.contract_id, ...(Array.isArray(t.contract_ids) ? t.contract_ids : []), it?.contract_id, ...((it?.contract_ids as number[]) || [])].map(Number).filter(Boolean))],
       task_type: it?.task_type ?? t.task_type,
       team_name: it?.installation_teams?.team_name ?? t.team_name ?? null,
     };

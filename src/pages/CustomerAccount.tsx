@@ -45,7 +45,7 @@ import { FriendRentalsGroupedSection } from '@/components/billing/FriendRentalsG
 import { CompositeTasksList } from '@/components/composite-tasks/CompositeTasksList';
 import { ContractCard } from '@/components/customer-account/ContractCard';
 import { mergeCompositeOperations, operationKeyOf } from '@/lib/compositeCosts';
-import { compositeTaskLabel } from '@/lib/compositeTaskLabel';
+import { compositeTaskLabel, formatCompositeContractsLabel, resolveCompositeContractIds } from '@/lib/compositeTaskLabel';
 
 // ─────────────────────────── أدوات عرض ───────────────────────────
 const fmt = (n: number) => (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 });
@@ -282,7 +282,8 @@ export default function CustomerAccount() {
       if (rem <= 0.01) return;
       let label = 'أمر عمل';
       try { label = compositeTaskLabel(t); } catch { /* fallback */ }
-      const subParts = [t.contract_id ? `عقد #${t.contract_id}` : '', printed?.numbers.length ? `يشمل فواتير الطباعة ${printed.numbers.join('، ')}` : ''].filter(Boolean);
+      const contractsSub = formatCompositeContractsLabel(resolveCompositeContractIds(t));
+      const subParts = [contractsSub, printed?.numbers.length ? `يشمل فواتير الطباعة ${printed.numbers.join('، ')}` : ''].filter(Boolean);
       items.push({ key: `t${t.id}`, kind: printed ? 'طباعة وتركيب' : 'أمر عمل', label, sub: subParts.join(' · ') || undefined, remaining: rem });
     });
     return items.sort((a, b) => b.remaining - a.remaining);

@@ -18,6 +18,7 @@ export interface SuggestiveComboboxProps {
   emptyText?: string;
   title?: string;
   autoFocus?: boolean;
+  allowCustom?: boolean;
 }
 
 export const SuggestiveCombobox = React.forwardRef<HTMLInputElement, SuggestiveComboboxProps>(
@@ -35,6 +36,7 @@ export const SuggestiveCombobox = React.forwardRef<HTMLInputElement, SuggestiveC
       emptyText = 'لا توجد خيارات مطابقة',
       title,
       autoFocus = false,
+      allowCustom = true,
     },
     ref
   ) => {
@@ -100,7 +102,15 @@ export const SuggestiveCombobox = React.forwardRef<HTMLInputElement, SuggestiveC
 
     return (
       <div className={cn('relative w-full text-right', className)} dir="rtl">
-        <Popover open={open} onOpenChange={setOpen}>
+        <Popover
+          open={open}
+          onOpenChange={(nextOpen) => {
+            setOpen(nextOpen);
+            if (!nextOpen && !allowCustom) {
+              setSearchQuery(value || '');
+            }
+          }}
+        >
           <div className="relative flex items-center w-full">
             {defaultIcon && (
               <span className="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none z-10 opacity-70">
@@ -115,7 +125,16 @@ export const SuggestiveCombobox = React.forwardRef<HTMLInputElement, SuggestiveC
               onChange={(e) => {
                 const val = e.target.value;
                 setSearchQuery(val);
-                onChange(val);
+                if (allowCustom) {
+                  onChange(val);
+                } else if (!val.trim()) {
+                  onChange('');
+                } else {
+                  const matched = options.find(
+                    (opt) => normalizeArabicKey(opt.value) === normalizeArabicKey(val)
+                  );
+                  if (matched) onChange(matched.value);
+                }
                 if (!open) setOpen(true);
               }}
               onFocus={() => setOpen(true)}
@@ -171,7 +190,7 @@ export const SuggestiveCombobox = React.forwardRef<HTMLInputElement, SuggestiveC
             <div className="px-2.5 py-1.5 mb-1 flex items-center justify-between border-b border-border/50 text-[11px] font-bold text-muted-foreground">
               <span className="flex items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5 text-primary" />
-                {type === 'bank' ? 'المصارف المعتمدة والسابقة' : type === 'receiver' ? 'المستلمون والموظفون' : 'خيارات سريعة'}
+                {title || (type === 'bank' ? 'المصارف المعتمدة والسابقة' : type === 'receiver' ? 'المستلمون والموظفون' : 'خيارات سريعة')}
               </span>
               <span className="text-[10px] bg-muted px-1.5 py-0.5 rounded text-muted-foreground">
                 {filteredOptions.length} خيار
@@ -179,7 +198,7 @@ export const SuggestiveCombobox = React.forwardRef<HTMLInputElement, SuggestiveC
             </div>
 
             {/* إمكانية استخدام المدخل المخصص إذا كان جديداً */}
-            {searchQuery.trim() && !hasExactMatch && (
+            {allowCustom && searchQuery.trim() && !hasExactMatch && (
               <div
                 onClick={() => handleSelect(searchQuery.trim())}
                 className="mb-1.5 flex items-center justify-between px-2.5 py-2 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary cursor-pointer text-xs font-semibold transition-colors"

@@ -30,14 +30,16 @@ describe('composite task payment presentation and receipt grouping', () => {
     expect(rows[1].displayReduction).toBe(2210);
 
     // التحقق من خلو المرجع والوصف من أكواد hex العشوائية
-    expect(rows[0].description).not.toContain('re72ce70');
-    expect(rows[0].description).not.toContain('ref84e4c');
-    expect(rows[0].description).toContain('إعادة تركيب رقم 1');
-    expect(rows[0].description).toContain('عقد #1158');
+    expect(rows[0].description).toBe('دفعة من العميل');
+    expect(rows[0].subtitle).not.toContain('re72ce70');
+    expect(rows[0].subtitle).not.toContain('ref84e4c');
+    expect(rows[0].subtitle).toContain('إعادة تركيب رقم 1');
+    expect(rows[0].subtitle).toContain('عقد #1158');
 
-    expect(rows[1].description).not.toContain('rea35738');
-    expect(rows[1].description).toContain('أمر تركيب جديد');
-    expect(rows[1].description).toContain('عقد #1263');
+    expect(rows[1].description).toBe('دفعة من العميل');
+    expect(rows[1].subtitle).not.toContain('rea35738');
+    expect(rows[1].subtitle).toContain('أمر تركيب جديد');
+    expect(rows[1].subtitle).toContain('عقد #1263');
   });
 
   it('generates clean labels with reinstallation number or new installation, status, and ad type', () => {
@@ -366,6 +368,72 @@ describe('composite task payment presentation and receipt grouping', () => {
     // 4. الفائض في الأخير
     expect(ordered[4].entityType).toBe('general_credit');
     expect(ordered[4].contractNumber).toBe('رصيد فائض (غير موزع)');
+  });
+
+  it('displays all contract numbers and ad types for multi-contract composite tasks and puts payment contract details in subtitle', () => {
+    const result = buildCanonicalCustomerLedger({
+      contracts: [
+        { Contract_Number: 1209, 'Contract Date': '2026-10-01', Total: 10000, 'Ad Type': 'بولبو الرئيسي' },
+        { Contract_Number: 1256, 'Contract Date': '2026-10-05', Total: 10000, 'Ad Type': 'بولبو الغربية' },
+      ],
+      compositeTasks: [
+        {
+          id: 'ct-370-a',
+          task_number: 370,
+          contract_id: 1209,
+          contract_ids: [1209, 1256],
+          operation_id: 'op-370',
+          task_type: 'reinstallation',
+          reinstallation_number: 1,
+          customer_print_cost: 40000,
+          customer_installation_cost: 21000,
+          customer_total: 61000,
+          invoice_date: '2026-10-14',
+        },
+      ],
+      payments: [
+        { id: 'p1', contract_number: 1209, amount: 5000, entry_type: 'payment', paid_at: '2026-10-15', distributed_payment_id: 'd1' },
+        { id: 'p2', contract_number: 1256, amount: 5000, entry_type: 'payment', paid_at: '2026-10-15', distributed_payment_id: 'd1' },
+      ],
+    }, { hidePaymentDistribution: true });
+
+    const taskEntry = result.displayedEntries.find(e => e.type === 'composite_task');
+    expect(taskEntry).toBeDefined();
+    expect(taskEntry!.description).toBe('فاتورة طباعة وتركيب #370');
+    expect(taskEntry!.subtitle).toBe('(عقود: #1209 — بولبو الرئيسي، #1256 — بولبو الغربية)');
+    expect(taskEntry!.reference).toContain('عقود #1209، #1256');
+
+    const distPayEntry = result.displayedEntries.find(e => e.id === 'dist-group-d1');
+    expect(distPayEntry).toBeDefined();
+    expect(distPayEntry!.description).toBe('دفعة من العميل');
+    expect(distPayEntry!.subtitle).toBe('(موزعة على: عقد #1209 — بولبو الرئيسي، عقد #1256 — بولبو الغربية)');
+  });
+
+  it('names composite task invoices strictly by billed components when cost breakdown exists', () => {
+    const result = buildCanonicalCustomerLedger({
+      contracts: [
+        { Contract_Number: 1252, 'Contract Date': '2026-06-04', Total: 65000, 'Ad Type': 'بولبو تاجوراء وعين زارة' },
+      ],
+      compositeTasks: [
+        {
+          id: 'ct-191',
+          task_number: 191,
+          contract_id: 1252,
+          installation_task_id: 'inst-191',
+          task_type: 'new_installation',
+          customer_print_cost: 4400,
+          customer_installation_cost: 0,
+          customer_cutout_cost: 0,
+          customer_total: 4400,
+          invoice_date: '2026-06-04',
+        },
+      ],
+    });
+
+    const entry = result.displayedEntries.find(e => e.type === 'composite_task');
+    expect(entry).toBeDefined();
+    expect(entry!.description).toBe('فاتورة طباعة #191');
+    expect(entry!.subtitle).toBe('(عقد #1252 — بولبو تاجوراء وعين زارة)');
   });
 });
 

@@ -65,7 +65,7 @@ export function PaymentInputSection({
 }: PaymentInputSectionProps) {
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const { banks } = useFinancialSuggestions();
+  const { banks, destinationBanks } = useFinancialSuggestions();
 
   // Parse current URLs from the serialized string
   const imageUrls = parseImageUrls(transferImageUrl);
@@ -245,8 +245,10 @@ export function PaymentInputSection({
               type="bank"
               value={destinationBank}
               onChange={setDestinationBank}
-              options={banks}
-              placeholder="مصرف التجارة"
+              options={destinationBanks}
+              allowCustom={false}
+              title="حسابات الاستلام الثابتة المعتمدة"
+              placeholder="اختر الحساب المحول إليه"
               inputClassName="h-8 bg-background text-xs"
             />
           </div>

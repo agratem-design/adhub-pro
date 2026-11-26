@@ -264,7 +264,18 @@ export function mergeCompositeOperations<T extends Record<string, any>>(tasks: T
   }
   return [...groups.values()].map(list => {
     const sorted = [...list].sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
-    const merged: any = { ...sorted[0], operation_task_ids: sorted.map(t => t.id) };
+    const allContractIds = [...new Set(
+      sorted.flatMap(t => [
+        t.contract_id,
+        ...(Array.isArray(t.contract_ids) ? t.contract_ids : []),
+        ...(Array.isArray(t.contractIds) ? t.contractIds : []),
+      ]).map(Number).filter(n => Number.isFinite(n) && n > 0)
+    )];
+    const merged: any = {
+      ...sorted[0],
+      operation_task_ids: sorted.map(t => t.id),
+      ...(allContractIds.length > 0 ? { contract_ids: allContractIds } : {}),
+    };
     if (sorted.length > 1) {
       for (const f of MONEY_FIELDS) {
         if (sorted.some(t => t[f] !== undefined && t[f] !== null)) merged[f] = r2(sorted.reduce((s, t) => s + (Number(t[f]) || 0), 0));

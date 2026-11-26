@@ -2,6 +2,7 @@ export interface CompositeTaskIdentity {
   id: string;
   task_number?: number | null;
   contract_id?: number | null;
+  contract_ids?: number[] | null;
   installation_task_id?: string | null;
   task_type?: string | null;
   reinstallation_number?: number | null;
@@ -24,6 +25,28 @@ export function normalizeInstallationTeamGroup(teamName?: string | null): string
     return 'main_crew';
   }
   return `team:${clean}`;
+}
+
+export function resolveCompositeContractIds(task: {
+  contract_id?: number | string | null;
+  contract_ids?: (number | string)[] | null;
+  contractIds?: (number | string)[] | null;
+}): number[] {
+  return [...new Set(
+    [
+      task.contract_id,
+      ...(Array.isArray(task.contract_ids) ? task.contract_ids : []),
+      ...(Array.isArray(task.contractIds) ? task.contractIds : []),
+    ]
+      .map(Number)
+      .filter((n) => Number.isFinite(n) && n > 0)
+  )];
+}
+
+export function formatCompositeContractsLabel(contractIds: number[]): string {
+  if (contractIds.length > 1) return `عقود #${contractIds.join('، #')}`;
+  if (contractIds.length === 1) return `عقد #${contractIds[0]}`;
+  return '';
 }
 
 export function compositeTaskLabel(task: CompositeTaskIdentity, adType?: string): string {
@@ -54,8 +77,10 @@ export function compositeTaskLabel(task: CompositeTaskIdentity, adType?: string)
 
   const paidSuffix = isFullyPaid ? ' (مسددة بالكامل)' : '';
 
+  const contractLabel = formatCompositeContractsLabel(resolveCompositeContractIds(task));
+
   return [
-    `${kindStr}${task.contract_id ? ` — عقد #${task.contract_id}` : ''}${paidSuffix}`,
+    `${kindStr}${contractLabel ? ` — ${contractLabel}` : ''}${paidSuffix}`,
     adType?.trim(),
   ].filter(Boolean).join(' — ');
 }
