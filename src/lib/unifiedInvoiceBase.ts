@@ -561,14 +561,19 @@ export function generateCustomerHTML(t: ResolvedPrintStyles, opts: {
   brandLayout?: boolean;
 }): string {
   if (!t.showCustomerSection) return '';
-  if (opts.brandLayout) return `<div class="customer-section"><div class="invoice-customer-heading"><span class="customer-label">${opts.label === 'المورد' ? 'المورد' : 'بيانات العميل'}:</span><strong class="customer-name-text">${opts.name}</strong></div><div class="invoice-customer-details">${opts.company ? `<span>${opts.company}</span>` : ''}${opts.phone ? `<span>هاتف: <bdi dir="ltr">${opts.phone}</bdi></span>` : ''}${opts.extraInfo || ''}${opts.statsCards ? `<div class="stats-cards">${opts.statsCards}</div>` : ''}</div></div>`;
+  const company = opts.company?.trim() || '';
+  const name = opts.name?.trim() || '';
+  const primaryDisplay = name || company;
+  const secondaryDisplay = company && name && company !== name ? company : '';
+
+  if (opts.brandLayout) return `<div class="customer-section"><div class="invoice-customer-heading"><span class="customer-label">${opts.label === 'المورد' ? 'المورد' : 'بيانات العميل'}:</span><strong class="customer-name-text">${primaryDisplay}</strong></div><div class="invoice-customer-details">${secondaryDisplay ? `<span>${secondaryDisplay}</span>` : ''}${opts.phone ? `<span>هاتف: <bdi dir="ltr">${opts.phone}</bdi></span>` : ''}${opts.extraInfo || ''}${opts.statsCards ? `<div class="stats-cards">${opts.statsCards}</div>` : ''}</div></div>`;
 
   return `
   <div class="customer-section">
     <div>
       <div class="customer-label">${opts.label || 'العميل'}</div>
-      <div class="customer-name-text">${opts.name}</div>
-      ${opts.company ? `<div class="customer-detail">${opts.company}</div>` : ''}
+      <div class="customer-name-text">${primaryDisplay}</div>
+      ${secondaryDisplay ? `<div class="customer-detail">${secondaryDisplay}</div>` : ''}
       ${opts.phone ? `<div class="customer-detail">هاتف: <bdi dir="ltr">${opts.phone}</bdi></div>` : ''}
       ${opts.extraInfo || ''}
     </div>
