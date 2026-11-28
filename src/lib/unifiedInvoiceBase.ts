@@ -563,10 +563,14 @@ export function generateCustomerHTML(t: ResolvedPrintStyles, opts: {
   if (!t.showCustomerSection) return '';
   const company = opts.company?.trim() || '';
   const name = opts.name?.trim() || '';
-  const primaryDisplay = name || company;
-  const secondaryDisplay = company && name && company !== name ? company : '';
+  const primaryDisplay = company || name;
+  const secondaryDisplay = company && name && company !== name ? name : '';
 
-  if (opts.brandLayout) return `<div class="customer-section"><div class="invoice-customer-heading"><span class="customer-label">${opts.label === 'المورد' ? 'المورد' : 'بيانات العميل'}:</span><strong class="customer-name-text">${primaryDisplay}</strong></div><div class="invoice-customer-details">${secondaryDisplay ? `<span>${secondaryDisplay}</span>` : ''}${opts.phone ? `<span>هاتف: <bdi dir="ltr">${opts.phone}</bdi></span>` : ''}${opts.extraInfo || ''}${opts.statsCards ? `<div class="stats-cards">${opts.statsCards}</div>` : ''}</div></div>`;
+  if (opts.brandLayout) {
+    const brandPrimary = name || company;
+    const brandSecondary = company && name && company !== name ? company : '';
+    return `<div class="customer-section"><div class="invoice-customer-heading"><span class="customer-label">${opts.label === 'المورد' ? 'المورد' : 'بيانات العميل'}:</span><strong class="customer-name-text">${brandPrimary}</strong></div><div class="invoice-customer-details">${brandSecondary ? `<span>${brandSecondary}</span>` : ''}${opts.phone ? `<span>هاتف: <bdi dir="ltr">${opts.phone}</bdi></span>` : ''}${opts.extraInfo || ''}${opts.statsCards ? `<div class="stats-cards">${opts.statsCards}</div>` : ''}</div></div>`;
+  }
 
   return `
   <div class="customer-section">
