@@ -1596,6 +1596,7 @@ body[data-scroll-locked] [data-radix-dialog-content] {
   border-radius: 10px;
 }
 .municipality-print-options input,
+.municipality-print-options textarea,
 .municipality-print-options button[role="combobox"] { min-width: 0; }
 .municipality-print-options .text-\[10px\],
 .municipality-print-options .text-\[11px\] { font-size: 12px; line-height: 1.6; }

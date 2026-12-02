@@ -34,7 +34,7 @@ export const ExportMunicipalityDialog: React.FC<ExportMunicipalityDialogProps> =
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[480px] rounded-[1.5rem] border border-border/80 bg-card/95 backdrop-blur-md shadow-2xl p-6 overflow-hidden animate-in fade-in zoom-in-95 duration-200" style={{ direction: 'rtl' }}>
+      <DialogContent className="sm:max-w-[480px] rounded-[1.5rem] border border-border/80 bg-card/95 backdrop-blur-md shadow-2xl p-6 overflow-x-hidden overflow-y-auto animate-in fade-in zoom-in-95 duration-200" style={{ direction: 'rtl' }}>
         <DialogHeader className="space-y-3 text-right">
           <div className="mx-auto sm:mx-0 w-12 h-12 rounded-2xl bg-emerald-500/10 flex items-center justify-center border border-emerald-500/20 text-emerald-600 dark:text-emerald-400">
             <FileSpreadsheet className="h-6 w-6" />

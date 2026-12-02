@@ -194,7 +194,8 @@ export async function exportContractReviewExcel({ contract }: ExportContractRevi
   const installCost = num(contract.installation_cost ?? contract['Installation Cost']);
   const printCost = num(contract.print_cost ?? contract['Print Cost']);
   const paidAmount = num(contract['Total Paid'] ?? contract.total_paid ?? contract.paid_amount);
-  const remainingAmount = num(contract['Remaining'] ?? contract.remaining ?? Math.max(0, contractTotal - paidAmount));
+  // المتبقي المخزن قد يكون قديماً (لا يحدّثه توزيع الدفعات)، فنحسبه من الإجمالي والمدفوع
+  const remainingAmount = Math.max(0, contractTotal - paidAmount);
 
   const summaryRows: any[][] = [
     ['البند', 'القيمة'],

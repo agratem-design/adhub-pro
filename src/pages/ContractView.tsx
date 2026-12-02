@@ -17,6 +17,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { BillboardImage } from '@/components/BillboardImage';
 import ContractPDFDialog from '@/pages/ContractPDFDialog';
 import { ContractExpensesManager } from '@/components/contracts/ContractExpensesManager';
+import { InstallationStartAlignmentDialog } from '@/components/contracts/InstallationStartAlignmentDialog';
 import { getCalendarConfig, generateGoogleCalendarWebUrl } from '@/services/googleCalendarService';
 
 interface Contract {
@@ -56,6 +57,9 @@ export default function ContractView() {
   const [costSectionOpen, setCostSectionOpen] = useState(true);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [pdfOpen, setPdfOpen] = useState(false);
+  const [alignOpen, setAlignOpen] = useState(false);
+  // المدفوع الفعلي من سندات القبض (نفس حساب كرت العقد) — الأعمدة المخزنة قد تكون قديمة
+  const [receiptsPaid, setReceiptsPaid] = useState<number | null>(null);
 
   useEffect(() => {
     if (id) {
@@ -91,6 +95,12 @@ export default function ContractView() {
       }
 
       setContract(data);
+      const { data: pays, error: payErr } = await supabase
+        .from('customer_payments')
+        .select('amount')
+        .eq('contract_number', data.Contract_Number)
+        .in('entry_type', ['receipt', 'payment']);
+      setReceiptsPaid(payErr ? null : (pays || []).reduce((sum: number, p: any) => sum + Number(p.amount || 0), 0));
       await loadBillboardsFromContract(data);
       await loadDesignsFromInstallationTasks(data);
       
@@ -295,12 +305,11 @@ export default function ContractView() {
     if (!contract) return { percentage: 0, paid: 0, remaining: 0, total: 0 };
     
     const totalCost = getNumericFieldValue(contract, 'Total', 'total_cost', 'Total_Cost');
-    const totalPaid = getNumericFieldValue(contract, 'Total Paid', 'total_paid', 'Total_Paid');
-    // استخدم قيمة Remaining المخزنة إذا كانت متوفرة، وإلا احسبها
-    const storedRemaining = getNumericFieldValue(contract, 'Remaining', 'remaining');
-    const remaining = storedRemaining > 0 ? storedRemaining : Math.max(0, totalCost - totalPaid);
-    const actualPaid = totalCost - remaining;
-    const percentage = totalCost > 0 ? (actualPaid / totalCost) * 100 : 0;
+    // المدفوع من سندات القبض الفعلية، ثم العمود المخزن كاحتياط. لا نعتمد على Remaining المخزن لأنه قد لا يُحدَّث.
+    const totalPaid = receiptsPaid ?? getNumericFieldValue(contract, 'Total Paid', 'total_paid', 'Total_Paid');
+    const remaining = Math.max(0, totalCost - totalPaid);
+    const actualPaid = totalPaid;
+    const percentage = totalCost > 0 ? Math.min(100, (actualPaid / totalCost) * 100) : 0;
     
     return { percentage, paid: actualPaid, remaining, total: totalCost };
   };
@@ -429,6 +438,15 @@ export default function ContractView() {
           >
             <Edit className="h-4 w-4" />
             تعديل
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => setAlignOpen(true)}
+            className="gap-2"
+            title="بدء إيجار كل لوحة من تاريخ تركيبها مع إزاحة بالأيام"
+          >
+            <Clock className="h-4 w-4" />
+            البداية من التركيب
           </Button>
           <Button variant="outline" className="gap-2" onClick={() => setPdfOpen(true)}>
             <Printer className="h-4 w-4" />
@@ -914,6 +932,15 @@ export default function ContractView() {
         </div>
       )}
       
+      {contractNumber && (
+        <InstallationStartAlignmentDialog
+          open={alignOpen}
+          onOpenChange={setAlignOpen}
+          contractNumber={Number(contractNumber)}
+          onSuccess={() => loadContract()}
+        />
+      )}
+
       {/* PDF Dialog */}
       <ContractPDFDialog
         open={pdfOpen}

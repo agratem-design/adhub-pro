@@ -61,7 +61,7 @@ export function AppShell({ children }: AppShellProps) {
       <div className="flex-1 flex flex-col h-full min-w-0 relative z-10">
         <AppHeader onToggleSidebar={() => setSidebarOpen((v) => !v)} />
 
-        <main ref={mainContentRef} className="flex-1 overflow-y-auto pb-20 lg:pb-0">
+        <main ref={mainContentRef} className="flex-1 overflow-y-auto pb-[calc(9rem+env(safe-area-inset-bottom))] lg:pb-0">
           {children}
           <ScrollTopButton />
         </main>

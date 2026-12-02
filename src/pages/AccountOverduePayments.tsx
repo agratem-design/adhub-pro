@@ -328,7 +328,7 @@ export default function AccountOverduePayments() {
         setWhatsappChoiceDialog({ open, invoice: open ? whatsappChoiceDialog.invoice : null, customer: open ? whatsappChoiceDialog.customer : null });
         setCopied(false);
       }}>
-        <DialogContent className="sm:max-w-md border-0 shadow-2xl rounded-2xl overflow-hidden p-0 bg-background" dir="rtl">
+        <DialogContent className="sm:max-w-md border-0 shadow-2xl rounded-2xl overflow-x-hidden overflow-y-auto p-0 bg-background" dir="rtl">
           <div className="bg-gradient-to-r from-emerald-600 to-teal-500 p-6 text-white relative overflow-hidden">
             <div className="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full blur-2xl transform translate-x-8 -translate-y-8" />
             <DialogHeader className="space-y-1 relative z-10">

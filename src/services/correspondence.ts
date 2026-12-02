@@ -183,9 +183,19 @@ export async function loadLetters(companyId?: string | null): Promise<Letter[]> 
   return data || [];
 }
 
+/**
+ * مراسلة بدون رقم إشاري: يُحفظ رمز داخلي فريد (لقيد التفرّد في قاعدة البيانات) لا يُطبع ولا يُعرض،
+ * ولا يدخل في تسلسل الأرقام الإشارية.
+ */
+export const NO_REFERENCE_PREFIX = 'NOREF-';
+export const hasNoReference = (ref: string | null | undefined) => String(ref || '').trim().startsWith(NO_REFERENCE_PREFIX);
+export const newNoReference = () => `${NO_REFERENCE_PREFIX}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+/** الرقم الإشاري كما يُعرض للمستخدم */
+export const displayReference = (ref: string | null | undefined) => (hasNoReference(ref) ? 'بدون رقم إشاري' : String(ref || ''));
+
 export async function saveLetter(l: Letter): Promise<Letter> {
   const ref = l.reference_number.trim();
-  if (!ref) throw new Error('الرقم الإشاري مطلوب');
+  if (!ref) throw new Error('الرقم الإشاري مطلوب — اكتب رقماً أو فعّل «بدون رقم إشاري»');
   const payload: Record<string, any> = { ...l, reference_number: ref, updated_at: new Date().toISOString() };
   delete payload.created_at;
   const { data, error } = await upsert('letters', payload, l.id, STAMP_LETTER_COLS);
@@ -393,6 +403,82 @@ const plainLine = (l: string) => l.replace(/^#{1,6}\s+/, '').replace(/\*\*/g, ''
 const normDigits = (s: string) => s.replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660));
 const normAr = (s: string) => s.replace(/[إأآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/[ً-ْـ]/g, '').replace(/\s+/g, ' ').trim();
 
+/** بداية كتلة توقيعات الأطراف في متن العقد ونهايتها، و«||» يفصل بين الأطراف */
+export const SIGNATURES_OPEN = ':::توقيعات';
+export const SIGNATURES_CLOSE = ':::';
+/** فاصل الأطراف داخل كتلة التوقيعات (لا يشبه صف جدول حتى لا يحوّله المحرر إلى جدول فارغ ويحذفه) */
+export const SIGNATURES_SEP = '+++';
+/** سطر فاصل بين الأطراف: «+++» أو «||» القديم أو بقايا جدول حوّله المحرر */
+const isSigSep = (l: string) => l === SIGNATURES_SEP || /^\|/.test(l);
+/** يقسم أسطر كتلة التوقيعات إلى أعمدة: عند الفاصل، أو عند كل سطر يبدأ بـ «الطرف …» */
+function splitSignatureColumns(lines: string[]): string[][] {
+  const cols: string[][] = [];
+  let cur: string[] = [];
+  const push = () => { if (cur.length) cols.push(cur); cur = []; };
+  for (const raw of lines) {
+    const l = raw.trim();
+    if (!l) continue;
+    if (isSigSep(l)) { push(); continue; }
+    if (/^(\*\*)?\s*الطرف\s/.test(l) && cur.length) push();
+    cur.push(l);
+  }
+  push();
+  return cols;
+}
+/** هل المتن عقد (فيه عنوان «# عقد …» أو كتلة توقيعات الأطراف) */
+export const isContractBody = (body: string | null | undefined) => {
+  const s = String(body || '');
+  return s.split('\n').some(l => l.trim() === SIGNATURES_OPEN) || /^\s*#\s+عقد\s/.test(s);
+};
+
+/**
+ * عقد منسوخ (مثل «# عقد إيجار…» ثم «البند الأول…» ثم توقيع الطرفين) ← حقول مراسلة بتنسيق العقد:
+ * العنوان يصبح الموضوع وعنواناً في وسط الصفحة، البنود عناوين، والتوقيعات في الذيل تصبح كتلة توقيعات للطرفين.
+ * الموجَّه إليه والتحية والختام والموقّع الفردي تُفرَّغ (العقد لا يحتاجها). يعيد null إن لم يكن النص عقداً.
+ */
+export function splitPastedContract(markup: string): PastedLetterParts | null {
+  const lines = String(markup || '').replace(/\r/g, '').split('\n');
+  const firstAt = lines.findIndex(l => plainLine(l));
+  if (firstAt < 0) return null;
+  const title = plainLine(lines[firstAt]);
+  const titled = /^عقد\s/.test(title) && title.length <= 120;
+  const clauses = lines.filter(l => /^(البند|المادة)\s/.test(plainLine(l))).length;
+  const parties = lines.some(l => /^الطرف (الأول|الثاني)/.test(plainLine(l)));
+  if (!(titled && (clauses >= 1 || parties)) && !(clauses >= 2 && parties)) return null;
+
+  let end = lines.length;
+  while (end > firstAt && !plainLine(lines[end - 1])) end--;
+  // ذيل التوقيعات: أول «الطرف الأول …» بعد آخر بند، يليه حقول «الاسم: ……» ونحوها
+  const lastClause = lines.reduce((at, l, k) => (/^(البند|المادة)\s/.test(plainLine(l)) ? k : at), firstAt);
+  // يقبل «الطرف الأول» وحدها أو «الطرف الأول – المؤجر» أو «الطرف الأول: …»
+  const sigAt = lines.findIndex((l, k) => k > lastClause && /^الطرف\s+\S+(\s*[–\-—:(]|\s*$)/.test(plainLine(l)) && plainLine(l).length <= 80
+    && lines.slice(k + 1, end).some(x => /^[^:：]{2,25}[:：]/.test(plainLine(x))));
+  let signatures = '';
+  if (sigAt > 0) {
+    const groups: string[][] = [];
+    for (const l of lines.slice(sigAt, end)) {
+      const p = plainLine(l);
+      if (!p) continue;
+      if (/^الطرف\s/.test(p) || !groups.length) groups.push([`**${p}**`]);
+      else groups[groups.length - 1].push(p.replace(/\s*[.…_]{3,}\s*$/, '').trim());
+    }
+    signatures = [SIGNATURES_OPEN, ...groups.map(g => g.join('\n')).join(`\n${SIGNATURES_SEP}\n`).split('\n'), SIGNATURES_CLOSE].join('\n');
+    end = sigAt;
+  }
+
+  const body = lines.slice(firstAt + 1, end).map(l => {
+    const t = l.trim();
+    if (!t) return '';
+    const p = plainLine(t);
+    if (/^#{1,6}\s/.test(t) || (/^\*\*[^*]+\*\*[:：]?$/.test(t) && /^(البند|المادة)\s/.test(p))) return `## ${p}`;
+    return t;
+  }).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return {
+    subject: title, recipient: '', greeting: '', closing: '', signer_name: '', signer_title: '',
+    body: [`# ${title}`, body, signatures].filter(Boolean).join('\n\n'),
+  };
+}
+
 /**
  * تقسيم مراسلة كاملة منسوخة (من ChatGPT وغيره) إلى حقولها:
  * اسم الشركة يُحذف، «إلى…» ← الموجَّه إليه، «الموضوع:» ← الموضوع، «تحية…» ← التحية،
@@ -400,6 +486,8 @@ const normAr = (s: string) => s.replace(/[إأآ]/g, 'ا').replace(/ة/g, 'ه').
  * يعيد null إن لم يكن النص مراسلة.
  */
 export function splitPastedLetter(markup: string, companyNames: string[] = []): PastedLetterParts | null {
+  const contract = splitPastedContract(markup);
+  if (contract) return contract;
   const lines = String(markup || '').replace(/\r/g, '').split('\n');
   const names = companyNames.filter(Boolean).map(normAr);
   const isCompany = (p: string) => p.length <= 80 && (names.some(n => normAr(p) === n || normAr(p).includes(n)) || /^شركة\s/.test(p));
@@ -552,16 +640,43 @@ export function serializeImageLine(img: { url: string; caption?: string; width?:
 }
 
 /** تحويل النص المبسّط إلى كتل HTML (عناوين/فقرات/قوائم/جداول/صور) */
-export function renderMarkup(text: string, origin = ''): string {
+export function renderMarkup(text: string, origin = '', sign: { stamp?: string; signature?: string } = {}): string {
   const lines = String(text || '').replace(/\r/g, '').split('\n');
   const out: string[] = [];
-  let para: string[] = [], list: string[] = [], table: string[][] = [];
+  let para: string[] = [], list: string[] = [], olist: string[] = [], table: string[][] = [];
+  let sigs: string[] | null = null;
   let bid = 0;
+  /** خانة فارغة للتعبئة اليدوية بدل سلسلة النقاط «……» */
+  const fills = (html: string) => html.replace(/[.…_]{5,}/g, m => `<span class="fill" style="min-width:${Math.min(18, Math.max(3, m.length * 0.3)).toFixed(1)}em"></span>`);
   /** نص مع خط الأرقام وتغميق «**نص**» */
-  const fmt = (s: string) => nums(esc(s)).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+  const fmt = (s: string) => fills(nums(esc(s))).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
   const cell = (c: string) => fmt(c.trim());
   const flushPara = () => { if (para.length) { out.push(`<p data-bid="b${bid++}">${para.map(l => fmt(l.trim())).join('<br/>')}</p>`); para = []; } };
-  const flushList = () => { if (list.length) { out.push(`<ul data-bid="b${bid++}">${list.map(l => `<li>${fmt(l)}</li>`).join('')}</ul>`); list = []; } };
+  const flushList = () => {
+    if (list.length) { out.push(`<ul data-bid="b${bid++}">${list.map(l => `<li>${fmt(l)}</li>`).join('')}</ul>`); list = []; }
+    if (olist.length) { out.push(`<ol data-bid="b${bid++}">${olist.map(l => `<li>${fmt(l)}</li>`).join('')}</ol>`); olist = []; }
+  };
+  /** توقيعات الأطراف جنباً إلى جنب؛ ختم الشركة وتوقيعها في خانة الطرف الأول */
+  const flushSigs = () => {
+    if (!sigs) return;
+    const cols = splitSignatureColumns(sigs);
+    const col = (c: string[], k: number) => {
+      const imgs = k === 0 && (sign.stamp || sign.signature)
+        ? `<span class="sig-imgs">${sign.stamp ? `<img class="stamp" src="${esc(sign.stamp)}" alt=""/>` : ''}${sign.signature ? `<img class="sig-img" src="${esc(sign.signature)}" alt=""/>` : ''}</span>` : '';
+      const fields = c.map(l => l.match(/^([^:：]{2,25})[:：]\s*(.*)$/));
+      // الختم والتوقيع يُثبَّتان على سطر «التوقيع/الختم» (أو آخر حقل) فلا يتحركان مع تعديل باقي النص
+      let anchor = -1;
+      fields.forEach((f, i) => { if (f && /توقيع|ختم/.test(f[1])) anchor = i; });
+      if (anchor < 0) fields.forEach((f, i) => { if (f) anchor = i; });
+      const rows = c.map((l, i) => {
+        const f = fields[i];
+        return f ? `<div class="sig-field"><span>${fmt(f[1])}:</span><span class="sig-val">${f[2] ? fmt(f[2]) : ''}${i === anchor ? imgs : ''}</span></div>` : `<div class="sig-head">${fmt(l)}</div>`;
+      }).join('');
+      return `<div class="sig-col">${rows}${anchor < 0 ? imgs : ''}</div>`;
+    };
+    if (cols.length) out.push(`<div class="sigs" data-bid="b${bid++}" style="--sig-cols:${cols.length}">${cols.map(col).join('')}</div>`);
+    sigs = null;
+  };
   const flushTable = () => {
     if (!table.length) return;
     const [head, ...rows] = table;
@@ -573,6 +688,8 @@ export function renderMarkup(text: string, origin = ''): string {
   for (const raw of lines) {
     const l = raw.trimEnd();
     const t = l.trim();
+    if (sigs) { if (t === SIGNATURES_CLOSE) flushSigs(); else sigs.push(t); continue; }
+    if (t === SIGNATURES_OPEN) { flush(); sigs = []; continue; }
     if (!t) { flush(); continue; }
     const imgBlock = parseImageLine(t);
     if (imgBlock) {
@@ -583,8 +700,11 @@ export function renderMarkup(text: string, origin = ''): string {
     }
     // فواصل Markdown (--- / ***) وأسوار الكود لا تُطبع
     if (/^(-{3,}|\*{3,}|_{3,}|```.*)$/.test(t)) { flush(); continue; }
-    if (/^#{1,6}\s+/.test(t)) { flush(); out.push(`<h3 data-bid="b${bid++}">${fmt(t.replace(/^#{1,6}\s+/, '').replace(/\*\*/g, ''))}</h3>`); continue; }
-    if (/^[-•*]\s+/.test(t)) { flushPara(); flushTable(); list.push(t.replace(/^[-•*]\s+/, '')); continue; }
+    // «# عنوان» = عنوان المستند في الوسط (مثل «عقد إيجار…»)، و«## …» عناوين الأقسام والبنود
+    if (/^#\s+/.test(t)) { flush(); out.push(`<h2 class="doc-title" data-bid="b${bid++}">${fmt(t.replace(/^#\s+/, '').replace(/\*\*/g, ''))}</h2>`); continue; }
+    if (/^#{2,6}\s+/.test(t)) { flush(); out.push(`<h3 data-bid="b${bid++}">${fmt(t.replace(/^#{1,6}\s+/, '').replace(/\*\*/g, ''))}</h3>`); continue; }
+    if (/^[-•*]\s+/.test(t)) { flushPara(); flushTable(); if (olist.length) flushList(); list.push(t.replace(/^[-•*]\s+/, '')); continue; }
+    if (/^[0-9٠-٩]{1,2}[.)]\s+/.test(t)) { flushPara(); flushTable(); if (list.length) flushList(); olist.push(t.replace(/^[0-9٠-٩]{1,2}[.)]\s+/, '')); continue; }
     if (/^\|.*\|$/.test(t)) {
       flushPara(); flushList();
       const cells = t.slice(1, -1).split('|');
@@ -593,7 +713,7 @@ export function renderMarkup(text: string, origin = ''): string {
     }
     flushList(); flushTable(); para.push(t);
   }
-  flush();
+  flush(); flushSigs();
   return out.join('\n');
 }
 
@@ -603,10 +723,11 @@ export function templatePreviewSvg(id: string | null | undefined, color: string,
 }
 
 /** القالب الكلاسيكي: عنوان «سجل تجاري رقم/» جزء من الرسمة — يُزال عند إخفاء السجل */
-function classicFrame(color: string, showRegister: boolean): string {
+function classicFrame(color: string, showRegister: boolean, showReference = true): string {
   const svg = recolorFrame(color);
-  if (showRegister) return svg;
-  return svg.replace(/<path[^>]* d="M ([\d.]+) ([\d.]+)[^"]*"[^>]*\/>/g, (all, x, y) => (+x > 470 && +y > 95 && +y < 113 ? '' : all));
+  if (showRegister && showReference) return svg;
+  // عنوانا «سجل تجاري رقم/» (حول y≈104) و«الرقم الإشاري/» (حول y≈81) مرسومان في القالب
+  return svg.replace(/<path[^>]* d="M ([\d.]+) ([\d.]+)[^"]*"[^>]*\/>/g, (all, x, y) => (+x > 470 && ((!showRegister && +y > 95 && +y < 113) || (!showReference && +y > 70 && +y < 92)) ? '' : all));
 }
 
 /** قيم السجل التجاري ورقم الترخيص المعروضة في الرأس حسب الخيارات */
@@ -775,6 +896,8 @@ export function renderContractLetterhead(company: LetterheadCompany, origin: str
 
 /** صفحة المراسلة A4 على قالب الترويسة الرسمي — مصدر واحد للمعاينة والطباعة */
 export function renderLetterHtml(company: LetterheadCompany, letter: Letter, origin: string, opts: RenderOptions = {}): string {
+  // «بدون رقم إشاري» ← لا يُطبع الرقم ولا عنوانه
+  if (hasNoReference(letter.reference_number)) opts = { ...opts, hideReference: true };
   const mode = opts.mode || 'full';
   const paginate = !!opts.paginate;
   const showBg = mode !== 'text';
@@ -789,14 +912,17 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   const wmUrl = abs(company.watermark_url, origin) || customLogo;
   const stamp = abs(company.stamp_url, origin);
   const sigImg = abs(company.signature_url, origin);
-  const bodyHtml = opts.markup
-    ? renderMarkup(letter.body, origin)
-    : String(letter.body || '').split(/\n\s*\n/).filter(p => p.trim()).map((p, i) => `<p data-bid="p${i}">${nums(esc(p.trim())).replace(/\n/g, '<br/>')}</p>`).join('');
-  const signer = opts.hideSign ? '' : (letter.signer_name ?? '') || company.signer_name || '';
-  const signerTitle = opts.hideSign ? '' : (letter.signer_title ?? '') || company.signer_title || '';
+  // العقد: توقيع الأطراف داخل المتن (الختم والتوقيع في خانة الطرف الأول) بدل خانة الموقّع الفردية
+  const contractSigs = !!opts.markup && String(letter.body || '').split('\n').some(l => l.trim() === SIGNATURES_OPEN);
+  const docTitle = opts.markup ? (String(letter.body || '').trim().match(/^#\s+(.+)/)?.[1] || '').replace(/\*\*/g, '').trim() : '';
   const withStamp = letter.with_stamp !== false && !!stamp;
   const withSig = letter.with_signature !== false && !!sigImg;
-  const hasSign = !!(signer || signerTitle || withStamp || withSig);
+  const bodyHtml = opts.markup
+    ? renderMarkup(letter.body, origin, contractSigs ? { stamp: withStamp ? stamp : '', signature: withSig ? sigImg : '' } : {})
+    : String(letter.body || '').split(/\n\s*\n/).filter(p => p.trim()).map((p, i) => `<p data-bid="p${i}">${nums(esc(p.trim())).replace(/\n/g, '<br/>')}</p>`).join('');
+  const signer = opts.hideSign || contractSigs ? '' : (letter.signer_name ?? '') || company.signer_name || '';
+  const signerTitle = opts.hideSign || contractSigs ? '' : (letter.signer_title ?? '') || company.signer_title || '';
+  const hasSign = !contractSigs && !!(signer || signerTitle || withStamp || withSig);
   const { stampRot, stampDx, stampDy, sigRot, sigDx, sigDy } = correspondenceSigningPlacement(
     `${letter.id || ''}|${letter.reference_number || ''}|${letter.letter_date || ''}`,
   );
@@ -812,7 +938,7 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   const headerValue = (cy: number, value: string) => `<div class="abs template-value" style="${headerBox(cy)}">${esc(value)}</div>`;
   const classicLogo = customLogo ? `<img class="logo-img" src="${esc(customLogo)}" alt="${esc(company.name)}"/>` : `<div class="logo-svg">${logoSvg}</div>`;
   const identity = letterheadIdentity(company, customLogo);
-  const classicHeader = `<div class="layer">${classicFrame(color, !!ids.register)}</div>
+  const classicHeader = `<div class="layer">${classicFrame(color, !!ids.register, !opts.hideReference)}</div>
     ${classicLogo}
     ${ids.register ? `<div class="abs meta-bg" style="${box(370, 481, 104.5)}">${esc(ids.register)}</div>` : ''}
     ${ids.license ? `<div class="abs classic-license" style="${box(480, 564, licenseRow)}">رقم الترخيص/</div><div class="abs meta-bg" style="${box(370, 477, licenseRow)}">${esc(ids.license)}</div>` : ''}`;
@@ -843,7 +969,7 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   const blocks = `
       ${letter.recipient && !opts.hideRecipient ? `<div class="to" data-bid="to">${nums(esc(letter.recipient))}</div>` : ''}
       ${letter.greeting && !opts.hideGreeting ? `<div class="greet" data-bid="gr">${nums(esc(letter.greeting))}</div>` : ''}
-      ${letter.subject ? `<div class="subject" data-bid="sj">الموضوع: ${nums(esc(letter.subject))}</div>` : ''}
+      ${letter.subject && letter.subject.trim() !== docTitle ? `<div class="subject" data-bid="sj">الموضوع: ${nums(esc(letter.subject))}</div>` : ''}
       ${bodyHtml}
       ${letter.closing && !opts.hideClosing ? `<div class="closing" data-bid="cl">${nums(esc(letter.closing))}</div>` : ''}`;
   const bodyBox = (inner: string, bottom: number, ids = false) => !showText ? '' : `
@@ -880,7 +1006,7 @@ function fitLetterText() {
 
   const script = paginate ? `
 (function () {
-  var PLAIN = ${BODY.bottomPlain - BODY.top}, SIGNH = ${BODY.bottomWithSign - BODY.top};
+  var PLAIN = ${BODY.bottomPlain - BODY.top}, SIGNH = ${(hasSign ? BODY.bottomWithSign : BODY.bottomPlain) - BODY.top};
   var tpl = document.getElementById('page-tpl'), signTpl = document.getElementById('sign-tpl');
   var first = document.querySelector('.lp');
   var firstFlow = first && first.querySelector('.flow');
@@ -1001,7 +1127,7 @@ function fitLetterText() {
 })();`;
 
   return `<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"/>
-<title>${letter.kind === 'report' ? 'تقرير' : 'مراسلة'} ${esc(letter.reference_number)}</title>
+<title>${letter.kind === 'report' ? 'تقرير' : 'مراسلة'} ${hasNoReference(letter.reference_number) ? esc(letter.subject || '') : esc(letter.reference_number)}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 ${fonts}
 <style>
@@ -1035,6 +1161,22 @@ ${letterheadArtworkStyles(font, numFont, activeIdentityFont, customNameSize)}
   .paper-designed .content .subject { padding: 5pt 9pt; border-right: 2pt solid transparent; margin-bottom: .85em; }
   .paper-designed[data-mode="full"] .content .subject { background: ${color}16; border-right-color: ${color}; }
   .content h3 { font-size: 1.08em; font-weight: 800; margin: .9em 0 .45em; padding-right: 8pt; border-right: 3pt solid ${color}; line-height: 1.4; }
+  .content h2.doc-title { text-align: center; font-size: 1.35em; font-weight: 800; margin: .1em 0 .8em; line-height: 1.4; }
+  .content h2.doc-title::after { content: ''; display: block; width: 64pt; height: 2pt; margin: .3em auto 0; background: ${color}; border-radius: 2pt; }
+  .content .fill { display: inline-block; height: 1em; vertical-align: baseline; border-bottom: .8pt dotted #6b666a; }
+  .content ol { margin: 0 0 .8em; padding: 0 1.4em 0 0; }
+  .content ol li::marker { font-family: '${numFont}', '${font}', sans-serif; font-weight: 700; }
+  .content .sigs { display: grid; grid-template-columns: repeat(var(--sig-cols, 2), minmax(0, 1fr)); gap: 18pt; margin: 1.4em 0 .4em; break-inside: avoid; }
+  .content .sig-col { position: relative; padding: 8pt 10pt 26pt; border-top: 1.5pt solid ${color}; background: ${color}0d; min-height: 105pt; }
+  .content .sig-head { font-weight: 700; text-align: center; line-height: 1.5; }
+  .content .sig-head:first-child { font-weight: 800; margin-bottom: .2em; }
+  .content .sig-field { display: flex; align-items: flex-end; gap: 4pt; margin-top: .85em; white-space: nowrap; }
+  .content .sig-val { position: relative; flex: 1; min-height: 1.2em; border-bottom: .8pt dotted #6b666a; white-space: normal; }
+  .content .sig-col > .sig-imgs { position: absolute; inset: auto 0 6pt 0; }
+  .content .sig-imgs { display: block; pointer-events: none; }
+  /* مثبّتان على سطر التوقيع: الختم في طرفه الأيسر والتوقيع في وسطه */
+  .content .sig-imgs .stamp { position: absolute; left: 0; bottom: -22pt; width: 72pt; height: 72pt; object-fit: contain; mix-blend-mode: multiply; opacity: .92; transform: rotate(-8deg); z-index: 2; }
+  .content .sig-imgs .sig-img { position: absolute; left: 34%; bottom: -4pt; height: 36pt; max-width: 45%; object-fit: contain; mix-blend-mode: multiply; z-index: 3; }
   .content ul { margin: 0 0 .8em; padding: 0 1.2em 0 0; }
   .content li { margin: 0 0 .25em; }
   .content li::marker { color: ${color}; }

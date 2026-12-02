@@ -41,7 +41,7 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   backgroundUrl: string;
-  onSaveSuccess?: () => void;
+  onSaveSuccess?: (savedSettings?: PrintCustomizationSettings) => void;
   onShowHeightChange?: (show: boolean) => void;
   sampleBillboard?: {
     name: string;
@@ -498,7 +498,7 @@ export default function MunicipalityPrintSettingsDialog({
     const success = await saveSettings(localSettings);
     if (success) {
       onShowHeightChange?.(showHeightInPrint);
-      if (onSaveSuccess) onSaveSuccess();
+      if (onSaveSuccess) onSaveSuccess(localSettings);
       onOpenChange(false);
     }
   };

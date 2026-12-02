@@ -14,7 +14,7 @@ import {
   Send, FileSpreadsheet, MoreHorizontal, Phone,
   TrendingUp, TrendingDown, Minus, ImageIcon, RefreshCw,
   Maximize2, X, MapPin, Landmark, ChevronDown, ChevronLeft, ChevronRight,
-  AlertTriangle, Ruler, Navigation, FileArchive, Pencil, Check, Lock
+  AlertTriangle, Ruler, Navigation, FileArchive, Pencil, Check, Lock, CalendarClock
 } from 'lucide-react';
 import {
   DropdownMenu,
@@ -28,6 +28,8 @@ import { useNavigate } from 'react-router-dom';
 
 import { SendContractDialog } from './SendContractDialog';
 import { ContractDelayAlert } from './ContractDelayAlert';
+import { InstallationStartAlignmentDialog } from './InstallationStartAlignmentDialog';
+import { getUnsyncedInstallCount } from '@/services/installationStartAlignment';
 import { DesignZoomViewer } from './DesignZoomViewer';
 
 import { EnhancedDistributePaymentDialog } from '@/components/billing/EnhancedDistributePaymentDialog';
@@ -83,6 +85,8 @@ const ContractCardComponent: React.FC<ContractCardProps> = ({
   const [showDesignFullscreen, setShowDesignFullscreen] = useState(false);
   const [distributeDialogOpen, setDistributeDialogOpen] = useState(false);
   const [delayRefreshKey, setDelayRefreshKey] = useState(0);
+  const [alignOpen, setAlignOpen] = useState(false);
+  const [unsyncedCount, setUnsyncedCount] = useState(0);
   const [detailsOpen, setDetailsOpen] = useState(false);
   
   const [totalExpenses, setTotalExpenses] = useState<number>(0);
@@ -99,6 +103,15 @@ const ContractCardComponent: React.FC<ContractCardProps> = ({
     pending: number;
     tasks: Array<{ id: string; billboard_name: string; status: string; installation_date: string | null; nearest_landmark: string | null; district: string | null }>;
   }>({ total: 0, completed: 0, inProgress: 0, pending: 0, tasks: [] });
+
+  // تنبيه مزامنة بداية الإيجار مع تاريخ التركيب
+  const alignContractNumber = Number((contract as any).Contract_Number ?? contract.id);
+  useEffect(() => {
+    if (!isVisible || !Number.isFinite(alignContractNumber)) return;
+    let cancelled = false;
+    getUnsyncedInstallCount(alignContractNumber).then((n) => { if (!cancelled) setUnsyncedCount(n); });
+    return () => { cancelled = true; };
+  }, [isVisible, alignContractNumber, delayRefreshKey]);
 
   // تعديل سريع لنوع الإعلان
   const [isEditingAdType, setIsEditingAdType] = useState(false);
@@ -1614,7 +1627,7 @@ const ContractCardComponent: React.FC<ContractCardProps> = ({
           <div className="flex gap-2">
             <Button
               onClick={() => onPrint(contract)}
-              className="flex-1 h-10 font-bold text-sm rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground shadow-sm active:scale-95 cursor-pointer transition-all duration-200"
+              className="flex-1 min-w-0 h-10 font-bold text-sm rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground shadow-sm active:scale-95 cursor-pointer transition-all duration-200"
             >
               <Printer className="h-4 w-4 ml-1 shrink-0" />
               طباعة العقد
@@ -1623,7 +1636,7 @@ const ContractCardComponent: React.FC<ContractCardProps> = ({
             <Button
               onClick={() => navigate(`/admin/contracts/view/${contract.id}`)}
               variant="outline"
-              className="flex-1 h-10 font-bold text-sm rounded-lg border-border/60 hover:bg-muted active:scale-95 cursor-pointer transition-all duration-200"
+              className="flex-1 min-w-0 h-10 font-bold text-sm rounded-lg border-border/60 hover:bg-muted active:scale-95 cursor-pointer transition-all duration-200"
             >
               <Eye className="h-4 w-4 ml-1 shrink-0" />
               عرض العقد
@@ -1795,7 +1808,7 @@ const ContractCardComponent: React.FC<ContractCardProps> = ({
             </DropdownMenu>
           </div>
 
-          <div className="flex flex-wrap gap-2 [&_button]:h-9 [&_button]:rounded-lg [&_button]:text-xs">
+          <div className="grid grid-cols-2 gap-2 [&_button]:h-9 [&_button]:w-full [&_button]:rounded-lg [&_button]:text-xs [&_button]:px-2">
             {onPrintAll && (
               <Button
                 variant="outline"
@@ -1819,13 +1832,43 @@ const ContractCardComponent: React.FC<ContractCardProps> = ({
               <AlertTriangle className="h-3.5 w-3.5 ml-1 shrink-0" />
               المصاريف{totalExpenses > 0 ? ` (${totalExpenses.toLocaleString('ar-LY')})` : ''}
             </Button>
+            <Button
+              variant="outline"
+              onClick={() => setAlignOpen(true)}
+              title={unsyncedCount > 0
+                ? `${unsyncedCount} لوحة رُكّبت بعد بداية إيجارها — اضغط لمزامنة البداية مع تاريخ التركيب`
+                : 'مزامنة بداية إيجار اللوحات مع تاريخ التركيب'}
+              className={cn(
+                "relative flex-1 cursor-pointer",
+                unsyncedCount > 0
+                  ? "border-amber-500/40 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10"
+                  : "border-border/60 hover:bg-muted"
+              )}
+            >
+              <CalendarClock className="h-3.5 w-3.5 ml-1 shrink-0" />
+              مزامنة التركيب
+              {unsyncedCount > 0 && (
+                <span className="absolute -top-1.5 -left-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500 px-1 font-manrope text-[10px] font-bold text-white ring-2 ring-background">
+                  {unsyncedCount}
+                </span>
+              )}
+            </Button>
+            <div className="min-w-0">
             <SendContractDialog
               contractNumber={String((contract as any).Contract_Number ?? contract.id)}
               customerName={contract.customer_name || (contract as any)['Customer Name'] || ''}
               customerPhone={customerData?.phone || undefined}
             />
+            </div>
           </div>
         </div>
+
+        <InstallationStartAlignmentDialog
+          open={alignOpen}
+          onOpenChange={setAlignOpen}
+          contractNumber={alignContractNumber}
+          onSuccess={() => setDelayRefreshKey((k) => k + 1)}
+        />
 
         <EnhancedDistributePaymentDialog
           open={distributeDialogOpen}

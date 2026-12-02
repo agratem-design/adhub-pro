@@ -12,12 +12,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
 import { useSystemDialog } from '@/contexts/SystemDialogContext';
-import { ArrowLeft, ArrowRight, Archive, ArchiveRestore, Building2, CalendarDays, Check, Copy, FileText, FilePlus2, Image as ImageIcon, LayoutTemplate, Loader2, Mail, Pencil, Printer, Save, Search, Upload, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Archive, ArchiveRestore, Building2, CalendarDays, Check, Copy, FileSignature, FileText, FilePlus2, Image as ImageIcon, LayoutTemplate, Loader2, Mail, Pencil, Printer, Save, Search, Upload, X } from 'lucide-react';
 import { preparePrintWindow, writePrintWindow } from '@/utils/printWindowHelper';
 import { LetterPreview, MODE_HINT, PrintMenu } from '@/components/correspondence/LetterParts';
 import { LetterBodyEditor } from '@/components/correspondence/LetterBodyEditor';
+import { ContractLetterDialog } from '@/components/correspondence/ContractLetterDialog';
+import { contractToLetter } from '@/services/contractLetters';
 import {
-  LETTER_FONTS, NUMBER_FONTS, PRINT_MODE_LABELS, archiveLetter, letterheadCompaniesQuery, loadLetters, nextReference, renderLetterHtml, saveCompany, saveLetter, templatePreviewSvg,
+  LETTER_FONTS, NUMBER_FONTS, PRINT_MODE_LABELS, archiveLetter, displayReference, hasNoReference, isContractBody, newNoReference, letterheadCompaniesQuery, loadLetters, nextReference, renderLetterHtml, saveCompany, saveLetter, templatePreviewSvg,
   type RenderOptions,
   type Letter, type LetterheadCompany, type LetterPrintMode,
 } from '@/services/correspondence';
@@ -348,6 +350,7 @@ export default function Correspondence() {
   const [yearOnlyDate, setYearOnlyDate] = usePersistedState<boolean>('correspondence.yearOnlyDate', false);
   const [noStamp, setNoStamp] = useState(false);
   const [pages, setPages] = useState(1);
+  const [contractPicker, setContractPicker] = useState(false);
 
   const company = companies.find(c => c.id === (draft?.company_id || companyId)) || null;
   const list = useMemo(() => {
@@ -355,7 +358,7 @@ export default function Correspondence() {
     return nonReports.filter(l => !!l.archived_at === showArchived && (!companyId || l.company_id === companyId) && (!s || [l.reference_number, l.recipient, l.subject, l.body].some(v => String(v || '').includes(s))));
   }, [nonReports, showArchived, companyId, q]);
   const setArchived = async (l: Letter, archived: boolean) => {
-    try { await archiveLetter(l.id!, archived); qc.invalidateQueries({ queryKey: ['letters'] }); toast.success(archived ? `أُرشفت المراسلة ${l.reference_number}` : `استُرجعت المراسلة ${l.reference_number}`); }
+    try { await archiveLetter(l.id!, archived); qc.invalidateQueries({ queryKey: ['letters'] }); toast.success(archived ? `أُرشفت المراسلة ${displayReference(l.reference_number)}` : `استُرجعت المراسلة ${displayReference(l.reference_number)}`); }
     catch (e: any) { toast.error(e.message, { duration: 9000 }); }
   };
 
@@ -369,8 +372,8 @@ export default function Correspondence() {
     const c = companies.find(x => x.id === l.company_id);
     if (!c) return;
     const suffix = m === 'full' ? '' : ` (${PRINT_MODE_LABELS[m]})`;
-    const w = preparePrintWindow(`مراسلة ${l.reference_number}`);
-    writePrintWindow(w, renderLetterHtml(c, noStamp ? { ...l, with_stamp: false } : l, window.location.origin, { ...LETTER_LAYOUT, mode: m, yearOnlyDate }), { title: m === 'background' ? `ورق مراسلات ${c.name}` : `مراسلة ${l.reference_number} - ${l.subject || ''}${suffix}`.trim(), showDownloadPdf: true, showShare: true, autoPrint: false });
+    const w = preparePrintWindow(`مراسلة ${hasNoReference(l.reference_number) ? l.subject || '' : l.reference_number}`.trim());
+    writePrintWindow(w, renderLetterHtml(c, noStamp ? { ...l, with_stamp: false } : l, window.location.origin, { ...LETTER_LAYOUT, mode: m, yearOnlyDate }), { title: m === 'background' ? `ورق مراسلات ${c.name}` : `مراسلة ${hasNoReference(l.reference_number) ? '' : `${l.reference_number} - `}${l.subject || ''}${suffix}`.replace(/\s+/g, ' ').trim(), showDownloadPdf: true, showShare: true, autoPrint: false });
   };
 
   const save = async (andPrint: LetterPrintMode | false = false) => {
@@ -381,7 +384,7 @@ export default function Correspondence() {
       open(saved);
       backup.clear();
       qc.invalidateQueries({ queryKey: ['letters'] });
-      toast.success(`تم حفظ المراسلة ${saved.reference_number}`);
+      toast.success(hasNoReference(saved.reference_number) ? 'تم حفظ المراسلة' : `تم حفظ المراسلة ${saved.reference_number}`);
       if (andPrint) print(saved, andPrint);
     } catch (e: any) { toast.error(e.message); } finally { setSaving(false); }
   };
@@ -415,9 +418,15 @@ export default function Correspondence() {
         <div className="flex w-full flex-wrap gap-2 lg:w-auto">
           {company ? <Button variant="outline" onClick={async () => { if (draft && !(await closeDraft())) return; setCompanyId(''); setEditingCompany(null); setQ(''); }}><ArrowRight className="h-4 w-4" />جميع الشركات</Button>
             : <Button variant="outline" onClick={() => setEditingCompany({})}><Building2 className="h-4 w-4" />إضافة شركة</Button>}
+          {company && <Button variant="outline" title="إنشاء عقد أو إشعار أو مطالبة من عقد مسجّل في نظام العقود" onClick={async () => { if (!draft || await closeDraft()) setContractPicker(true); }}><FileSignature className="h-4 w-4" />من عقد</Button>}
           {company && <Button onClick={async () => { if (!draft || await closeDraft()) open(emptyLetter(company, allLetters)); }}><FilePlus2 className="h-4 w-4" />مراسلة جديدة</Button>}
         </div>
       </header>
+      {company && <ContractLetterDialog open={contractPicker} onOpenChange={setContractPicker} onPick={(c, kind) => {
+        setContractPicker(false);
+        open({ ...emptyLetter(company, allLetters), ...contractToLetter(c, company, kind) });
+        toast.success(`أُنشئت المسودة من العقد رقم ${c.Contract_Number} — راجعها ثم احفظها`);
+      }} />}
 
       {err && <div className="rounded-xl border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">{err.message}</div>}
 
@@ -486,7 +495,7 @@ export default function Correspondence() {
         <div className="grid grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
           <section className="min-w-0 space-y-4 rounded-2xl border border-border bg-card p-4 shadow-sm md:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-4">
-              <h2 className="flex items-center gap-2 font-bold"><FileText className="h-4 w-4 text-primary" />{draft.id ? `تعديل المراسلة ${draft.reference_number}` : 'مراسلة جديدة'}</h2>
+              <h2 className="flex items-center gap-2 font-bold"><FileText className="h-4 w-4 text-primary" />{draft.id ? (hasNoReference(draft.reference_number) ? 'تعديل المراسلة' : `تعديل المراسلة ${draft.reference_number}`) : 'مراسلة جديدة'}</h2>
               <div className="flex items-center gap-2">
                 {dirty && <span className="text-xs text-amber-700 dark:text-amber-400" title="محفوظة مؤقتاً على هذا الجهاز">● غير محفوظة</span>}
                 <Button variant="ghost" size="sm" onClick={closeDraft}><X className="h-4 w-4" />إغلاق</Button>
@@ -495,12 +504,21 @@ export default function Correspondence() {
             <div className="space-y-3 rounded-xl border border-border bg-muted/25 p-3 sm:p-4">
               <h3 className="text-sm font-bold">بيانات المراسلة</h3>
               <div className="grid gap-3 sm:grid-cols-2">
-              <label className="space-y-1 text-sm">الرقم الإشاري <span className="text-xs text-muted-foreground">(قابل للتعديل)</span>
-                <div className="flex gap-1">
-                  <Input dir="ltr" value={draft.reference_number} onChange={e => set({ reference_number: e.target.value })} className="min-w-0 flex-1 text-center font-bold tabular-nums" placeholder={`${company.reference_prefix || ''}1`} />
-                  <Button type="button" variant="outline" size="sm" className="h-10 shrink-0" title="الرقم التالي تلقائياً" onClick={() => set({ reference_number: nextReference(company.reference_prefix, allLetters.filter(l => l.company_id === company.id && l.id !== draft.id)) })}>التالي</Button>
+              <div className="space-y-1 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="letter-reference">الرقم الإشاري {!hasNoReference(draft.reference_number) && <span className="text-xs text-muted-foreground">(قابل للتعديل)</span>}</label>
+                  <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground" title="لا يُطبع رقم إشاري ولا عنوانه على المراسلة">
+                    <Switch checked={hasNoReference(draft.reference_number)} onCheckedChange={v => set({ reference_number: v ? newNoReference() : nextReference(company.reference_prefix, allLetters.filter(l => l.company_id === company.id && l.id !== draft.id)) })} />
+                    بدون رقم إشاري
+                  </label>
                 </div>
-              </label>
+                {hasNoReference(draft.reference_number)
+                  ? <div className="flex h-10 items-center justify-center rounded-md border border-dashed border-border bg-muted/40 text-sm text-muted-foreground">لن يظهر رقم إشاري على المراسلة</div>
+                  : <div className="flex gap-1">
+                    <Input id="letter-reference" dir="ltr" value={draft.reference_number} onChange={e => set({ reference_number: e.target.value })} className="min-w-0 flex-1 text-center font-bold tabular-nums" placeholder={`${company.reference_prefix || ''}1`} />
+                    <Button type="button" variant="outline" size="sm" className="h-10 shrink-0" title="الرقم التالي تلقائياً" onClick={() => set({ reference_number: nextReference(company.reference_prefix, allLetters.filter(l => l.company_id === company.id && l.id !== draft.id)) })}>التالي</Button>
+                  </div>}
+              </div>
               <label className="space-y-1 text-sm">التاريخ<Input type="date" value={draft.letter_date} onChange={e => set({ letter_date: e.target.value })} /></label>
               </div>
               <label className="block space-y-1 text-sm">الموجَّه إليه<Input value={draft.recipient || ''} onChange={e => set({ recipient: e.target.value })} placeholder="السيد الأستاذ/ ... المحترم" /></label>
@@ -511,7 +529,7 @@ export default function Correspondence() {
               <h3 className="font-bold">نص المراسلة</h3>
               <LetterBodyEditor key={draft.id || 'new'} value={draft.body} onChange={body => set({ body })} font={company.font_family}
                 companyNames={[company.name, ...companies.map(c => c.name)]}
-                onLetter={parts => { const prev = draft; set(Object.fromEntries(Object.entries(parts).filter(([k, v]) => k === 'body' || v)) as Partial<Letter>); return () => setDraft(prev); }} />
+                onLetter={parts => { const prev = draft; set(Object.fromEntries(Object.entries(parts).filter(([k, v]) => k === 'body' || v || (v === '' && isContractBody(parts.body)))) as Partial<Letter>); return () => setDraft(prev); }} />
               <label className="block space-y-1 text-sm">الختام<Input value={draft.closing || ''} onChange={e => set({ closing: e.target.value })} /></label>
             </div>
             <div className="space-y-3 rounded-xl border border-border bg-muted/25 p-3 sm:p-4">
@@ -580,18 +598,18 @@ export default function Correspondence() {
                   <tbody className="divide-y divide-border">
                     {list.map(l => (
                       <tr key={l.id} className="grid grid-cols-2 p-3 transition-colors hover:bg-primary/5 md:table-row md:p-0">
-                        <td className="p-2 font-bold tabular-nums md:p-3" dir="ltr" style={{ textAlign: 'right' }}>{l.reference_number}</td>
+                        <td className={cn('p-2 md:p-3', hasNoReference(l.reference_number) ? 'text-xs text-muted-foreground' : 'font-bold tabular-nums')} dir={hasNoReference(l.reference_number) ? 'rtl' : 'ltr'} style={{ textAlign: 'right' }}>{displayReference(l.reference_number)}</td>
                         <td className="p-2 text-left tabular-nums md:p-3 md:text-right">{String(l.letter_date).split('-').reverse().join('/')}</td>
                         <td className="col-span-2 p-2 md:p-3"><div className="font-semibold">{l.recipient?.trim() || l.subject?.trim() || '—'}</div>{l.recipient?.trim() && <div className="text-xs text-muted-foreground">{l.subject}</div>}</td>
                         <td className="col-span-2 p-2 md:p-3">
                           <div className="flex flex-wrap items-center justify-end gap-1">
                             {!showArchived && <Button size="sm" variant="outline" className="h-8" onClick={() => open(l)}><Pencil className="h-3.5 w-3.5" />تعديل</Button>}
                             <PrintMenu size="sm" onPrint={m => print(l, m)} yearOnlyDate={yearOnlyDate} onYearOnlyDateChange={setYearOnlyDate} noStamp={noStamp} onNoStampChange={setNoStamp} />
-                            <Button size="sm" variant="ghost" className="h-10 w-10" aria-label="نسخ كمراسلة جديدة" title="نسخ كمراسلة جديدة" onClick={() => { const c = companies.find(x => x.id === l.company_id); open({ ...l, id: undefined, created_at: undefined, archived_at: undefined, letter_date: today(), reference_number: nextReference(c?.reference_prefix || '', allLetters.filter(x => x.company_id === l.company_id)) }); }}><Copy className="h-3.5 w-3.5" /></Button>
+                            <Button size="sm" variant="ghost" className="h-10 w-10" aria-label="نسخ كمراسلة جديدة" title="نسخ كمراسلة جديدة" onClick={() => { const c = companies.find(x => x.id === l.company_id); open({ ...l, id: undefined, created_at: undefined, archived_at: undefined, letter_date: today(), reference_number: hasNoReference(l.reference_number) ? newNoReference() : nextReference(c?.reference_prefix || '', allLetters.filter(x => x.company_id === l.company_id)) }); }}><Copy className="h-3.5 w-3.5" /></Button>
                             {showArchived
                               ? <Button size="sm" variant="outline" className="h-8" onClick={() => setArchived(l, false)}><ArchiveRestore className="h-3.5 w-3.5" />استرجاع</Button>
-                              : <Button size="sm" variant="ghost" aria-label={`أرشفة المراسلة ${l.reference_number}`} title="أرشفة المراسلة (يمكن استرجاعها)" className="h-10 w-10 text-muted-foreground hover:bg-amber-500/10 hover:text-amber-700" onClick={async () => {
-                                if (!(await confirm({ title: 'أرشفة المراسلة', message: `نقل المراسلة ${l.reference_number} إلى الأرشيف؟ يمكنك استرجاعها لاحقاً.`, confirmText: 'أرشفة' } as any))) return;
+                              : <Button size="sm" variant="ghost" aria-label={`أرشفة المراسلة ${displayReference(l.reference_number)}`} title="أرشفة المراسلة (يمكن استرجاعها)" className="h-10 w-10 text-muted-foreground hover:bg-amber-500/10 hover:text-amber-700" onClick={async () => {
+                                if (!(await confirm({ title: 'أرشفة المراسلة', message: `نقل المراسلة ${displayReference(l.reference_number)} إلى الأرشيف؟ يمكنك استرجاعها لاحقاً.`, confirmText: 'أرشفة' } as any))) return;
                                 setArchived(l, true);
                               }}><Archive className="h-3.5 w-3.5" /></Button>}
                           </div>

@@ -10,6 +10,7 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
@@ -23,7 +24,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Slider } from '@/components/ui/slider';
 import { ImageViewer } from '@/components/shared/ImageViewer';
-import { Plus, Trash2, Save, Printer, MapPin, ArrowUp, ArrowDown, ArrowUpDown, Search, Edit2, FolderOpen, Upload, Building2, Settings2, GripVertical, ArrowLeftRight, Replace, Filter, Sticker, LayoutGrid, List, FileSpreadsheet, Camera, ImageIcon, Loader2, CheckCircle2, AlertTriangle, Sparkles, X as XIcon, XIcon as XIcon2, Info, RefreshCw, RotateCcw, Eye, Check, SlidersHorizontal, ChevronDown, Wrench, Clock, Ban, Clipboard, Maximize2, ZoomIn, ZoomOut, ExternalLink, Download, PenTool, FileText, Layers, Tag, Copy, Files, Calendar, BookOpen } from 'lucide-react';
+import { Plus, Trash2, Save, Printer, MapPin, ArrowUp, ArrowDown, ArrowUpDown, Search, Edit2, FolderOpen, Upload, Building2, Settings2, GripVertical, ArrowLeftRight, Replace, Filter, Sticker, LayoutGrid, List, FileSpreadsheet, Camera, ImageIcon, Loader2, CheckCircle2, AlertTriangle, Sparkles, X as XIcon, XIcon as XIcon2, Info, RefreshCw, RotateCcw, Eye, Check, SlidersHorizontal, ChevronDown, Wrench, Clock, Ban, Clipboard, Maximize2, ZoomIn, ZoomOut, ExternalLink, Download, PenTool, FileText, Layers, Tag, Copy, Files, Calendar, BookOpen, CornerDownLeft } from 'lucide-react';
 import { extractExifData } from '@/utils/exifExtractor';
 import { uploadImage } from '@/services/imageUploadService';
 import { compressLossless } from '@/utils/imageCompressor';
@@ -33,7 +34,7 @@ import QRCode from 'qrcode';
 import MunicipalityStickerSettings, { useStickerSettings } from '@/components/municipality/MunicipalityStickerSettings';
 import { normalizeGoogleImageUrl } from '@/utils/imageUtils';
 import { printStickers } from '@/components/municipality/MunicipalityStickerPrint';
-import { usePrintCustomization } from '@/hooks/usePrintCustomization';
+import { usePrintCustomization, type PrintCustomizationSettings } from '@/hooks/usePrintCustomization';
 import { BackgroundSelector } from '@/components/billboard-print/BackgroundSelector';
 import GoogleHomeMap from '@/components/Map/GoogleHomeMap';
 import type { Billboard } from '@/types';
@@ -48,6 +49,23 @@ import { reorderMunicipalityItems, municipalityColor } from '@/utils/municipalit
 import { buildMunicipalityPhoto } from '@/utils/municipalityPhoto';
 import { buildMunicipalitySizeFields } from '@/utils/municipalitySizeFields';
 import { parseCoordinateInput, formatCoordinateInput, formatPrintCoordinates } from '@/utils/coordinateInput';
+import {
+  DEFAULT_SUMMARY_HEADER_TITLE,
+  resolveSummaryTitle,
+  getSummaryTitleLines,
+  formatSummaryTitleHtml,
+  formatSummaryPageFooterHtml,
+  insertSummaryTitleSnippet,
+  computeSummaryLayoutMetrics,
+  estimateSignatureLayoutInfo,
+  renderSummarySignaturesHtml,
+} from '@/utils/municipalitySummaryHeader';
+import {
+  MunicipalityCollectionPrintConfig,
+  buildCollectionPrintConfig,
+  parseCollectionPrintConfig,
+  buildCustomSettingsPatchFromConfig,
+} from '@/utils/municipalityCollectionConfig';
 
 import { Switch } from '@/components/ui/switch';
 import { calculateDistance } from '@/hooks/useMapNavigation';
@@ -187,12 +205,47 @@ export default function MunicipalityBillboardOrganizer() {
   const [allBillboards, setAllBillboards] = useState<any[]>([]);
   // بيانات مرجعية للتنظيم: البلديات والمدن والمقاسات والمجموعات
   const { collections, setCollections, municipalities, setMunicipalities, cities, setCities, dbSizes, setDbSizes, sizesList, setSizesList, sizeCutoutMap, setSizeCutoutMap, loadSizeCutoutImages, loadMunicipalities, loadCities, loadSizes, loadCollections } = useOrganizerReferenceData(allBillboards);
+  // Helper to read organizer defaults synchronously on mount
+  const loadOrganizerDefault = <T,>(key: string, fallback: T): T => {
+    try {
+      const saved = localStorage.getItem('mun_organizer_defaults');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed[key] !== undefined) return parsed[key];
+      }
+      return fallback;
+    } catch {
+      return fallback;
+    }
+  };
+
   const [searchBillboard, setSearchBillboard] = useState('');
   const [selectedBillboardIds, setSelectedBillboardIds] = useState<Set<number>>(new Set());
-  const [customBackgroundUrl, setCustomBackgroundUrl] = useState('/ipg.svg');
+  const [customBackgroundUrl, setCustomBackgroundUrl] = useState<string>(() =>
+    loadOrganizerDefault('customBackgroundUrl', '/ipg.svg')
+  );
   const [printBackgrounds, setPrintBackgrounds] = useState<any[]>([]);
   const [printLoading, setPrintLoading] = useState(false);
-  const { settings: customSettings, updateStatusOverride, saveSettings, refetch } = usePrintCustomization('municipality');
+  const {
+    settings: customSettings,
+    loading: customSettingsLoading,
+    updateStatusOverride,
+    applyLocalSettings,
+    saveSettings,
+    refetch,
+  } = usePrintCustomization('municipality');
+  const activeCollectionConfigLoadedRef = useRef(false);
+  const pendingCollectionPatchRef = useRef<Partial<PrintCustomizationSettings> | null>(null);
+  const globalDefaultsRef = useRef<Partial<MunicipalityCollectionPrintConfig> | null>(null);
+  const customSettingsLoadingRef = useRef(customSettingsLoading);
+  customSettingsLoadingRef.current = customSettingsLoading;
+
+  useEffect(() => {
+    if (!customSettingsLoading && pendingCollectionPatchRef.current) {
+      applyLocalSettings(pendingCollectionPatchRef.current);
+      pendingCollectionPatchRef.current = null;
+    }
+  }, [customSettingsLoading, applyLocalSettings]);
   const [selectedItems, setSelectedItems] = useState<Set<number>>(new Set());
   const [comparisonMunicipality, setComparisonMunicipality] = useState<string>('none');
 
@@ -305,7 +358,9 @@ export default function MunicipalityBillboardOrganizer() {
   const [excelHeaders, setExcelHeaders] = useState<string[]>([]);
   const [excelRawRows, setExcelRawRows] = useState<Record<string, any>[]>([]);
   const [showPrintSettings, setShowPrintSettings] = useState(false);
-  const [printImageSource, setPrintImageSource] = useState<'actual_image' | 'map_pin' | 'map_only'>('map_pin');
+  const [printImageSource, setPrintImageSource] = useState<'actual_image' | 'map_pin' | 'map_only'>(() =>
+    loadOrganizerDefault('printImageSource', 'map_pin')
+  );
   const munOverrides = customSettings.status_overrides?.['municipality'] || {};
   const showStatusInPrint = munOverrides.mun_show_status !== 'false';
   const statusPosition = munOverrides.mun_status_position || 'below_number';
@@ -446,19 +501,6 @@ export default function MunicipalityBillboardOrganizer() {
   }, [allBillboards, allCompanies]);
 
   // 🆕 Header Title and Signatures Customization States
-  const loadOrganizerDefault = <T,>(key: string, fallback: T): T => {
-    try {
-      const saved = localStorage.getItem('mun_organizer_defaults');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed[key] !== undefined) return parsed[key];
-      }
-      return fallback;
-    } catch {
-      return fallback;
-    }
-  };
-
   interface MunicipalitySigner {
     id: string;
     enabled: boolean;
@@ -474,8 +516,9 @@ export default function MunicipalityBillboardOrganizer() {
   ];
 
   const [summaryHeaderTitle, setSummaryHeaderTitle] = useState<string>(() => 
-    loadOrganizerDefault('headerTitleTemplate', 'مواقع لوحات شركة الفارس الذهبي للدعاية والإعلان بلدية {البلدية}')
+    loadOrganizerDefault('headerTitleTemplate', DEFAULT_SUMMARY_HEADER_TITLE)
   );
+  const summaryHeaderTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [showSignatures, setShowSignatures] = useState<boolean>(() => 
     loadOrganizerDefault('showSignatures', true)
   );
@@ -633,48 +676,13 @@ export default function MunicipalityBillboardOrganizer() {
     } catch {}
   }, [summaryRowsPerPage]);
 
-  // Fetch Global Defaults from Supabase on mount
-  useEffect(() => {
-    const fetchOrganizerGlobalDefaults = async () => {
-      try {
-        const { data } = await supabase
-          .from('contract_template_settings')
-          .select('*')
-          .eq('setting_key', 'municipality_organizer_defaults')
-          .maybeSingle();
-
-        if (data?.setting_value) {
-          const sv = data.setting_value as any;
-          if (sv.headerTitleTemplate) setSummaryHeaderTitle(sv.headerTitleTemplate);
-          if (sv.coverTitle !== undefined) setCoverTitle(sv.coverTitle);
-          if (sv.coverPhrase !== undefined) setCoverPhrase(sv.coverPhrase);
-          if (sv.coverSubtitle !== undefined) setCoverSubtitle(sv.coverSubtitle);
-          if (sv.coverPageEnabled !== undefined) setCoverPageEnabled(sv.coverPageEnabled);
-          if (sv.coverLogoUrl !== undefined) setCoverLogoUrl(sv.coverLogoUrl);
-          if (sv.coverLogoSize !== undefined) setCoverLogoSize(sv.coverLogoSize);
-          if (sv.coverTitleFontSize !== undefined) setCoverTitleFontSize(sv.coverTitleFontSize);
-          if (sv.coverPhraseFontSize !== undefined) setCoverPhraseFontSize(sv.coverPhraseFontSize);
-          if (sv.coverSubtitleFontSize !== undefined) setCoverSubtitleFontSize(sv.coverSubtitleFontSize);
-          if (sv.showSignatures !== undefined) setShowSignatures(sv.showSignatures);
-          if (sv.signaturesPage) setSignaturesPage(sv.signaturesPage);
-          if (Array.isArray(sv.signersList) && sv.signersList.length > 0) {
-            setSignersList(sv.signersList);
-          }
-          if (sv.summaryRowsPerPage) setSummaryRowsPerPage(sv.summaryRowsPerPage);
-          if (sv.signaturesFontSize) setSignaturesFontSize(sv.signaturesFontSize);
-          if (sv.hideTotalMeters !== undefined) setHideTotalMeters(sv.hideTotalMeters);
-          if (sv.showCompanyInPrint !== undefined) setShowCompanyInPrint(sv.showCompanyInPrint);
-        }
-      } catch (err) {
-        console.error('Error fetching municipality organizer defaults from DB:', err);
-      }
-    };
-    fetchOrganizerGlobalDefaults();
-  }, []);
-
-  const saveAsGlobalDefaults = async () => {
-    const defaultsPayload = {
-      headerTitleTemplate: summaryHeaderTitle,
+  const getCurrentPrintConfig = (
+    overrideCustomSettings?: Partial<PrintCustomizationSettings>,
+  ): MunicipalityCollectionPrintConfig =>
+    buildCollectionPrintConfig({
+      municipalityName,
+      customBackgroundUrl,
+      summaryHeaderTitle,
       coverTitle,
       coverPhrase,
       coverSubtitle,
@@ -694,7 +702,135 @@ export default function MunicipalityBillboardOrganizer() {
       printImageSource,
       hideTotalMeters,
       showCompanyInPrint,
+      showCompanyColumn,
+      customSettings: overrideCustomSettings || customSettings,
+    });
+
+  const applyPrintConfigToState = (
+    parsedConfig: Partial<MunicipalityCollectionPrintConfig>,
+    options?: { markAsCollectionLoaded?: boolean },
+  ) => {
+    if (parsedConfig.customBackgroundUrl !== undefined) {
+      setCustomBackgroundUrl(parsedConfig.customBackgroundUrl);
+    } else if (options?.markAsCollectionLoaded) {
+      setCustomBackgroundUrl(
+        globalDefaultsRef.current?.customBackgroundUrl ?? loadOrganizerDefault('customBackgroundUrl', '/ipg.svg'),
+      );
+    }
+    if (parsedConfig.headerTitleTemplate !== undefined) {
+      setSummaryHeaderTitle(parsedConfig.headerTitleTemplate);
+    }
+    if (parsedConfig.coverTitle !== undefined) setCoverTitle(parsedConfig.coverTitle);
+    if (parsedConfig.coverPhrase !== undefined) setCoverPhrase(parsedConfig.coverPhrase);
+    if (parsedConfig.coverSubtitle !== undefined) setCoverSubtitle(parsedConfig.coverSubtitle);
+    if (parsedConfig.coverPageEnabled !== undefined) setCoverPageEnabled(parsedConfig.coverPageEnabled);
+    if (parsedConfig.coverLogoUrl !== undefined) setCoverLogoUrl(parsedConfig.coverLogoUrl);
+    if (parsedConfig.coverLogoSize !== undefined) setCoverLogoSize(parsedConfig.coverLogoSize);
+    if (parsedConfig.coverTitleFontSize !== undefined) setCoverTitleFontSize(parsedConfig.coverTitleFontSize);
+    if (parsedConfig.coverPhraseFontSize !== undefined) setCoverPhraseFontSize(parsedConfig.coverPhraseFontSize);
+    if (parsedConfig.coverSubtitleFontSize !== undefined) setCoverSubtitleFontSize(parsedConfig.coverSubtitleFontSize);
+    if (parsedConfig.showSignatures !== undefined) setShowSignatures(parsedConfig.showSignatures);
+    if (parsedConfig.signaturesPage !== undefined) setSignaturesPage(parsedConfig.signaturesPage);
+    if (Array.isArray(parsedConfig.signersList) && parsedConfig.signersList.length > 0) {
+      setSignersList(parsedConfig.signersList);
+    }
+    if (parsedConfig.signaturesFontSize !== undefined) setSignaturesFontSize(parsedConfig.signaturesFontSize);
+    if (parsedConfig.summaryRowsPerPage !== undefined) {
+      setSummaryRowsPerPage(parsedConfig.summaryRowsPerPage);
+    } else if (options?.markAsCollectionLoaded) {
+      setSummaryRowsPerPage(
+        globalDefaultsRef.current?.summaryRowsPerPage ?? loadOrganizerDefault('summaryRowsPerPage', 17),
+      );
+    }
+    if (parsedConfig.showHeightInPrint !== undefined) setShowHeightInPrint(parsedConfig.showHeightInPrint);
+    if (parsedConfig.printImageSource !== undefined) {
+      setPrintImageSource(parsedConfig.printImageSource);
+    } else if (options?.markAsCollectionLoaded) {
+      setPrintImageSource(
+        globalDefaultsRef.current?.printImageSource ?? loadOrganizerDefault('printImageSource', 'map_pin'),
+      );
+    }
+    if (parsedConfig.hideTotalMeters !== undefined) {
+      setHideTotalMeters(parsedConfig.hideTotalMeters);
+      try { localStorage.setItem('hide_total_meters', String(parsedConfig.hideTotalMeters)); } catch {}
+    }
+    if (parsedConfig.showCompanyInPrint !== undefined) {
+      setShowCompanyInPrint(parsedConfig.showCompanyInPrint);
+      try { localStorage.setItem('mun_show_company_in_print', String(parsedConfig.showCompanyInPrint)); } catch {}
+    }
+    if (parsedConfig.showCompanyColumn !== undefined) {
+      setShowCompanyColumn(parsedConfig.showCompanyColumn);
+      try { localStorage.setItem('mun_show_company_col', String(parsedConfig.showCompanyColumn)); } catch {}
+    }
+
+    const patch = buildCustomSettingsPatchFromConfig(parsedConfig);
+    if (Object.keys(patch).length > 0) {
+      applyLocalSettings(patch);
+      if (options?.markAsCollectionLoaded && customSettingsLoadingRef.current) {
+        pendingCollectionPatchRef.current = patch;
+      }
+    }
+  };
+
+  const syncCollectionPrintConfig = async (
+    overrideCustomSettings?: Partial<PrintCustomizationSettings>,
+    showSuccessToast = false,
+  ) => {
+    const printConfig = getCurrentPrintConfig(overrideCustomSettings);
+    const serialized = JSON.stringify(printConfig);
+    setCurrentCollection(prev => ({ ...prev, description: serialized }));
+
+    const collId = currentCollection.id;
+    if (!collId) {
+      if (showSuccessToast) {
+        toast.info('سيتم حفظ إعدادات الطباعة مع القائمة عند الضغط على حفظ');
+      }
+      return;
+    }
+
+    try {
+      const { error } = await supabase
+        .from('municipality_collections')
+        .update({ description: serialized })
+        .eq('id', collId);
+      if (error) throw error;
+      if (showSuccessToast) {
+        toast.success('تم حفظ جميع إعدادات الطباعة والخلفية ضمن القائمة');
+      }
+    } catch (err: any) {
+      console.error('[syncCollectionPrintConfig] failed:', err?.message || err);
+      if (showSuccessToast) {
+        toast.error('فشل في حفظ إعدادات القائمة: ' + (err?.message || ''));
+      }
+    }
+  };
+
+  // Fetch Global Defaults from Supabase on mount
+  useEffect(() => {
+    const fetchOrganizerGlobalDefaults = async () => {
+      try {
+        const { data } = await supabase
+          .from('contract_template_settings')
+          .select('*')
+          .eq('setting_key', 'municipality_organizer_defaults')
+          .maybeSingle();
+
+        if (data?.setting_value) {
+          const sv = data.setting_value as Partial<MunicipalityCollectionPrintConfig>;
+          globalDefaultsRef.current = sv;
+          if (!activeCollectionConfigLoadedRef.current) {
+            applyPrintConfigToState(sv);
+          }
+        }
+      } catch (err) {
+        console.error('Error fetching municipality organizer defaults from DB:', err);
+      }
     };
+    fetchOrganizerGlobalDefaults();
+  }, []);
+
+  const saveAsGlobalDefaults = async () => {
+    const defaultsPayload = getCurrentPrintConfig();
 
     try {
       localStorage.setItem('mun_organizer_defaults', JSON.stringify(defaultsPayload));
@@ -724,7 +860,8 @@ export default function MunicipalityBillboardOrganizer() {
             updated_at: new Date().toISOString()
           });
       }
-      toast.success('تم حفظ إعدادات الغلاف والترويسة والتوقيعات كإعداد افتراضي عام');
+      globalDefaultsRef.current = defaultsPayload;
+      toast.success('تم حفظ جميع إعدادات الطباعة والخلفية كافتراضي عام');
     } catch (e: any) {
       toast.warning('تم الحفظ محلياً: ' + (e?.message || ''));
     }
@@ -739,47 +876,33 @@ export default function MunicipalityBillboardOrganizer() {
         .eq('id', sourceCollId)
         .single();
 
-      if (data?.description && data.description.trim().startsWith('{')) {
-        const parsed = JSON.parse(data.description);
-        if (parsed.headerTitleTemplate !== undefined) setSummaryHeaderTitle(parsed.headerTitleTemplate);
-        if (parsed.coverTitle !== undefined) setCoverTitle(parsed.coverTitle);
-        if (parsed.coverPhrase !== undefined) setCoverPhrase(parsed.coverPhrase);
-        if (parsed.coverSubtitle !== undefined) setCoverSubtitle(parsed.coverSubtitle);
-        if (parsed.coverPageEnabled !== undefined) setCoverPageEnabled(parsed.coverPageEnabled);
-        if (parsed.coverLogoUrl !== undefined) setCoverLogoUrl(parsed.coverLogoUrl);
-        if (parsed.coverLogoSize !== undefined) setCoverLogoSize(parsed.coverLogoSize);
-        if (parsed.coverTitleFontSize !== undefined) setCoverTitleFontSize(parsed.coverTitleFontSize);
-        if (parsed.coverPhraseFontSize !== undefined) setCoverPhraseFontSize(parsed.coverPhraseFontSize);
-        if (parsed.coverSubtitleFontSize !== undefined) setCoverSubtitleFontSize(parsed.coverSubtitleFontSize);
-        if (parsed.showSignatures !== undefined) setShowSignatures(parsed.showSignatures);
-        if (parsed.signaturesPage !== undefined) setSignaturesPage(parsed.signaturesPage);
-        if (Array.isArray(parsed.signersList)) {
-          setSignersList(parsed.signersList);
-        }
-        if (parsed.signaturesFontSize !== undefined) setSignaturesFontSize(parsed.signaturesFontSize);
-        if (parsed.summaryRowsPerPage !== undefined) setSummaryRowsPerPage(parsed.summaryRowsPerPage);
-        if (parsed.showCompanyInPrint !== undefined) setShowCompanyInPrint(parsed.showCompanyInPrint);
-        toast.success(`تم استيراد إعدادات الغلاف والترويسة والتوقيعات من "${data.name}" بنجاح`);
+      const parsed = parseCollectionPrintConfig(data?.description);
+      if (parsed) {
+        applyPrintConfigToState(parsed);
+        toast.success(`تم استيراد جميع إعدادات الطباعة والخلفية من "${data.name}" بنجاح`);
       } else {
-        toast.info('هذه القائمة لا تحتوي على تخصيصات ترويسة وتوقيعات محفوظة');
+        toast.info('هذه القائمة لا تحتوي على إعدادات طباعة محفوظة');
       }
     } catch (err) {
       toast.error('فشل استيراد الإعدادات من القائمة');
     }
   };
 
-  const resolveSummaryTitle = (templateStr: string, municipality: string, cityNameVal: string, totalCount: number) => {
-    if (!templateStr || !templateStr.trim()) {
-      return `مواقع لوحات شركة الفارس الذهبي للدعاية والإعلان بلدية ${municipality || ''}`;
+  const insertSummaryHeaderSnippet = (snippet: string) => {
+    const el = summaryHeaderTextareaRef.current;
+    const { nextValue, nextCursor } = insertSummaryTitleSnippet(
+      summaryHeaderTitle,
+      snippet,
+      el?.selectionStart,
+      el?.selectionEnd,
+    );
+    setSummaryHeaderTitle(nextValue);
+    if (el) {
+      requestAnimationFrame(() => {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      });
     }
-    let res = templateStr;
-    res = res.replace(/\{municipality\}/gi, municipality || '');
-    res = res.replace(/\{البلدية\}/gi, municipality || '');
-    res = res.replace(/\{city\}/gi, cityNameVal || '');
-    res = res.replace(/\{المدينة\}/gi, cityNameVal || '');
-    res = res.replace(/\{count\}/gi, String(totalCount || 0));
-    res = res.replace(/\{العدد\}/gi, String(totalCount || 0));
-    return res.trim();
   };
 
   useEffect(() => {
@@ -1169,44 +1292,18 @@ export default function MunicipalityBillboardOrganizer() {
       const dsize = (collRes.data as any).default_size || '';
 
       // استخراج الإعدادات والتخصيصات من وصف المجموعة إن وجدت
-      let parsedConfig: any = null;
-      if (desc && typeof desc === 'string' && desc.trim().startsWith('{')) {
-        try {
-          parsedConfig = JSON.parse(desc);
-          if (!muni && parsedConfig.municipality) {
-            muni = normalizeMuniName(parsedConfig.municipality);
-          }
-        } catch (err) {
-          console.warn('[loadCollection] Failed to parse config from description:', err);
-        }
-      } else if (!muni && desc) {
-        muni = normalizeMuniName(desc);
-      }
-
+      const parsedConfig = parseCollectionPrintConfig(desc);
       if (parsedConfig) {
-        if (parsedConfig.headerTitleTemplate !== undefined) setSummaryHeaderTitle(parsedConfig.headerTitleTemplate);
-        if (parsedConfig.coverTitle !== undefined) setCoverTitle(parsedConfig.coverTitle);
-        if (parsedConfig.coverPhrase !== undefined) setCoverPhrase(parsedConfig.coverPhrase);
-        if (parsedConfig.coverSubtitle !== undefined) setCoverSubtitle(parsedConfig.coverSubtitle);
-        if (parsedConfig.coverPageEnabled !== undefined) setCoverPageEnabled(parsedConfig.coverPageEnabled);
-        if (parsedConfig.coverLogoUrl !== undefined) setCoverLogoUrl(parsedConfig.coverLogoUrl);
-        if (parsedConfig.coverLogoSize !== undefined) setCoverLogoSize(parsedConfig.coverLogoSize);
-        if (parsedConfig.coverTitleFontSize !== undefined) setCoverTitleFontSize(parsedConfig.coverTitleFontSize);
-        if (parsedConfig.coverPhraseFontSize !== undefined) setCoverPhraseFontSize(parsedConfig.coverPhraseFontSize);
-        if (parsedConfig.coverSubtitleFontSize !== undefined) setCoverSubtitleFontSize(parsedConfig.coverSubtitleFontSize);
-        if (parsedConfig.showSignatures !== undefined) setShowSignatures(parsedConfig.showSignatures);
-        if (parsedConfig.signaturesPage !== undefined) setSignaturesPage(parsedConfig.signaturesPage);
-        if (Array.isArray(parsedConfig.signersList)) {
-          setSignersList(parsedConfig.signersList);
+        if (!muni && parsedConfig.municipality) {
+          muni = normalizeMuniName(parsedConfig.municipality);
         }
-        if (parsedConfig.signaturesFontSize !== undefined) setSignaturesFontSize(parsedConfig.signaturesFontSize);
-        if (parsedConfig.showStatusInPrint !== undefined) {
-          updateAndSaveStatusSetting('mun_show_status', parsedConfig.showStatusInPrint ? 'true' : 'false');
+        activeCollectionConfigLoadedRef.current = true;
+        applyPrintConfigToState(parsedConfig, { markAsCollectionLoaded: true });
+      } else {
+        activeCollectionConfigLoadedRef.current = false;
+        if (!muni && desc) {
+          muni = normalizeMuniName(desc);
         }
-        if (parsedConfig.showHeightInPrint !== undefined) setShowHeightInPrint(parsedConfig.showHeightInPrint);
-        if (parsedConfig.printImageSource !== undefined) setPrintImageSource(parsedConfig.printImageSource);
-        if (parsedConfig.hideTotalMeters !== undefined) setHideTotalMeters(parsedConfig.hideTotalMeters);
-        if (parsedConfig.showCompanyInPrint !== undefined) setShowCompanyInPrint(parsedConfig.showCompanyInPrint);
       }
       
       const cleanMuni = cleanArabicName(muni);
@@ -1327,33 +1424,12 @@ export default function MunicipalityBillboardOrganizer() {
     setSaving(true);
     try {
       let collectionId = currentCollection.id;
-      const printConfig = {
-        municipality: municipalityName,
-        headerTitleTemplate: summaryHeaderTitle,
-        coverTitle,
-        coverPhrase,
-        coverSubtitle,
-        coverPageEnabled,
-        coverLogoUrl,
-        coverLogoSize,
-        coverTitleFontSize,
-        coverPhraseFontSize,
-        coverSubtitleFontSize,
-        showSignatures,
-        signaturesPage,
-        signersList,
-        signaturesFontSize,
-        summaryRowsPerPage,
-        showStatusInPrint,
-        showHeightInPrint,
-        printImageSource,
-        hideTotalMeters,
-        showCompanyInPrint,
-      };
+      const printConfig = getCurrentPrintConfig();
+      const serializedConfig = JSON.stringify(printConfig);
 
       const collectionPayload: any = {
         name: collectionName.trim(),
-        description: JSON.stringify(printConfig),
+        description: serializedConfig,
         municipality_name: municipalityName || null,
         city: cityName || null,
         default_size: defaultSize || null,
@@ -1416,7 +1492,8 @@ export default function MunicipalityBillboardOrganizer() {
       const { error: insertError } = await supabase.from('municipality_collection_items').insert(itemsToInsert);
       if (insertError) throw insertError;
 
-      setCurrentCollection(prev => ({ ...prev, id: collectionId, name: collectionName.trim() }));
+      setCurrentCollection(prev => ({ ...prev, id: collectionId, name: collectionName.trim(), description: serializedConfig }));
+      activeCollectionConfigLoadedRef.current = true;
       toast.success('تم الحفظ بنجاح');
       try { if (collectionId) localStorage.setItem('last_municipality_collection_id', collectionId); } catch {}
       loadCollections();
@@ -1441,33 +1518,12 @@ export default function MunicipalityBillboardOrganizer() {
     }
     setIsSavingAsCopy(true);
     try {
-      const printConfig = {
-        municipality: municipalityName,
-        headerTitleTemplate: summaryHeaderTitle,
-        coverTitle,
-        coverPhrase,
-        coverSubtitle,
-        coverPageEnabled,
-        coverLogoUrl,
-        coverLogoSize,
-        coverTitleFontSize,
-        coverPhraseFontSize,
-        coverSubtitleFontSize,
-        showSignatures,
-        signaturesPage,
-        signersList,
-        signaturesFontSize,
-        summaryRowsPerPage,
-        showStatusInPrint,
-        showHeightInPrint,
-        printImageSource,
-        hideTotalMeters,
-        showCompanyInPrint,
-      };
+      const printConfig = getCurrentPrintConfig();
+      const serializedConfig = JSON.stringify(printConfig);
 
       const collectionPayload: any = {
         name: finalName,
-        description: JSON.stringify(printConfig),
+        description: serializedConfig,
         municipality_name: municipalityName || null,
         city: cityName || null,
         default_size: defaultSize || null,
@@ -1509,7 +1565,8 @@ export default function MunicipalityBillboardOrganizer() {
         throw new Error(itemsErr.message || 'فشل في نسخ عناصر اللوحات');
       }
 
-      setCurrentCollection(prev => ({ ...prev, id: newCollectionId, name: finalName }));
+      setCurrentCollection(prev => ({ ...prev, id: newCollectionId, name: finalName, description: serializedConfig }));
+      activeCollectionConfigLoadedRef.current = true;
       setCollectionName(finalName);
       toast.success(`تم حفظ القائمة كنسخة جديدة باسم "${finalName}" بنجاح (${itemsToInsert.length} لوحة)`);
       try { localStorage.setItem('last_municipality_collection_id', newCollectionId); } catch {}
@@ -1634,14 +1691,21 @@ export default function MunicipalityBillboardOrganizer() {
   };
 
   const handleNewProject = () => {
+    activeCollectionConfigLoadedRef.current = false;
+    pendingCollectionPatchRef.current = null;
     setCurrentCollection({ items: [] });
     setCollectionName('');
     setMunicipalityName('');
     setCityName('');
     setDefaultSize('');
-    setCoverTitle('');
-    setCoverPhrase('لوحات');
-    setCoverSubtitle('');
+    if (globalDefaultsRef.current) {
+      applyPrintConfigToState(globalDefaultsRef.current);
+    } else {
+      setCustomBackgroundUrl(loadOrganizerDefault('customBackgroundUrl', '/ipg.svg'));
+      setCoverTitle('');
+      setCoverPhrase('لوحات');
+      setCoverSubtitle('');
+    }
     try {
       localStorage.removeItem('last_municipality_collection_id');
     } catch {}
@@ -3181,6 +3245,9 @@ export default function MunicipalityBillboardOrganizer() {
     }
     setPrintLoading(true);
     try {
+      if (currentCollection.id) {
+        await syncCollectionPrintConfig();
+      }
       const s = customSettings;
       const pages: string[] = [];
       const printItems = [...currentCollection.items].sort((a, b) => a.sequence_number - b.sequence_number);
@@ -3332,11 +3399,46 @@ export default function MunicipalityBillboardOrganizer() {
 
       // 🆕 صفحة جدول ملخّص اللوحات
       {
-        const rowsPerPage = Math.max(1, summaryRowsPerPage || 17);
-        const compactSummary = rowsPerPage > 14;
+        const resolvedTitle = resolveSummaryTitle(summaryHeaderTitle, displayMunicipality, cityName, printItems.length);
+        const titleLineCount = getSummaryTitleLines(resolvedTitle).length;
+
+        const facesHidden = s.faces_count_show === 'false';
+        const localSingleVal = localStorage.getItem('calc_meters_as_single_face');
+        const isSingleFaceMode = facesHidden && (localSingleVal !== null 
+          ? localSingleVal === 'true' 
+          : String((s as any).calc_meters_as_single_face) === 'true');
         
-        // ارتفاع الصفوف قياسي وطبيعي بحيث تزيد المسافة السفلية تلقائياً كلما أنقصنا عدد الصفوف
-        const rowHeightVal = rowsPerPage > 18 ? 10.5 : 12.5;
+        const localHideMeters = localStorage.getItem('hide_total_meters');
+        const isHideTotalMeters = hideTotalMeters || (localHideMeters !== null 
+          ? localHideMeters === 'true' 
+          : String((s as any).hide_total_meters) === 'true');
+
+        const showTotalMeters = !isHideTotalMeters;
+
+        const totalAreaMeters = printItems.reduce((sum, item) => {
+          const { length, width } = parseDimensions(item.size);
+          const l = typeof length === 'number' ? length : (parseFloat(length) || 0);
+          const w = typeof width === 'number' ? width : (parseFloat(width) || 0);
+          const area = l * w;
+          const faces = isSingleFaceMode ? 1 : getFacesCountNumber(item.faces_count);
+          return sum + (area * faces);
+        }, 0);
+
+        const activeSigners = signersList.filter(signer => signer.enabled && signer.title.trim());
+        const { signatureRowsCount, signatureExtraLines } = estimateSignatureLayoutInfo(activeSigners);
+
+        const layoutMetrics = computeSummaryLayoutMetrics({
+          titleLineCount,
+          rowsPerPage: summaryRowsPerPage || 17,
+          totalItems: printItems.length,
+          showTotalMeters,
+          hasSignatures: showSignatures && activeSigners.length > 0,
+          signaturesPage,
+          signatureRowsCount,
+          signatureExtraLines,
+        });
+
+        const { rowsPerPage, compactSummary, rowHeightVal, titleFontSizePx, titleLineHeight } = layoutMetrics;
         const rowHeight = `${rowHeightVal}mm`;
         
         // Total table width is 190mm (210mm A4 width - 20mm margins). Allocating exact column widths in mm:
@@ -3363,8 +3465,9 @@ export default function MunicipalityBillboardOrganizer() {
           statusWidth = 0;
         }
 
-        const rowFontSize = rowsPerPage > 18 ? '10px' : '11px';
-        const rowPadding = rowsPerPage > 18 ? '2.5px 4px' : '3.5px 5px';
+        const isCompactRow = rowsPerPage > 18 || rowHeightVal < 11;
+        const rowFontSize = isCompactRow ? '10px' : '11px';
+        const rowPadding = isCompactRow ? '2.5px 4px' : '3.5px 5px';
         const qrImgSize = `${rowHeightVal - 1}mm`;
         const totalSummaryPages = Math.max(1, Math.ceil(printItems.length / rowsPerPage));
         for (let pIdx = 0; pIdx < totalSummaryPages; pIdx++) {
@@ -3395,28 +3498,6 @@ export default function MunicipalityBillboardOrganizer() {
           }).join('');
 
           const totalColumnsCount = 6 + (showFacesCol ? 1 : 0) + (showStatusInPrint ? 1 : 0) + (showCompanyCol ? 1 : 0);
-          const facesHidden = s.faces_count_show === 'false';
-          const localSingleVal = localStorage.getItem('calc_meters_as_single_face');
-          const isSingleFaceMode = facesHidden && (localSingleVal !== null 
-            ? localSingleVal === 'true' 
-            : String((s as any).calc_meters_as_single_face) === 'true');
-          
-          const localHideMeters = localStorage.getItem('hide_total_meters');
-          const isHideTotalMeters = hideTotalMeters || (localHideMeters !== null 
-            ? localHideMeters === 'true' 
-            : String((s as any).hide_total_meters) === 'true');
-
-          const showTotalMeters = !isHideTotalMeters;
-
-          const totalAreaMeters = printItems.reduce((sum, item) => {
-            const { length, width } = parseDimensions(item.size);
-            const l = typeof length === 'number' ? length : (parseFloat(length) || 0);
-            const w = typeof width === 'number' ? width : (parseFloat(width) || 0);
-            const area = l * w;
-            const faces = isSingleFaceMode ? 1 : getFacesCountNumber(item.faces_count);
-            return sum + (area * faces);
-          }, 0);
-
           const isLastPage = pIdx === totalSummaryPages - 1;
           const tableFooterHtml = (isLastPage && showTotalMeters) ? `
             <tfoot>
@@ -3431,7 +3512,6 @@ export default function MunicipalityBillboardOrganizer() {
             </tfoot>
           ` : '';
 
-          const resolvedTitle = resolveSummaryTitle(summaryHeaderTitle, displayMunicipality, cityName, printItems.length);
           const shouldShowSignaturesHere = showSignatures && (signaturesPage === 'all' || isLastPage);
 
           // Calculate dynamic spacing & enlarged font sizes for signatures
@@ -3441,21 +3521,20 @@ export default function MunicipalityBillboardOrganizer() {
           const sigNameFontSize = `${Math.max(12, baseSigFontSize - 2.5)}px`;
           const sigLineWidth = `${Math.max(175, baseSigFontSize * 11.5)}px`;
 
-          let sigMarginTop = rowsOnPage >= 17 ? '2mm' : (rowsOnPage >= 14 ? '4mm' : '7mm');
-          let sigPaddingTop = rowsOnPage >= 17 ? '1.5mm' : (rowsOnPage >= 14 ? '3mm' : '6mm');
-          let sigGap = rowsOnPage >= 17 ? '3.5mm' : '5.5mm';
+          const sigMarginTop = rowsOnPage >= 17 ? '2mm' : (rowsOnPage >= 14 ? '4mm' : '7mm');
+          const sigPaddingTop = rowsOnPage >= 17 ? '1.5mm' : (rowsOnPage >= 14 ? '3mm' : '6mm');
+          const sigGap = rowsOnPage >= 17 ? '4.5mm' : '6.5mm';
 
-          const activeSigners = signersList.filter(s => s.enabled && s.title.trim());
-          const topSigners = activeSigners.filter(s => s.position === 'right' || s.position === 'left');
-          const centerSigners = activeSigners.filter(s => s.position === 'center');
+          const summaryTitleHtml = formatSummaryTitleHtml(resolvedTitle);
+          const summaryPageFooterHtml = formatSummaryPageFooterHtml(pIdx, totalSummaryPages);
+          const signaturesHtml = shouldShowSignaturesHere
+            ? renderSummarySignaturesHtml(activeSigners, { sigFontSize, sigNameFontSize, sigLineWidth })
+            : '';
 
           pages.push(`
           <div class="page summary-page">
             <div class="summary-inner">
-              <h2 class="summary-title">
-                ${resolvedTitle}
-                ${totalSummaryPages > 1 ? `<span style="font-size:14px;font-weight:500;margin-right:8px;color:#555;">(صفحة ${pIdx + 1} من ${totalSummaryPages})</span>` : ''}
-              </h2>
+              <h2 class="summary-title">${summaryTitleHtml}</h2>
               <table class="summary-table">
                 <thead>
                   <tr>
@@ -3476,38 +3555,13 @@ export default function MunicipalityBillboardOrganizer() {
                 ${tableFooterHtml}
               </table>
 
-              ${shouldShowSignaturesHere && activeSigners.length > 0 ? `
-              <div class="summary-signatures-wrapper">
-                ${topSigners.length > 0 ? `
-                <div class="signatures-row-top" style="display: flex; justify-content: ${topSigners.length === 1 ? 'center' : 'space-between'}; align-items: flex-start; width: 100%; padding: 0 6mm; box-sizing: border-box;">
-                  ${topSigners.map(s => `
-                    <div class="sig-block" style="display: flex; flex-direction: column; align-items: center; text-align: center; min-width: 50mm; max-width: 80mm;">
-                      <div class="sig-title" style="font-size: ${sigFontSize}; font-weight: 800; color: #000; margin-bottom: 3px; white-space: nowrap; font-family: 'Doran', 'Noto Sans Arabic', sans-serif;">${s.title}</div>
-                      ${s.name ? `<div class="sig-name" style="font-size: ${sigNameFontSize}; font-weight: 700; color: #222; margin-bottom: 2px; font-family: 'Doran', 'Noto Sans Arabic', sans-serif;">${s.name}</div>` : ''}
-                      <div class="sig-dot-line" style="width: ${sigLineWidth}; border-bottom: 2px dotted #000; margin-top: 6px; height: 1px;"></div>
-                    </div>
-                  `).join('')}
-                </div>
-                ` : ''}
-                
-                ${centerSigners.length > 0 ? `
-                <div class="signatures-row-bottom" style="display: flex; justify-content: center; align-items: center; width: 100%; gap: 15mm;">
-                  ${centerSigners.map(s => `
-                    <div class="sig-block" style="display: flex; flex-direction: column; align-items: center; text-align: center; min-width: 50mm; max-width: 80mm;">
-                      <div class="sig-title" style="font-size: ${sigFontSize}; font-weight: 800; color: #000; margin-bottom: 3px; white-space: nowrap; font-family: 'Doran', 'Noto Sans Arabic', sans-serif;">${s.title}</div>
-                      ${s.name ? `<div class="sig-name" style="font-size: ${sigNameFontSize}; font-weight: 700; color: #222; margin-bottom: 2px; font-family: 'Doran', 'Noto Sans Arabic', sans-serif;">${s.name}</div>` : ''}
-                      <div class="sig-dot-line" style="width: ${sigLineWidth}; border-bottom: 2px dotted #000; margin-top: 6px; height: 1px;"></div>
-                    </div>
-                  `).join('')}
-                </div>
-                ` : ''}
-              </div>
-              ` : ''}
+              ${signaturesHtml}
+              ${summaryPageFooterHtml}
             </div>
             <style>
               .summary-page { padding: 0 !important; background: #fff !important; width: 210mm !important; height: 297mm !important; overflow: hidden !important; page-break-after: always !important; page-break-inside: avoid !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-              .summary-inner { padding: 8mm 10mm 6mm 10mm; box-sizing: border-box; width: 100%; height: 100%; overflow: hidden; display:flex; flex-direction:column; justify-content:flex-start; align-items:stretch; gap:3.5mm; }
-              .summary-title { text-align:center; font-family:'Doran'; font-size:20px; margin:0; color:#000; letter-spacing:0.5px; font-weight:800; flex:0 0 auto; }
+              .summary-inner { padding: 8mm 10mm 5mm 10mm; box-sizing: border-box; width: 100%; height: 100%; overflow: hidden; display:flex; flex-direction:column; justify-content:flex-start; align-items:stretch; gap:3.5mm; }
+              .summary-title { text-align:center; font-family:'Doran', 'Noto Sans Arabic', Arial, sans-serif; font-size:${titleFontSizePx}px; line-height:${titleLineHeight}; margin:0; color:#000; letter-spacing:0; font-weight:700; flex:0 0 auto; word-break:break-word; }
               .summary-table { width:190mm !important; border-collapse:separate; border-spacing:0; font-family:'Doran'; border:1px solid #000; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; table-layout:fixed; }
               .summary-table thead tr { background:#000 !important; color:#fff !important; }
               .summary-table thead { display: table-header-group; }
@@ -3541,9 +3595,20 @@ export default function MunicipalityBillboardOrganizer() {
                 flex-shrink: 0;
               }
 
+              .summary-page-footer {
+                margin-top: auto;
+                padding-top: 1.5mm;
+                text-align: center;
+                font-family: 'Doran', 'Noto Sans Arabic', sans-serif;
+                font-size: 12px;
+                font-weight: 600;
+                color: #555;
+                flex: 0 0 auto;
+              }
+
               @media print {
                 .summary-page { padding: 0 !important; width: 210mm !important; height: 297mm !important; overflow: hidden !important; }
-                .summary-inner { padding: 8mm 10mm 6mm 10mm !important; }
+                .summary-inner { padding: 8mm 10mm 5mm 10mm !important; }
               }
             </style>
           </div>
@@ -3776,6 +3841,8 @@ export default function MunicipalityBillboardOrganizer() {
             @font-face { font-family: 'Manrope'; src: url('${bUrl}/Manrope-Medium.otf') format('opentype'); font-weight: 500; }
             @font-face { font-family: 'Manrope-Bold'; src: url('${bUrl}/Manrope-Bold.otf') format('opentype'); font-weight: 700; }
             @font-face { font-family: 'Doran'; src: url('${bUrl}/Doran-Medium.otf') format('opentype'); font-weight: 500; }
+            @font-face { font-family: 'Doran'; src: url('${bUrl}/Doran-Bold.otf') format('opentype'); font-weight: 700; }
+            @font-face { font-family: 'Doran'; src: url('${bUrl}/Doran-ExtraBold.otf') format('opentype'); font-weight: 800; }
             * { margin: 0; padding: 0; box-sizing: border-box; }
             html, body { width: 210mm; margin: 0 auto; padding: 0; background: white; }
             body { font-family: 'Doran', Arial, sans-serif; direction: rtl; color: #000; }
@@ -4048,7 +4115,7 @@ export default function MunicipalityBillboardOrganizer() {
                 <Settings2 className="h-3.5 w-3.5" />
                 <span>مواضع وأحجام الطباعة</span>
               </Button>
-              <Button size="sm" className="h-8 rounded-lg text-xs gap-1.5 bg-gradient-primary hover:opacity-90 text-primary-foreground shadow shadow-primary/20" onClick={() => { setPrintImageSource('map_pin'); setShowPrintDialog(true); }} disabled={currentCollection.items.length === 0}>
+              <Button size="sm" className="h-8 rounded-lg text-xs gap-1.5 bg-gradient-primary hover:opacity-90 text-primary-foreground shadow shadow-primary/20" onClick={() => setShowPrintDialog(true)} disabled={currentCollection.items.length === 0}>
                 <Printer className="h-3.5 w-3.5" />
                 طباعة الكل
               </Button>
@@ -6771,13 +6838,26 @@ export default function MunicipalityBillboardOrganizer() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              {currentCollection.id && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => syncCollectionPrintConfig(undefined, true)}
+                  className="h-8 text-xs rounded-xl border-primary/30 bg-primary/10 text-primary gap-1.5 hover:bg-primary/20 font-bold cursor-pointer"
+                  title="حفظ جميع خيارات الطباعة والخلفية ضمن القائمة الحالية"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  حفظ في القائمة
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 onClick={saveAsGlobalDefaults}
-                className="h-8 text-xs rounded-xl border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400 gap-1.5 hover:bg-amber-500/20 font-bold"
+                className="h-8 text-xs rounded-xl border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400 gap-1.5 hover:bg-amber-500/20 font-bold cursor-pointer"
                 title="حفظ هذه الإعدادات كافتراضي عام لجميع القوائم الجديدة"
               >
                 <Save className="h-3.5 w-3.5" />
@@ -7342,64 +7422,76 @@ export default function MunicipalityBillboardOrganizer() {
                     
                     {/* Header Title Editor */}
                     <div className="p-4 border border-border/20 rounded-2xl bg-card space-y-3 shadow-sm">
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-2">
                         <div className="space-y-0.5">
                           <Label htmlFor="header_title_input" className="text-xs font-semibold text-foreground flex items-center gap-1.5">
                             <Building2 className="h-4 w-4 text-primary" />
                             <span>عنوان ترويسة جدول اللوحات</span>
                           </Label>
                           <div className="text-[10px] text-muted-foreground">
-                            النص الذي يظهر في أعلى صفحات جدول الملخص الرسمي
+                            النص الذي يظهر في أعلى صفحات جدول الملخص الرسمي (يمكنك كتابة أكثر من سطر بالضغط على Enter)
                           </div>
                         </div>
                         <button
                           type="button"
-                          onClick={() => setSummaryHeaderTitle('مواقع لوحات شركة الفارس الذهبي للدعاية والإعلان بلدية {البلدية}')}
-                          className="text-[11px] text-primary hover:underline font-semibold"
+                          onClick={() => setSummaryHeaderTitle(DEFAULT_SUMMARY_HEADER_TITLE)}
+                          className="text-[11px] text-primary hover:underline font-semibold shrink-0 cursor-pointer"
                         >
                           استعادة العنوان الافتراضي
                         </button>
                       </div>
 
-                      <Input
+                      <Textarea
+                        ref={summaryHeaderTextareaRef}
                         id="header_title_input"
+                        rows={3}
                         value={summaryHeaderTitle}
                         onChange={e => setSummaryHeaderTitle(e.target.value)}
-                        placeholder="مواقع لوحات شركة الفارس الذهبي للدعاية والإعلان بلدية {البلدية}"
-                        className="h-10 text-xs rounded-xl bg-background border-border/30 font-medium"
+                        placeholder={DEFAULT_SUMMARY_HEADER_TITLE}
+                        className="min-h-[76px] resize-y text-xs rounded-xl bg-background border-border/30 font-medium leading-relaxed"
                       />
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-[10px] font-bold text-muted-foreground">إدراج متغير ذكي:</span>
                           <button
                             type="button"
-                            onClick={() => setSummaryHeaderTitle(prev => prev + ' {البلدية}')}
-                            className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-primary/10 hover:bg-primary/20 text-primary border border-primary/20 transition-all"
+                            onClick={() => insertSummaryHeaderSnippet('{البلدية}')}
+                            className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-primary/10 hover:bg-primary/20 text-primary border border-primary/20 transition-all duration-200 cursor-pointer"
                           >
                             + {'{البلدية}'}
                           </button>
                           <button
                             type="button"
-                            onClick={() => setSummaryHeaderTitle(prev => prev + ' {المدينة}')}
-                            className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-primary/10 hover:bg-primary/20 text-primary border border-primary/20 transition-all"
+                            onClick={() => insertSummaryHeaderSnippet('{المدينة}')}
+                            className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-primary/10 hover:bg-primary/20 text-primary border border-primary/20 transition-all duration-200 cursor-pointer"
                           >
                             + {'{المدينة}'}
                           </button>
                           <button
                             type="button"
-                            onClick={() => setSummaryHeaderTitle(prev => prev + ' {العدد}')}
-                            className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-primary/10 hover:bg-primary/20 text-primary border border-primary/20 transition-all"
+                            onClick={() => insertSummaryHeaderSnippet('{العدد}')}
+                            className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-primary/10 hover:bg-primary/20 text-primary border border-primary/20 transition-all duration-200 cursor-pointer"
                           >
                             + {'{العدد}'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => insertSummaryHeaderSnippet('\n')}
+                            className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-muted/60 hover:bg-muted text-foreground border border-border/30 transition-all duration-200 cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <CornerDownLeft className="h-3 w-3 text-primary" />
+                            <span>سطر جديد</span>
                           </button>
                         </div>
                       </div>
 
                       {/* Live rendered preview */}
-                      <div className="p-3 bg-primary/5 border border-primary/20 rounded-xl text-primary font-bold flex items-center gap-2 text-xs">
-                        <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">معاينة فورية:</span>
-                        <span>{resolveSummaryTitle(summaryHeaderTitle, municipalityName || 'الخمس', cityName, currentCollection.items.length)}</span>
+                      <div className="p-3 bg-primary/5 border border-primary/20 rounded-xl text-primary font-bold flex items-start gap-2 text-xs">
+                        <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 shrink-0 mt-0.5">معاينة فورية:</span>
+                        <span className="whitespace-pre-line leading-loose text-center flex-1">
+                          {resolveSummaryTitle(summaryHeaderTitle, municipalityName || 'الخمس', cityName, currentCollection.items.length)}
+                        </span>
                       </div>
                     </div>
 
@@ -7617,22 +7709,40 @@ export default function MunicipalityBillboardOrganizer() {
                                 </div>
 
                                 <div className="space-y-1.5">
-                                  <Label className="text-[11px] font-bold text-muted-foreground">المسمى الوظيفي / الاعتماد</Label>
-                                  <Input
+                                  <div className="flex items-center justify-between gap-2">
+                                    <Label htmlFor={`sig-title-${sig.id}`} className="text-[11px] font-bold text-muted-foreground">
+                                      المسمى الوظيفي / الاعتماد
+                                    </Label>
+                                    <button
+                                      type="button"
+                                      onClick={() => updateSigner(sig.id, { title: sig.title ? `${sig.title}\n` : '' })}
+                                      className="text-[10px] font-semibold text-primary hover:underline inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <CornerDownLeft className="h-3 w-3" />
+                                      <span>سطر جديد</span>
+                                    </button>
+                                  </div>
+                                  <Textarea
+                                    id={`sig-title-${sig.id}`}
+                                    rows={2}
                                     value={sig.title}
                                     onChange={e => updateSigner(sig.id, { title: e.target.value })}
-                                    placeholder="مسمى الوظيفة أو الاعتماد"
-                                    className="h-9 text-xs rounded-xl bg-muted/20 border-border/30 font-semibold"
+                                    placeholder="مسمى الوظيفة أو الاعتماد (اضغط Enter لإضافة سطر جديد)"
+                                    className="min-h-[60px] resize-y text-xs rounded-xl bg-muted/20 border-border/30 font-semibold leading-relaxed"
                                   />
                                 </div>
 
                                 <div className="space-y-1.5">
-                                  <Label className="text-[11px] font-bold text-muted-foreground">الاسم الكامل (اختياري)</Label>
-                                  <Input
+                                  <Label htmlFor={`sig-name-${sig.id}`} className="text-[11px] font-bold text-muted-foreground">
+                                    الاسم الكامل / تفاصيل إضافية (اختياري)
+                                  </Label>
+                                  <Textarea
+                                    id={`sig-name-${sig.id}`}
+                                    rows={2}
                                     value={sig.name || ''}
                                     onChange={e => updateSigner(sig.id, { name: e.target.value })}
-                                    placeholder="مثلاً: د. علي المحمودي..."
-                                    className="h-9 text-xs rounded-xl bg-muted/20 border-border/30 font-medium"
+                                    placeholder="مثلاً: د. علي المحمودي... (يدعم أكثر من سطر)"
+                                    className="min-h-[52px] resize-y text-xs rounded-xl bg-muted/20 border-border/30 font-medium leading-relaxed"
                                   />
                                 </div>
                               </div>
@@ -8107,7 +8217,12 @@ export default function MunicipalityBillboardOrganizer() {
         onOpenChange={setShowPrintSettings}
         backgroundUrl={customBackgroundUrl}
         items={currentCollection.items}
-        onSaveSuccess={refetch}
+        onSaveSuccess={async (savedSettings) => {
+          await refetch();
+          if (currentCollection.id && savedSettings) {
+            await syncCollectionPrintConfig(savedSettings);
+          }
+        }}
       />
 
       <MunicipalityStickerSettings

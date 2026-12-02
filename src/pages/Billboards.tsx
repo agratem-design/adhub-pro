@@ -77,6 +77,8 @@ export default function Billboards() {
   const [selectedContractNumbers, setSelectedContractNumbers] = usePersistedState<string[]>('billboards.contractNumbers', []);
   const [selectedOwnerCompanies, setSelectedOwnerCompanies] = usePersistedState<string[]>('billboards.ownerCompanies', []);
   const [showHidden, setShowHidden] = usePersistedState<boolean>('billboards.showHidden', false);
+  // فلتر آخر اللوحات المضافة: '' | '7' | '30' | '90' | 'last50'
+  const [recentAdded, setRecentAdded] = usePersistedState<string>('billboards.recentAdded', '');
   const [ownerCompanies, setOwnerCompanies] = useState<Array<{ id: string; name: string; brand_color?: string | null; logo_url?: string | null }>>([]);
   
   // ✅ Marketer: load billboard IDs from their customer's contracts
@@ -660,6 +662,22 @@ export default function Billboards() {
     });
   };
 
+  // ✅ فلتر آخر اللوحات المضافة (حسب created_at، والرقم كاحتياط)
+  const getAddedTime = (b: any): number => {
+    const t = b?.created_at ? new Date(b.created_at).getTime() : NaN;
+    return Number.isFinite(t) ? t : 0;
+  };
+  const compareNewestFirst = (a: any, b: any) =>
+    (getAddedTime(b) - getAddedTime(a)) || (Number(b?.ID ?? b?.id ?? 0) - Number(a?.ID ?? a?.id ?? 0));
+  const applyRecentAdded = <T,>(list: T[]): T[] => {
+    if (!recentAdded) return list;
+    if (recentAdded === 'last50') return [...list].sort(compareNewestFirst).slice(0, 50);
+    const days = Number(recentAdded);
+    if (!days) return list;
+    const since = Date.now() - days * 86400000;
+    return list.filter((b: any) => getAddedTime(b) >= since);
+  };
+
   // ✅ ENHANCED: Enhanced filtering with "منتهي" status support
   const filteredBillboards = useMemo(() => {
     const searched = enhancedSearchBillboards(billboards, searchQuery);
@@ -777,7 +795,7 @@ export default function Billboards() {
 
     // ✅ فلتر المسوّق: يرى فقط اللوحات المتاحة + اللوحات المحجوزة بعقوده (مع استبعاد الصديقة المخفية)
     if (isMarketer) {
-      return afterFilters.filter((billboard: any) => {
+      return applyRecentAdded(afterFilters).filter((billboard: any) => {
         // استبعاد اللوحات الصديقة المخفية دائماً للمسوّق
         if (billboard.friend_company_id && billboard.is_visible_in_available === false) return false;
 
@@ -794,8 +812,8 @@ export default function Billboards() {
       });
     }
 
-    return afterFilters;
-  }, [billboards, searchQuery, selectedStatuses, selectedCities, selectedSizes, selectedMunicipalities, selectedDistricts, selectedAdTypes, selectedCustomers, selectedContractNumbers, selectedOwnerCompanies, showHidden, isContractExpired, isMarketer, marketerCustomerId, marketerBillboardIds, activeStatusesMap]);
+    return applyRecentAdded(afterFilters);
+  }, [billboards, searchQuery, selectedStatuses, selectedCities, selectedSizes, selectedMunicipalities, selectedDistricts, selectedAdTypes, selectedCustomers, selectedContractNumbers, selectedOwnerCompanies, showHidden, isContractExpired, isMarketer, marketerCustomerId, marketerBillboardIds, activeStatusesMap, recentAdded]);
 
   // ✅ Build size rank map from DB sizes (sort_order) — handles variants like "3x8-T"
   const sizeRankMap = useMemo(() => {
@@ -853,8 +871,10 @@ export default function Billboards() {
   // ✅ FIXED: Strict Multi-Level Billboard Sorting matching everywhere
   const sortedFilteredBillboards = useMemo(() => {
     if (filteredBillboards.length === 0) return [];
+    // عند تفعيل فلتر «آخر المضافة» تُعرض الأحدث أولاً
+    if (recentAdded) return [...filteredBillboards].sort(compareNewestFirst);
     return sortBillboardsStandardSync(filteredBillboards, sizes, municipalities);
-  }, [filteredBillboards, sizes, municipalities]);
+  }, [filteredBillboards, sizes, municipalities, recentAdded]);
 
   // Billboard Photo Overlay Editor state & helpers
   const [overlayEditorOpen, setOverlayEditorOpen] = useState(false);
@@ -1140,7 +1160,7 @@ export default function Billboards() {
   // ✅ FIXED: Reset current page when filters change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, selectedStatuses, selectedCities, selectedSizes, selectedMunicipalities, selectedDistricts, selectedAdTypes, selectedCustomers, selectedContractNumbers, selectedOwnerCompanies, showHidden]);
+  }, [searchQuery, selectedStatuses, selectedCities, selectedSizes, selectedMunicipalities, selectedDistricts, selectedAdTypes, selectedCustomers, selectedContractNumbers, selectedOwnerCompanies, showHidden, recentAdded]);
 
   // ✅ FIXED: Stable pagination handlers
   const handlePageChange = (page: number) => {
@@ -1487,6 +1507,8 @@ export default function Billboards() {
         ownerCompanies={ownerCompanies}
         showHidden={showHidden}
         setShowHidden={setShowHidden}
+        recentAdded={recentAdded}
+        setRecentAdded={setRecentAdded}
         billboards={billboards}
         isMapOpen={mapOpen}
       />

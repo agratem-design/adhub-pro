@@ -81,7 +81,7 @@ export function BillboardExtendRentalDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg overflow-hidden border-border/80 p-0 shadow-2xl" dir="rtl">
+      <DialogContent className="max-w-lg overflow-x-hidden overflow-y-auto border-border/80 p-0 shadow-2xl" dir="rtl">
         <div className="h-1.5 bg-gradient-to-l from-primary via-amber-400 to-primary/40" />
         <DialogHeader className="border-b border-border/70 bg-muted/20 px-6 pb-5 pt-6">
           <div className="flex items-start gap-3">

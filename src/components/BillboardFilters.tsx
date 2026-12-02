@@ -10,7 +10,7 @@ import MultiSelect from '@/components/ui/multi-select';
 import { 
   Filter, Search, LayoutGrid, MapPin, Maximize2, Building2, Megaphone, Users, FileText, X, 
   ChevronDown, ChevronUp, Sparkles, SlidersHorizontal, Check, RotateCcw,
-  CircleCheck, Clock, Ban, Wrench, Eye, EyeOff, Handshake, AlertTriangle
+  CircleCheck, Clock, Ban, Wrench, Eye, EyeOff, Handshake, AlertTriangle, CalendarPlus
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -45,6 +45,9 @@ interface BillboardFiltersProps {
   ownerCompanies?: OwnerCompanyOption[];
   showHidden?: boolean;
   setShowHidden?: (show: boolean) => void;
+  /** فلتر آخر اللوحات المضافة: '' | '7' | '30' | '90' (أيام) | 'last50' */
+  recentAdded?: string;
+  setRecentAdded?: (value: string) => void;
   cities: string[];
   billboardSizes: string[];
   billboardMunicipalities: string[];
@@ -136,6 +139,13 @@ const QuickStatus: React.FC<QuickStatusProps> = ({ label, icon, isActive, onClic
   );
 };
 
+export const RECENT_ADDED_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: '7', label: 'آخر 7 أيام' },
+  { value: '30', label: 'آخر 30 يوم' },
+  { value: '90', label: 'آخر 90 يوم' },
+  { value: 'last50', label: 'آخر 50 لوحة' },
+];
+
 export const BillboardFilters: React.FC<BillboardFiltersProps> = ({
   searchQuery,
   setSearchQuery,
@@ -160,6 +170,8 @@ export const BillboardFilters: React.FC<BillboardFiltersProps> = ({
   ownerCompanies = [],
   showHidden = false,
   setShowHidden,
+  recentAdded = '',
+  setRecentAdded,
   cities = [],
   billboardSizes = [],
   billboardMunicipalities = [],
@@ -171,6 +183,8 @@ export const BillboardFilters: React.FC<BillboardFiltersProps> = ({
   isMapOpen = false,
 }) => {
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
+  const [recentOpen, setRecentOpen] = useState(false);
+  const recentLabel = RECENT_ADDED_OPTIONS.find(o => o.value === recentAdded)?.label;
 
   // ✅ حساب عدد لوحات كل شركة مالكة واللوحات غير المعينة
   const { companyCounts, unassignedCount } = React.useMemo(() => {
@@ -239,7 +253,8 @@ export const BillboardFilters: React.FC<BillboardFiltersProps> = ({
     selectedCustomers.length > 0,
     selectedContractNumbers.length > 0,
     (selectedOwnerCompanies || []).length > 0,
-    !!showHidden
+    !!showHidden,
+    !!recentAdded
   ].filter(Boolean).length;
 
   // دالة إعادة تعيين جميع الفلاتر
@@ -255,6 +270,7 @@ export const BillboardFilters: React.FC<BillboardFiltersProps> = ({
     setSelectedContractNumbers([]);
     if (setSelectedOwnerCompanies) setSelectedOwnerCompanies([]);
     if (setShowHidden) setShowHidden(false);
+    if (setRecentAdded) setRecentAdded('');
   };
 
   // ✅ التحقق من حالة فلتر سريع
@@ -399,6 +415,54 @@ export const BillboardFilters: React.FC<BillboardFiltersProps> = ({
                 {showHidden && <Check className="h-3.5 w-3.5" />}
               </button>
             </>
+          )}
+
+          {setRecentAdded && (
+            <Popover open={recentOpen} onOpenChange={setRecentOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  aria-pressed={!!recentAdded}
+                  title="عرض آخر اللوحات المضافة (الأحدث أولاً)"
+                  className={cn(
+                    "inline-flex h-8 cursor-pointer select-none items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-all duration-200",
+                    recentAdded
+                      ? "border-primary/60 bg-primary/15 text-primary shadow-sm"
+                      : "border-dashed border-border bg-background/60 text-muted-foreground hover:bg-muted hover:text-foreground"
+                  )}
+                >
+                  <CalendarPlus className="h-3.5 w-3.5" />
+                  <span>{recentLabel ? `المضافة: ${recentLabel}` : 'آخر المضافة'}</span>
+                  <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="start" className="w-48 p-1" dir="rtl">
+                {RECENT_ADDED_OPTIONS.map(opt => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => { setRecentAdded(recentAdded === opt.value ? '' : opt.value); setRecentOpen(false); }}
+                    className={cn(
+                      "flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-sm hover:bg-muted",
+                      recentAdded === opt.value && "bg-primary/10 text-primary font-semibold"
+                    )}
+                  >
+                    <span>{opt.label}</span>
+                    {recentAdded === opt.value && <Check className="h-3.5 w-3.5" />}
+                  </button>
+                ))}
+                {recentAdded && (
+                  <button
+                    type="button"
+                    onClick={() => { setRecentAdded(''); setRecentOpen(false); }}
+                    className="mt-1 flex w-full items-center gap-1.5 rounded-md border-t px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-muted"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span>إلغاء الفلتر</span>
+                  </button>
+                )}
+              </PopoverContent>
+            </Popover>
           )}
         </div>
         
@@ -847,6 +911,14 @@ export const BillboardFilters: React.FC<BillboardFiltersProps> = ({
               label="إظهار المخفية من المتاح"
               onRemove={() => setShowHidden(false)}
               variant="warning"
+            />
+          )}
+
+          {recentAdded && recentLabel && setRecentAdded && (
+            <ActiveFilterBadge
+              label={`المضافة: ${recentLabel}`}
+              onRemove={() => setRecentAdded('')}
+              variant="primary"
             />
           )}
 

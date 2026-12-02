@@ -503,6 +503,7 @@ export function usePrintCustomization(settingKey: string = 'default') {
           if (updateError) {
             console.error('Update also failed:', updateError);
             toast.warning('تم حفظ الإعدادات محلياً (تعذر الحفظ في السحابة)');
+            settingsRef.current = updatedSettings;
             setSettings(updatedSettings);
             return true;
           }
@@ -514,12 +515,14 @@ export function usePrintCustomization(settingKey: string = 'default') {
           if (insertError) {
             console.error('Insert also failed:', insertError);
             toast.warning('تم حفظ الإعدادات محلياً (تعذر الحفظ في السحابة)');
+            settingsRef.current = updatedSettings;
             setSettings(updatedSettings);
             return true;
           }
         }
       }
 
+      settingsRef.current = updatedSettings;
       setSettings(updatedSettings);
       
       // إرسال إشعار التحديث الفوري لبقية المكونات المفتوحة
@@ -573,11 +576,58 @@ export function usePrintCustomization(settingKey: string = 'default') {
   const updateSetting = useCallback((key: keyof PrintCustomizationSettings, value: string) => {
     setSettings(prev => {
       const updated = { ...prev, [key]: value };
+      settingsRef.current = updated;
       try {
         localStorage.setItem(`print_customization_${settingKey}`, JSON.stringify(updated));
       } catch {}
       return updated;
     });
+  }, [settingKey]);
+
+  const applyLocalSettings = useCallback((partialSettings: Partial<PrintCustomizationSettings>) => {
+    const currentSettings = settingsRef.current;
+    const mergedStatusOverrides = partialSettings.status_overrides
+      ? {
+          ...(currentSettings.status_overrides || {}),
+          ...partialSettings.status_overrides,
+          municipality: {
+            ...(currentSettings.status_overrides?.municipality || {}),
+            ...(partialSettings.status_overrides.municipality || {}),
+          },
+        }
+      : currentSettings.status_overrides;
+
+    const updatedSettings: PrintCustomizationSettings = {
+      ...currentSettings,
+      ...partialSettings,
+      ...(mergedStatusOverrides ? { status_overrides: mergedStatusOverrides as StatusOverrides } : {}),
+      setting_key: settingKey,
+    };
+
+    try {
+      if (partialSettings.show_size_dimension_labels !== undefined) {
+        localStorage.setItem('show_size_dimension_labels', String(partialSettings.show_size_dimension_labels));
+      }
+      if (partialSettings.calc_meters_as_single_face !== undefined) {
+        localStorage.setItem('calc_meters_as_single_face', String(partialSettings.calc_meters_as_single_face));
+      }
+      if (partialSettings.hide_total_meters !== undefined) {
+        localStorage.setItem('hide_total_meters', String(partialSettings.hide_total_meters));
+      }
+      if (partialSettings.show_company_in_print !== undefined) {
+        localStorage.setItem('mun_show_company_in_print', String(partialSettings.show_company_in_print));
+      }
+      localStorage.setItem(`print_customization_${settingKey}`, JSON.stringify(updatedSettings));
+    } catch {}
+
+    settingsRef.current = updatedSettings;
+    setSettings(updatedSettings);
+    try {
+      window.dispatchEvent(new CustomEvent('print_customization_updated', {
+        detail: { settingKey, settings: updatedSettings }
+      }));
+    } catch {}
+    return updatedSettings;
   }, [settingKey]);
 
   // إعادة الإعدادات للوضع الافتراضي
@@ -598,6 +648,7 @@ export function usePrintCustomization(settingKey: string = 'default') {
     saving,
     updateSetting,
     updateStatusOverride,
+    applyLocalSettings,
     getSettingsForStatus,
     saveSettings,
     resetToDefaults,

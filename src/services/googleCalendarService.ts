@@ -662,14 +662,30 @@ export function extractCalendarEvents(
             return da - db;
           });
 
+        // إذا انخفض إجمالي العقد (مثلاً بسبب إيقاف لوحة أو خصم/تعديل) عن مجموع الأقساط المخزن،
+        // نُعاير الأقساط نسبياً مع إجمالي العقد الفعلي حتى لا تتجاوز المتأخرات رصيد العقد الحقيقي.
+        const rawInstallmentsSum = sortedInstallments.reduce(
+          (sum, inst) => sum + (Number(inst.amount ?? inst.value) || 0),
+          0
+        );
+        const shouldScaleToContractTotal =
+          contractTotal > 0 && rawInstallmentsSum > contractTotal + 0.5;
+        const scaleFactor = shouldScaleToContractTotal ? contractTotal / rawInstallmentsSum : 1;
+
         let runningPaid = totalContractPaid;
+        let remainingContractToAllocate = contractTotal > 0 ? remainingContractBalance : Infinity;
 
         sortedInstallments.forEach((inst, index) => {
           const rawDueDate = inst.dueDate || inst.due_date || inst.date;
-          const installmentAmount = Number(inst.amount ?? inst.value) || 0;
+          const rawAmount = Number(inst.amount ?? inst.value) || 0;
+          const installmentAmount = shouldScaleToContractTotal
+            ? Math.round(rawAmount * scaleFactor * 100) / 100
+            : rawAmount;
           const allocated = Math.min(installmentAmount, Math.max(0, runningPaid));
           runningPaid -= allocated;
-          const remainingForInstallment = Math.max(0, installmentAmount - allocated);
+          const uncappedRemaining = Math.max(0, installmentAmount - allocated);
+          const remainingForInstallment = Math.min(uncappedRemaining, Math.max(0, remainingContractToAllocate));
+          remainingContractToAllocate = Math.max(0, remainingContractToAllocate - remainingForInstallment);
 
           if (remainingForInstallment > 0) {
             const dueDate = new Date(rawDueDate);
