@@ -1,20 +1,18 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import * as XLSX from 'xlsx';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { 
   Trash2, Plus, ArrowUp, ArrowDown, Image, Building2, MapPin, 
-  Upload, ClipboardPaste, DollarSign, Download, FileSpreadsheet, 
-  Search, SlidersHorizontal, Loader2, Save, Sparkles, Check, AlertCircle 
+  Upload, ClipboardPaste, DollarSign, Loader2, Sparkles
 } from 'lucide-react';
 import { useImageUpload } from '@/hooks/useImageUpload';
+import ExportPricingPanel from '@/components/export/ExportPricingPanel';
 
 interface ExportSlide {
   id: string;
@@ -40,53 +38,26 @@ interface ExportCityImage {
   is_active: boolean;
 }
 
-interface ExportPricingRow {
-  id: number;
-  size: string;
-  billboard_level: string;
-  customer_category: string;
-  one_day: number;
-  one_month: number;
-  "2_months": number;
-  "3_months": number;
-  "6_months": number;
-  full_year: number;
-  isNew?: boolean; // locally added
-  hasChanges?: boolean; // locally modified
-}
-
 export default function ExportContentSettings() {
   const [slides, setSlides] = useState<ExportSlide[]>([]);
   const [companies, setCompanies] = useState<ExportCompanyImage[]>([]);
   const [cities, setCities] = useState<ExportCityImage[]>([]);
-  const [pricing, setPricing] = useState<ExportPricingRow[]>([]);
   
   const [loading, setLoading] = useState(true);
-  const [pricingBusy, setPricingBusy] = useState(false);
-  const [savingPrices, setSavingPrices] = useState(false);
-  
-  // Search & Filters for pricing table
-  const [searchSize, setSearchSize] = useState('');
-  const [filterLevel, setFilterLevel] = useState('ALL');
-  const [filterCategory, setFilterCategory] = useState('ALL');
-  
-  const pricingFileRef = useRef<HTMLInputElement>(null);
   const { uploadImageToFolder, uploadingImage } = useImageUpload();
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [slidesRes, companiesRes, citiesRes, pricingRes] = await Promise.all([
+      const [slidesRes, companiesRes, citiesRes] = await Promise.all([
         supabase.from('export_slides').select('*').order('sort_order'),
         supabase.from('export_company_images').select('*').order('sort_order'),
         supabase.from('export_city_images').select('*').order('sort_order'),
-        supabase.from('export_pricing').select('*').order('id'),
       ]);
       
       if (slidesRes.data) setSlides(slidesRes.data);
       if (companiesRes.data) setCompanies(companiesRes.data);
       if (citiesRes.data) setCities(citiesRes.data);
-      if (pricingRes.data) setPricing(pricingRes.data as ExportPricingRow[]);
     } catch (e) {
       console.error(e);
       toast.error('فشل في تحميل البيانات');
@@ -263,203 +234,6 @@ export default function ExportContentSettings() {
     }
   };
 
-  // ===== Pricing Excel Download / Upload =====
-  const downloadPricingExcel = async () => {
-    setPricingBusy(true);
-    try {
-      const { data, error } = await supabase
-        .from('export_pricing')
-        .select('*')
-        .order('id');
-      if (error) throw error;
-      const rows = (data || []).map((r: any) => ({
-        id: r.id,
-        size: r.size,
-        billboard_level: r.billboard_level,
-        customer_category: r.customer_category,
-        one_day: r.one_day ?? 0,
-        one_month: r.one_month ?? 0,
-        '2_months': r['2_months'] ?? 0,
-        '3_months': r['3_months'] ?? 0,
-        '6_months': r['6_months'] ?? 0,
-        full_year: r.full_year ?? 0,
-      }));
-      const ws = XLSX.utils.json_to_sheet(rows);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, 'الأسعار');
-      XLSX.writeFile(wb, `export_pricing_${new Date().toISOString().slice(0, 10)}.xlsx`);
-      toast.success('تم تنزيل ملف الأسعار بنجاح');
-    } catch (e: any) {
-      console.error(e);
-      toast.error('فشل تنزيل ملف الأسعار');
-    } finally {
-      setPricingBusy(false);
-    }
-  };
-
-  const uploadPricingExcel = async (file: File) => {
-    setPricingBusy(true);
-    try {
-      const buf = await file.arrayBuffer();
-      const wb = XLSX.read(buf, { type: 'array' });
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      const rows: any[] = XLSX.utils.sheet_to_json(ws, { defval: 0 });
-      if (rows.length === 0) {
-        toast.error('الملف فارغ');
-        return;
-      }
-      const num = (v: any) => {
-        if (v === null || v === undefined || v === '') return 0;
-        const n = Number(String(v).replace(/[^\d.-]/g, ''));
-        return isNaN(n) ? 0 : n;
-      };
-      
-      let updated = 0;
-      let inserted = 0;
-      
-      for (const row of rows) {
-        const payload: any = {
-          size: String(row.size ?? '').trim(),
-          billboard_level: String(row.billboard_level ?? '').trim(),
-          customer_category: String(row.customer_category ?? '').trim(),
-          one_day: num(row.one_day),
-          one_month: num(row.one_month),
-          '2_months': num(row['2_months']),
-          '3_months': num(row['3_months']),
-          '6_months': num(row['6_months']),
-          full_year: num(row.full_year),
-        };
-        
-        if (!payload.size || !payload.billboard_level || !payload.customer_category) continue;
-        
-        if (row.id) {
-          const { error } = await supabase.from('export_pricing').update(payload).eq('id', Number(row.id));
-          if (!error) updated++;
-        } else {
-          const { error } = await supabase.from('export_pricing').insert(payload);
-          if (!error) inserted++;
-        }
-      }
-      
-      toast.success(`تم تحديث ${updated} وإضافة ${inserted} سجل بنجاح`);
-      // Reload pricing data
-      const { data } = await supabase.from('export_pricing').select('*').order('id');
-      if (data) setPricing(data as ExportPricingRow[]);
-    } catch (e: any) {
-      console.error(e);
-      toast.error('فشل رفع الملف. تحقق من التنسيق والأعمدة المطلوبة');
-    } finally {
-      setPricingBusy(false);
-      if (pricingFileRef.current) pricingFileRef.current.value = '';
-    }
-  };
-
-  // ===== Inline Table Pricing Editing =====
-  const addPricingRow = () => {
-    const newRow: ExportPricingRow = {
-      id: Date.now(), // temporary ID
-      size: '',
-      billboard_level: 'A',
-      customer_category: 'عادي',
-      one_day: 0,
-      one_month: 0,
-      "2_months": 0,
-      "3_months": 0,
-      "6_months": 0,
-      full_year: 0,
-      isNew: true
-    };
-    setPricing(prev => [newRow, ...prev]);
-    toast.success('تمت إضافة صف سعر محلي جديد (تذكر الضغط على حفظ التغييرات)');
-  };
-
-  const updatePricingCell = (id: number, field: keyof ExportPricingRow, value: any) => {
-    setPricing(prev => prev.map(row => {
-      if (row.id === id) {
-        return { ...row, [field]: value, hasChanges: true };
-      }
-      return row;
-    }));
-  };
-
-  const deletePricingRow = async (row: ExportPricingRow) => {
-    if (row.isNew) {
-      setPricing(prev => prev.filter(r => r.id !== row.id));
-      toast.success('تم إلغاء الصف المضاف محلياً');
-      return;
-    }
-
-    try {
-      const { error } = await supabase.from('export_pricing').delete().eq('id', row.id);
-      if (error) throw error;
-      setPricing(prev => prev.filter(r => r.id !== row.id));
-      toast.success('تم حذف باقة التسعير بنجاح');
-    } catch (e) {
-      toast.error('فشل في حذف باقة التسعير');
-    }
-  };
-
-  const savePricingChanges = async () => {
-    const changedRows = pricing.filter(row => row.hasChanges || row.isNew);
-    if (changedRows.length === 0) {
-      toast.info('لا توجد تعديلات لحفظها');
-      return;
-    }
-
-    // Validation
-    const invalid = changedRows.some(row => !row.size.trim());
-    if (invalid) {
-      toast.error('الرجاء التأكد من كتابة المقاس لجميع الباقات المعدلة أو المضافة');
-      return;
-    }
-
-    setSavingPrices(true);
-    try {
-      let savedCount = 0;
-      for (const row of changedRows) {
-        const payload = {
-          size: row.size.trim(),
-          billboard_level: row.billboard_level,
-          customer_category: row.customer_category,
-          one_day: Number(row.one_day) || 0,
-          one_month: Number(row.one_month) || 0,
-          '2_months': Number(row['2_months']) || 0,
-          '3_months': Number(row['3_months']) || 0,
-          '6_months': Number(row['6_months']) || 0,
-          full_year: Number(row.full_year) || 0,
-        };
-
-        if (row.isNew) {
-          const { error } = await supabase.from('export_pricing').insert(payload);
-          if (!error) savedCount++;
-        } else {
-          const { error } = await supabase.from('export_pricing').update(payload).eq('id', row.id);
-          if (!error) savedCount++;
-        }
-      }
-
-      toast.success(`تم حفظ ${savedCount} تعديل بنجاح في قاعدة البيانات`);
-      // Reload
-      const { data } = await supabase.from('export_pricing').select('*').order('id');
-      if (data) setPricing(data as ExportPricingRow[]);
-    } catch (error) {
-      toast.error('حدث خطأ أثناء حفظ الأسعار');
-    } finally {
-      setSavingPrices(false);
-    }
-  };
-
-  // Filter pricing rows
-  const filteredPricing = pricing.filter(row => {
-    const sizeMatch = row.size.toLowerCase().includes(searchSize.toLowerCase());
-    const levelMatch = filterLevel === 'ALL' || row.billboard_level === filterLevel;
-    const catMatch = filterCategory === 'ALL' || row.customer_category === filterCategory;
-    return sizeMatch && levelMatch && catMatch;
-  });
-
-  const levels = Array.from(new Set(pricing.map(p => p.billboard_level))).filter(Boolean);
-  const categories = Array.from(new Set(pricing.map(p => p.customer_category))).filter(Boolean);
-
   if (loading) {
     return (
       <div className="flex items-center justify-center min-h-[400px]">
@@ -495,10 +269,6 @@ export default function ExportContentSettings() {
               <span className="text-xs text-muted-foreground block">المدن</span>
               <span className="text-lg font-bold text-primary">{cities.length}</span>
             </div>
-            <div className="px-4 py-2 bg-background/60 backdrop-blur border rounded-xl text-center min-w-[70px]">
-              <span className="text-xs text-muted-foreground block">الباقات</span>
-              <span className="text-lg font-bold text-primary">{pricing.length}</span>
-            </div>
           </div>
         </div>
       </div>
@@ -519,7 +289,7 @@ export default function ExportContentSettings() {
           </TabsTrigger>
           <TabsTrigger value="pricing" className="gap-2 rounded-lg py-2.5">
             <DollarSign className="h-4 w-4" />
-            جدول الأسعار الموحد
+            أسعار التصدير
           </TabsTrigger>
         </TabsList>
 
@@ -721,248 +491,9 @@ export default function ExportContentSettings() {
           )}
         </TabsContent>
 
-        {/* ========================================================
-            TAB 4: EXPORT PRICING CONSOLE
-           ======================================================== */}
-        <TabsContent value="pricing" className="space-y-6">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Excel import/export actions */}
-            <Card className="lg:col-span-4 border-primary/10 shadow-sm h-fit">
-              <CardHeader className="pb-3">
-                <CardTitle className="text-lg flex items-center gap-2">
-                  <FileSpreadsheet className="h-5 w-5 text-primary" />
-                  عمليات ملف Excel
-                </CardTitle>
-                <CardDescription>
-                  تحديث باقات الأسعار المعتمدة عند تصدير العروض عبر جدول بيانات إكسل خارجي.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <Button 
-                  onClick={downloadPricingExcel} 
-                  disabled={pricingBusy} 
-                  className="w-full gap-2 rounded-xl h-11"
-                  variant="outline"
-                >
-                  {pricingBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-                  تنزيل ملف الأسعار الحالي
-                </Button>
-                
-                <div 
-                  className="border-2 border-dashed border-muted rounded-xl p-5 text-center bg-muted/10 cursor-pointer hover:bg-muted/20 hover:border-primary/30 transition-all"
-                  onClick={() => pricingFileRef.current?.click()}
-                >
-                  <Upload className="h-8 w-8 text-muted-foreground mx-auto mb-2" />
-                  <span className="text-xs font-semibold block text-foreground">ارفع ملف الأسعار المعدّل</span>
-                  <span className="text-[10px] text-muted-foreground mt-1 block">يدعم فقط صيغ .xlsx أو .xls</span>
-                  
-                  <input
-                    ref={pricingFileRef}
-                    type="file"
-                    accept=".xlsx,.xls"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) uploadPricingExcel(f);
-                    }}
-                  />
-                </div>
-
-                <div className="p-3.5 bg-yellow-500/5 border border-yellow-500/10 rounded-xl flex gap-3 text-xs text-amber-600 dark:text-amber-400">
-                  <AlertCircle className="h-4.5 w-4.5 shrink-0 mt-0.5" />
-                  <div className="leading-relaxed">
-                    <strong>تنبيه:</strong> سيقوم نظام الرفع بدمج أو إضافة الأسعار حسب معرّف العمود <code>id</code>. تأكد من عدم تعديل عمود المعرف في Excel.
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-
-            {/* Interactive Pricing Editor Table */}
-            <Card className="lg:col-span-8 border-primary/10 shadow-luxury">
-              <CardHeader className="pb-3 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div>
-                  <CardTitle className="text-lg flex items-center gap-2">
-                    <DollarSign className="h-5 w-5 text-primary" />
-                    محرر الأسعار الفوري
-                  </CardTitle>
-                  <CardDescription>عرض وتعديل أسعار وباقات التصدير الموحدة للوحات مباشرة من المتصفح.</CardDescription>
-                </div>
-                <div className="flex gap-2">
-                  <Button onClick={addPricingRow} size="sm" variant="outline" className="gap-1.5 rounded-lg text-xs h-8">
-                    <Plus className="h-3.5 w-3.5" />
-                    إضافة باقة
-                  </Button>
-                  <Button onClick={savePricingChanges} disabled={savingPrices} size="sm" className="gap-1.5 rounded-lg text-xs h-8 shadow-gold">
-                    {savingPrices ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-                    حفظ التعديلات
-                  </Button>
-                </div>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                {/* Search & Filters */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-muted/30 p-3 rounded-xl border border-muted/50 text-xs">
-                  <div className="relative">
-                    <Search className="absolute right-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-                    <Input 
-                      placeholder="البحث بالمقاس (مثال: 12x4)..."
-                      value={searchSize}
-                      onChange={(e) => setSearchSize(e.target.value)}
-                      className="h-8 text-xs pr-8 bg-background"
-                    />
-                  </div>
-                  <div>
-                    <Select value={filterLevel} onValueChange={setFilterLevel}>
-                      <SelectTrigger className="h-8 text-xs bg-background">
-                        <span className="flex items-center gap-1.5">
-                          <SlidersHorizontal className="h-3 w-3 opacity-60" />
-                          فئة اللوحة: {filterLevel === 'ALL' ? 'الكل' : filterLevel}
-                        </span>
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="ALL">جميع الفئات</SelectItem>
-                        {levels.map(l => (
-                          <SelectItem key={l} value={l}>{l}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div>
-                    <Select value={filterCategory} onValueChange={setFilterCategory}>
-                      <SelectTrigger className="h-8 text-xs bg-background">
-                        <span className="flex items-center gap-1.5">
-                          <SlidersHorizontal className="h-3 w-3 opacity-60" />
-                          فئة العميل: {filterCategory === 'ALL' ? 'الكل' : filterCategory}
-                        </span>
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="ALL">جميع فئات العملاء</SelectItem>
-                        {categories.map(c => (
-                          <SelectItem key={c} value={c}>{c}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-
-                {/* Pricing Table */}
-                {filteredPricing.length === 0 ? (
-                  <div className="py-12 text-center text-xs text-muted-foreground border border-dashed rounded-xl">
-                    لا توجد أي باقات أسعار تطابق معايير التصفية والبحث الحالية.
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto border rounded-xl bg-card">
-                    <table className="w-full text-right border-collapse text-xs">
-                      <thead>
-                        <tr className="bg-muted/40 border-b">
-                          <th className="p-2.5 font-bold text-muted-foreground w-[12%]">المقاس</th>
-                          <th className="p-2.5 font-bold text-muted-foreground w-[10%]">الفئة</th>
-                          <th className="p-2.5 font-bold text-muted-foreground w-[12%]">فئة العميل</th>
-                          <th className="p-2.5 font-bold text-muted-foreground">يومي (د.ل)</th>
-                          <th className="p-2.5 font-bold text-muted-foreground">شهري (د.ل)</th>
-                          <th className="p-2.5 font-bold text-muted-foreground">شهرين (د.ل)</th>
-                          <th className="p-2.5 font-bold text-muted-foreground">3 أشهر (د.ل)</th>
-                          <th className="p-2.5 font-bold text-muted-foreground">6 أشهر (د.ل)</th>
-                          <th className="p-2.5 font-bold text-muted-foreground">سنوي (د.ل)</th>
-                          <th className="p-2.5 text-center text-muted-foreground w-[8%]">خيارات</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {filteredPricing.map((row) => (
-                          <tr 
-                            key={row.id} 
-                            className={`border-b hover:bg-muted/10 transition-colors ${row.isNew ? 'bg-green-500/5' : ''} ${row.hasChanges && !row.isNew ? 'bg-blue-500/5' : ''}`}
-                          >
-                            <td className="p-1.5">
-                              <Input 
-                                value={row.size} 
-                                onChange={(e) => updatePricingCell(row.id, 'size', e.target.value)} 
-                                className="h-7 text-xs bg-transparent border-0 focus-visible:ring-1 focus-visible:ring-primary text-right font-medium"
-                                placeholder="مثال: 12x4"
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <Input 
-                                value={row.billboard_level} 
-                                onChange={(e) => updatePricingCell(row.id, 'billboard_level', e.target.value)} 
-                                className="h-7 text-xs bg-transparent border-0 focus-visible:ring-1 focus-visible:ring-primary text-center font-bold"
-                                placeholder="A"
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <Input 
-                                value={row.customer_category} 
-                                onChange={(e) => updatePricingCell(row.id, 'customer_category', e.target.value)} 
-                                className="h-7 text-xs bg-transparent border-0 focus-visible:ring-1 focus-visible:ring-primary text-right"
-                                placeholder="عادي"
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <input 
-                                type="number" 
-                                value={row.one_day} 
-                                onChange={(e) => updatePricingCell(row.id, 'one_day', parseFloat(e.target.value) || 0)} 
-                                className="w-full h-7 text-xs bg-transparent border-0 focus-visible:outline-none text-center font-mono"
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <input 
-                                type="number" 
-                                value={row.one_month} 
-                                onChange={(e) => updatePricingCell(row.id, 'one_month', parseFloat(e.target.value) || 0)} 
-                                className="w-full h-7 text-xs bg-transparent border-0 focus-visible:outline-none text-center font-mono"
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <input 
-                                type="number" 
-                                value={row['2_months']} 
-                                onChange={(e) => updatePricingCell(row.id, '2_months', parseFloat(e.target.value) || 0)} 
-                                className="w-full h-7 text-xs bg-transparent border-0 focus-visible:outline-none text-center font-mono"
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <input 
-                                type="number" 
-                                value={row['3_months']} 
-                                onChange={(e) => updatePricingCell(row.id, '3_months', parseFloat(e.target.value) || 0)} 
-                                className="w-full h-7 text-xs bg-transparent border-0 focus-visible:outline-none text-center font-mono"
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <input 
-                                type="number" 
-                                value={row['6_months']} 
-                                onChange={(e) => updatePricingCell(row.id, '6_months', parseFloat(e.target.value) || 0)} 
-                                className="w-full h-7 text-xs bg-transparent border-0 focus-visible:outline-none text-center font-mono"
-                              />
-                            </td>
-                            <td className="p-1.5">
-                              <input 
-                                type="number" 
-                                value={row.full_year} 
-                                onChange={(e) => updatePricingCell(row.id, 'full_year', parseFloat(e.target.value) || 0)} 
-                                className="w-full h-7 text-xs bg-transparent border-0 focus-visible:outline-none text-center font-mono"
-                              />
-                            </td>
-                            <td className="p-1.5 text-center">
-                              <Button 
-                                variant="ghost" 
-                                size="icon" 
-                                onClick={() => deletePricingRow(row)} 
-                                className="h-6 w-6 text-destructive hover:bg-destructive/10 hover:text-destructive shrink-0"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </Button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </div>
+        {/* TAB 4: EXPORT PRICING — أسعار فئة شركات كما تُصدَّر */}
+        <TabsContent value="pricing" className="space-y-4">
+          <ExportPricingPanel />
         </TabsContent>
       </Tabs>
     </div>

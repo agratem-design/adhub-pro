@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Save, X, RefreshCw, Download, DollarSign, Layers, TrendingUp, Plus, Trash2, Ruler } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
+import { getExportPricingCategory } from '@/utils/excelExportSheets';
 
 interface ExportPricingData {
   id: number;
@@ -97,14 +98,17 @@ export default function ExportPricingList() {
   const [newEntry, setNewEntry] = useState<EntryForm>(emptyEntry);
   const [newSize, setNewSize] = useState<NewSizeForm>({ name: '', width: '', height: '', sort_order: '', description: '' });
   const [factorSummary, setFactorSummary] = useState<FactorSummary>({ category: 1, municipalities: 0 });
+  const [category, setCategory] = useState('');
 
   const loadData = async () => {
     setLoading(true);
+    const cat = await getExportPricingCategory();
+    setCategory(cat);
     const [{ data: rows }, { data: lvls }, { data: szs }, { data: catFactor }, { data: municipalityFactors }] = await Promise.all([
-      supabase.from('pricing').select('*').eq('customer_category', 'شركات'),
+      supabase.from('pricing').select('*').eq('customer_category', cat),
       supabase.from('billboard_levels').select('*').order('sort_order'),
       supabase.from('sizes').select('*').order('sort_order').order('name'),
-      supabase.from('category_factors').select('factor').eq('category_name', 'شركات').eq('is_active', true).maybeSingle(),
+      supabase.from('category_factors').select('factor').eq('category_name', cat).eq('is_active', true).maybeSingle(),
       supabase.from('municipality_factors').select('id').eq('is_active', true),
     ]);
 
@@ -194,7 +198,7 @@ export default function ExportPricingList() {
       return;
     }
 
-    const { error } = await supabase.from('pricing').update({ [editing.field]: numVal } as any).eq('id', editing.id).eq('customer_category', 'شركات');
+    const { error } = await supabase.from('pricing').update({ [editing.field]: numVal } as any).eq('id', editing.id).eq('customer_category', category);
     if (error) {
       toast.error('فشل في حفظ السعر');
       return;
@@ -208,7 +212,7 @@ export default function ExportPricingList() {
   const deleteRow = async (id: number) => {
     if (!window.confirm('هل تريد حذف هذا السعر؟')) return;
 
-    const { error } = await supabase.from('pricing').delete().eq('id', id).eq('customer_category', 'شركات');
+    const { error } = await supabase.from('pricing').delete().eq('id', id).eq('customer_category', category);
     if (error) {
       toast.error('فشل في الحذف');
       return;
@@ -232,7 +236,7 @@ export default function ExportPricingList() {
     const { error } = await supabase.from('pricing').insert({
       size: newEntry.size,
       billboard_level: newEntry.level,
-      customer_category: 'شركات',
+      customer_category: category,
       one_day: newEntry.one_day,
       one_month: newEntry.one_month,
       '2_months': newEntry['2_months'],
@@ -303,7 +307,7 @@ export default function ExportPricingList() {
   };
 
   const syncFromPricing = async () => {
-    const confirmed = window.confirm('سيتم تحديث شاشة أسعار التصدير من صفحة الأسعار الرئيسية لفئة شركات. هل تريد المتابعة؟');
+    const confirmed = window.confirm(`سيتم تحديث شاشة أسعار التصدير من صفحة الأسعار الرئيسية لفئة ${category}. هل تريد المتابعة؟`);
     if (!confirmed) return;
 
     setSyncing(true);
@@ -335,7 +339,7 @@ export default function ExportPricingList() {
                 <Download className="h-6 w-6 text-primary" />
               </div>
               <div>
-                <div className="mb-1 flex flex-wrap items-center gap-2"><CardTitle className="text-2xl font-black tracking-tight">أسعار التصدير</CardTitle><Badge className="border-primary/30 bg-primary/15 text-primary hover:bg-primary/20">فئة شركات</Badge></div>
+                <div className="mb-1 flex flex-wrap items-center gap-2"><CardTitle className="text-2xl font-black tracking-tight">أسعار التصدير</CardTitle><Badge className="border-primary/30 bg-primary/15 text-primary hover:bg-primary/20">فئة {category}</Badge></div>
                 <p className="mt-1 text-base leading-7 text-foreground/80">نفس أسعار صفحة الأسعار الرئيسية مع معاملات الفئات والبلديات.</p>
               </div>
             </div>
@@ -373,7 +377,7 @@ export default function ExportPricingList() {
         <Card className="border-primary/25 bg-primary/5 shadow-sm">
           <CardContent className="flex items-center gap-3 p-4">
             <div className="rounded-lg bg-primary/15 p-2.5"><TrendingUp className="h-5 w-5 text-primary" /></div>
-            <div><p className="text-xs text-muted-foreground">معامل فئة شركات</p><p className="text-xl font-bold text-primary">{factorSummary.category}×</p></div>
+            <div><p className="text-xs text-muted-foreground">معامل فئة {category}</p><p className="text-xl font-bold text-primary">{factorSummary.category}×</p></div>
           </CardContent>
         </Card>
         <Card className="border-border/70 bg-card shadow-sm">

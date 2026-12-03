@@ -141,7 +141,7 @@ export async function loadOperations(): Promise<OperationRow[]> {
 
   const rows: OperationRow[] = [];
   groups.forEach((list, key) => {
-    list.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+    list.sort((a, b) => taskDateOf(a).localeCompare(taskDateOf(b)));
     const first = list[0];
     const type = normalizeCompositeTaskType(first.task_type);
     const contractIds = [...new Set(list.flatMap(t => t.contractIds))].sort((a, b) => a - b);
@@ -174,7 +174,7 @@ export async function loadOperations(): Promise<OperationRow[]> {
       adTypes: [...new Set(contracts.map(c => c.adType).filter(Boolean) as string[])],
       tasks: list,
       teams: [...new Set(active.map(t => t.teamName))],
-      createdAt: first.created_at,
+      createdAt: taskDateOf(first),
       status,
       boards,
       boardsDone,
@@ -186,6 +186,25 @@ export async function loadOperations(): Promise<OperationRow[]> {
   });
   rows.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   return rows;
+}
+
+/** تاريخ المهمة (نفس مصدر كشف الحساب): تاريخ الفاتورة إن وُجد وإلا تاريخ الإنشاء */
+export function taskDateOf(t: any): string {
+  return String(t?.invoice_date || t?.created_at || '');
+}
+
+/** تغيير تاريخ العملية: يُطبَّق على أوامرها وفواتيرها فيتغير ترتيبها في القائمة وكشف الحساب */
+export async function setOperationDate(op: OperationRow, date: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('تاريخ غير صالح');
+  const stamp = `${date}T09:00:00+02:00`;
+  const ids = op.tasks.map(t => t.id).filter(Boolean);
+  const installIds = op.tasks.map(t => t.installation_task_id).filter(Boolean);
+  const { error } = await supabase.from('composite_tasks').update({ created_at: stamp, invoice_date: date } as any).in('id', ids);
+  if (error) throw new Error(error.message);
+  if (installIds.length) {
+    const { error: e2 } = await supabase.from('installation_tasks').update({ created_at: stamp } as any).in('id', installIds);
+    if (e2) throw new Error(e2.message);
+  }
 }
 
 /* ───────────── محرر التكاليف ───────────── */

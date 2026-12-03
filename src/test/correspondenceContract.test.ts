@@ -130,3 +130,25 @@ describe('signature block survives editor edits', () => {
     expect(html.split('class="sig-col"')[2]).not.toContain('sig-imgs');
   });
 });
+
+describe('letters with «عن …» party signatures', () => {
+  const OFFER = 'إلى السادة / بلدية تاجوراء المحترمين\nالموضوع: عرض بشأن صيانة اليونيبولات\nتحية طيبة وبعد،\nنص العرض.\nثانياً: بنود التعاون\n1. بند أول.\n2. بند ثانٍ:\n   * 60% للشركة.\n   * 40% للبلدية.\n3. بند ثالث.\nثالثاً: الاعتماد والتوقيع\nعن شركة الفارس الذهبي للدعاية والإعلان\nالاسم: ..........\nالصفة: ..........\nالتوقيع: ..........\nالختم: ..........\nعن بلدية تاجوراء\nالاسم: ..........\nالصفة: ..........\nالتوقيع: ..........\nالختم: ..........';
+  it('turns the «عن …» section into two signature columns', () => {
+    const p = splitPastedLetter(OFFER)!;
+    expect(p.subject).toBe('عرض بشأن صيانة اليونيبولات');
+    expect(p.body).toContain(SIGNATURES_OPEN);
+    expect(p.signer_name).toBe('');
+    const html = renderMarkup(p.body, '', { stamp: 's.png' });
+    expect((html.match(/class="sig-col"/g) || []).length).toBe(2);
+    // الختم على سطر «الختم:» للطرف الأول
+    expect(html.split('class="sig-col"')[1]).toMatch(/الختم:<\/span><span class="sig-val"><span class="sig-imgs">/);
+    // الترقيم يستمر 3 بعد النقاط الفرعية
+    expect(html).toContain('<ol data-bid="b');
+    expect(html).toMatch(/start="3"/);
+  });
+  it('does not treat ordinary closing text as signatures', () => {
+    const p = splitPastedLetter('الموضوع: طلب\nتحية طيبة وبعد،\nعن طريق هذا الخطاب نطلب الموافقة على تركيب اللوحة في الموقع المحدد بالمخطط المرفق.\nوتفضلوا بقبول فائق الاحترام.\nالمدير العام')!;
+    expect(p.body).not.toContain(SIGNATURES_OPEN);
+    expect(p.signer_title).toBe('المدير العام');
+  });
+});

@@ -50,6 +50,7 @@ interface EnhancedAddInstallationTaskDialogProps {
     teamAssignments: TeamAssignment[];
     task_name?: string;
     acceptedInactiveContractIds?: number[];
+    operationDate?: string;
   }) => void;
   isSubmitting: boolean;
   teams: InstallationTeam[];
@@ -90,6 +91,9 @@ export function EnhancedAddInstallationTaskDialog({
   const [taskName, setTaskName] = useState('');
   const [starting, setStarting] = useState(false);
   const [campaign, setCampaign] = useState(false);
+  const [opDate, setOpDate] = useState(today());
+  // تاريخ مرجعي لفحص التعارض: إعادة التركيب تُفحص بتاريخ العملية (قد يكون سابقاً)
+  const refDate = taskType === 'reinstallation' && opDate ? opDate : today();
 
   useEffect(() => {
     if (!open) {
@@ -253,19 +257,19 @@ export function EnhancedAddInstallationTaskDialog({
   const tornIds = useMemo(() => allBoardIds.filter(id => (statusesByBillboard[id] || []).some((s: any) => s.status_type === 'torn_ad')), [allBoardIds, statusesByBillboard]);
 
   const { data: currentContracts = [], isLoading: loadingCurrent, isSuccess: currentLoaded } = useQuery({
-    queryKey: ['task-dialog-current-contracts'], enabled: open,
+    queryKey: ['task-dialog-current-contracts', refDate], enabled: open,
     queryFn: async () => {
       const rows: any[] = [];
       for (let offset = 0; ; offset += 500) {
-        const { data, error } = await supabase.from('Contract').select('Contract_Number, "Contract Date", "End Date", billboard_ids, billboards_released, "Renewal Status"').gte('End Date', today()).order('Contract_Number').range(offset, offset + 499);
+        const { data, error } = await supabase.from('Contract').select('Contract_Number, "Contract Date", "End Date", billboard_ids, billboards_released, "Renewal Status"').gte('End Date', refDate).order('Contract_Number').range(offset, offset + 499);
         if (error) throw error; rows.push(...(data || [])); if (!data || data.length < 500) return rows;
       }
     },
   });
-  const conflicts = useMemo(() => blockedInstallationBillboards(currentContracts, contractIds, today()), [currentContracts, contractIds]);
+  const conflicts = useMemo(() => blockedInstallationBillboards(currentContracts, contractIds, refDate), [currentContracts, contractIds, refDate]);
   const eligible = (id: number) => currentLoaded && pausedLoaded && !loadingPaused && !pausedSet.has(id) && !conflicts.has(id);
   useEffect(() => { setAcceptInactive(false); }, [contractIds.join(',')]);
-  useEffect(() => { if (currentLoaded) setSelectedIds(ids => ids.filter(id => !conflicts.has(id) && !pausedSet.has(id))); }, [conflicts, pausedSet, currentLoaded]);
+  useEffect(() => { if (currentLoaded) setSelectedIds(ids => { const next = ids.filter(id => !conflicts.has(id) && !pausedSet.has(id)); return next.length === ids.length ? ids : next; }); }, [conflicts, pausedSet, currentLoaded]);
 
   // تحديد افتراضي عند تحميل لوحات عقد جديد فقط (لا يمسح اختيارات المستخدم)
   const seenBoards = useRef<Set<number>>(new Set());
@@ -309,7 +313,7 @@ export function EnhancedAddInstallationTaskDialog({
     }
     setAssignments([]);
   };
-  const toggleBoard = (id: number) => { if (!eligible(id)) { toast.error(conflicts.has(id) ? `اللوحة مرتبطة بعقد نشط آخر #${conflicts.get(id)}` : 'اللوحة موقوفة أو التحقق لم يكتمل'); return; } setSelectedIds(p => p.includes(id) ? p.filter(x => x !== id) : [...p, id]); };
+  const toggleBoard = (id: number) => { if (!eligible(id)) { const name = boards.find(b => Number(b.ID) === id)?.Billboard_Name || `#${id}`; toast.error(conflicts.has(id) ? `اللوحة «${name}» (رقم ${id}) مرتبطة بعقد نشط آخر #${conflicts.get(id)} — لا يمكن إضافتها حتى ينتهي ذلك العقد أو تُحرَّر منه` : `اللوحة «${name}» موقوفة أو التحقق لم يكتمل`); return; } setSelectedIds(p => p.includes(id) ? p.filter(x => x !== id) : [...p, id]); };
   const toggleMany = (requestedIds: number[]) => {
     const ids = requestedIds.filter(eligible);
     const all = ids.every(id => selectedIds.includes(id));
@@ -380,7 +384,11 @@ export function EnhancedAddInstallationTaskDialog({
     if (starting || isSubmitting) return;
     if (!currentLoaded || loadingCurrent || loadingPaused || selectedIds.some(id => !eligible(id))) { toast.error('انتظر التحقق من اللوحات، أو أزل اللوحات المرتبطة بعقود أخرى'); return; }
     const inactiveIds = selectedContracts.filter(contract => usedContractIds.includes(contract.Contract_Number) && isExpired(contract)).map(contract => contract.Contract_Number);
-    if (inactiveIds.length && (taskType !== 'reinstallation' || !acceptInactive)) { toast.error('راجع اختيار العقود غير النشطة وأكّد مراجعتها'); return; }
+    if (inactiveIds.length && taskType !== 'reinstallation') { toast.error('العقود غير النشطة مسموحة في إعادة التركيب فقط'); return; }
+    if (inactiveIds.length && !acceptInactive) {
+      if (!window.confirm(`تنبيه: العقود التالية غير نشطة (منتهية أو ملغاة): #${inactiveIds.join('، #')}\n\nسيتم إنشاء إعادة تركيب للوحاتها. اضغط «موافق» للمتابعة.`)) return;
+      setAcceptInactive(true);
+    }
     if (!selectedIds.length) { toast.error('اختر لوحة واحدة على الأقل'); return; }
     if (assignments.length && unassigned.length) { toast.error(`${unassigned.length} لوحة بدون فرقة: ${unassigned.slice(0, 5).map(b => b.Billboard_Name || b.ID).join('، ')}${unassigned.length > 5 ? '…' : ''} — القائمة أسفل قسم الفرق`); return; }
     if (!assignments.length) {
@@ -389,7 +397,7 @@ export function EnhancedAddInstallationTaskDialog({
     }
     if (campaign && (!campaignPlan.isSuccess || campaignPlan.isFetching)) { toast.error('انتظر اكتمال مراجعة أوجه الحملة'); return; }
     setStarting(true);
-    try { await onSubmit({ campaign, contractIds: usedContractIds, customerId, billboardIds: selectedIds, teamAssignments: assignments, task_name: taskName.trim() || autoName, acceptedInactiveContractIds: inactiveIds }); } finally { setStarting(false); }
+    try { await onSubmit({ campaign, contractIds: usedContractIds, customerId, billboardIds: selectedIds, teamAssignments: assignments, task_name: taskName.trim() || autoName, acceptedInactiveContractIds: inactiveIds, ...(taskType === 'reinstallation' && opDate && opDate !== today() ? { operationDate: opDate } : {}) }); } finally { setStarting(false); }
   };
 
   const campaignPlan = useQuery({
@@ -563,6 +571,16 @@ export function EnhancedAddInstallationTaskDialog({
                 </div>
 
                 <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-3">
+                  {!loadingBoardsView && boards.some(b => conflicts.has(Number(b.ID))) && (
+                    <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs">
+                      <p className="flex items-center gap-1.5 font-semibold text-destructive"><AlertTriangle className="h-4 w-4" />لوحات محجوبة لارتباطها بعقد نشط آخر ({boards.filter(b => conflicts.has(Number(b.ID))).length}) — لن تُضاف للمهمة:</p>
+                      <ul className="mt-1.5 space-y-0.5">
+                        {boards.filter(b => conflicts.has(Number(b.ID))).map(b => (
+                          <li key={b.ID}>• <b>{b.Billboard_Name || `#${b.ID}`}</b> <span className="text-muted-foreground">(رقم {b.ID}{b.City ? `، ${b.City}` : ''})</span> — في عقدك #{contractOf.get(Number(b.ID)) ?? '—'}، ومحجوزة بالعقد النشط <b>#{conflicts.get(Number(b.ID))}</b></li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                   {loadingBoardsView ? (
                     <p className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />جارٍ تحميل اللوحات...</p>
                   ) : visibleGroups.length === 0 ? (
@@ -678,6 +696,11 @@ export function EnhancedAddInstallationTaskDialog({
         {usedContractIds.length > 1 && <p className="mx-5 mb-2 rounded-lg border border-primary/30 bg-primary/10 p-2 text-xs font-bold text-primary">أمر عمل مستقل من {usedContractIds.length} عقود: #{usedContractIds.join('، #')}</p>}
         <footer className="flex flex-wrap items-center gap-3 border-t border-border px-5 py-3">
           <Input value={taskName} onChange={e => setTaskName(e.target.value)} placeholder={autoName || 'اسم المهمة (اختياري)'} className="h-10 min-w-[240px] flex-1 text-sm" aria-label="اسم المهمة" />
+          {taskType === 'reinstallation' && (
+            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">تاريخ العملية
+              <Input type="date" value={opDate} max={today()} onChange={e => setOpDate(e.target.value || today())} className="h-10 w-40 text-sm tabular-nums" aria-label="تاريخ العملية" />
+            </label>
+          )}
           <span className="text-xs text-muted-foreground">
             <b className="text-foreground">{selectedIds.length}</b> لوحة{usedContractIds.length > 1 && <> من <b className="text-orange-500">{usedContractIds.length} عقود</b> (أمر عمل)</>}
           </span>

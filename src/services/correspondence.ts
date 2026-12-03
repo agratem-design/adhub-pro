@@ -46,6 +46,8 @@ export interface LetterheadCompany {
   is_default: boolean;
 }
 
+export type LetterCategory = 'letter' | 'proposal' | 'contract';
+
 export interface Letter {
   id?: string;
   company_id: string;
@@ -62,6 +64,8 @@ export interface Letter {
   with_signature?: boolean;
   /** letter = مراسلة، report = تقرير دوري */
   kind?: 'letter' | 'report';
+  /** تصنيف المراسلة في الواجهة: خطاب رسمي / عرض أو اتفاقية / عقد */
+  category?: LetterCategory;
   report_period?: string | null;
   period_start?: string | null;
   period_end?: string | null;
@@ -175,12 +179,23 @@ export async function saveCompany(c: Partial<LetterheadCompany>): Promise<Letter
   return { ...data, ...extras, _warning: warning || templateWarning };
 }
 
+const CATEGORY_KEY = 'letter_category:';
+const isValidCategory = (v: unknown): v is LetterCategory => v === 'letter' || v === 'proposal' || v === 'contract';
+
 export async function loadLetters(companyId?: string | null): Promise<Letter[]> {
   let q = (supabase as any).from('letters').select('*').order('letter_date', { ascending: false }).order('created_at', { ascending: false }).limit(500);
   if (companyId) q = q.eq('company_id', companyId);
   const { data, error } = await q;
   if (error) throw new Error(isMissing(error) ? MISSING_TABLES_MESSAGE : error.message);
-  return data || [];
+  const categories = new Map<string, LetterCategory>();
+  try {
+    const { data: rows } = await (supabase as any).from('system_settings').select('setting_key, setting_value').like('setting_key', `${CATEGORY_KEY}%`);
+    for (const r of rows || []) {
+      const cat = String(r.setting_value || '').trim();
+      if (isValidCategory(cat)) categories.set(String(r.setting_key).slice(CATEGORY_KEY.length), cat);
+    }
+  } catch { /* يتعرف التصنيف تلقائياً من النص عند تعذر قراءة الإعدادات */ }
+  return (data || []).map((l: any) => ({ ...l, category: categories.get(l.id) || detectLetterCategory(l) }));
 }
 
 /**
@@ -196,14 +211,24 @@ export const displayReference = (ref: string | null | undefined) => (hasNoRefere
 export async function saveLetter(l: Letter): Promise<Letter> {
   const ref = l.reference_number.trim();
   if (!ref) throw new Error('الرقم الإشاري مطلوب — اكتب رقماً أو فعّل «بدون رقم إشاري»');
-  const payload: Record<string, any> = { ...l, reference_number: ref, updated_at: new Date().toISOString() };
+  const { category, ...rest } = l;
+  const payload: Record<string, any> = { ...rest, reference_number: ref, updated_at: new Date().toISOString() };
   delete payload.created_at;
   const { data, error } = await upsert('letters', payload, l.id, STAMP_LETTER_COLS);
   if (error) {
     if (String(error.message).includes('letters_company_reference_unique')) throw new Error(`الرقم الإشاري ${ref} مستخدم سابقاً لهذه الشركة`);
     throw new Error(error.message);
   }
-  return { with_stamp: l.with_stamp, with_signature: l.with_signature, kind: l.kind, report_period: l.report_period, period_start: l.period_start, period_end: l.period_end, ...data };
+  const resolvedCategory: LetterCategory = isValidCategory(category) ? category : detectLetterCategory(l);
+  if (data?.id && (l.kind || 'letter') !== 'report') {
+    try {
+      await (supabase as any).from('system_settings').upsert(
+        { setting_key: CATEGORY_KEY + data.id, setting_value: resolvedCategory },
+        { onConflict: 'setting_key' }
+      );
+    } catch { /* غير حرج إذا تعذر حفظ التصنيف في system_settings */ }
+  }
+  return { with_stamp: l.with_stamp, with_signature: l.with_signature, kind: l.kind, report_period: l.report_period, period_start: l.period_start, period_end: l.period_end, ...data, category: resolvedCategory };
 }
 
 export async function deleteLetter(id: string) {
@@ -394,6 +419,8 @@ export interface PastedLetterParts {
   signer_title?: string;
   /** yyyy-mm-dd من سطر «التاريخ:» */
   letter_date?: string;
+  /** تصنيف تلقائي للمستند الملصوق */
+  category?: LetterCategory;
 }
 
 /** بعد normAr (الهمزات ← ا، بدون تنوين) */
@@ -410,7 +437,7 @@ export const SIGNATURES_CLOSE = ':::';
 export const SIGNATURES_SEP = '+++';
 /** سطر فاصل بين الأطراف: «+++» أو «||» القديم أو بقايا جدول حوّله المحرر */
 const isSigSep = (l: string) => l === SIGNATURES_SEP || /^\|/.test(l);
-/** يقسم أسطر كتلة التوقيعات إلى أعمدة: عند الفاصل، أو عند كل سطر يبدأ بـ «الطرف …» */
+/** يقسم أسطر كتلة التوقيعات إلى أعمدة: عند الفاصل، أو عند كل سطر يبدأ بـ «الطرف …» أو «عن …» */
 function splitSignatureColumns(lines: string[]): string[][] {
   const cols: string[][] = [];
   let cur: string[] = [];
@@ -419,17 +446,83 @@ function splitSignatureColumns(lines: string[]): string[][] {
     const l = raw.trim();
     if (!l) continue;
     if (isSigSep(l)) { push(); continue; }
-    if (/^(\*\*)?\s*الطرف\s/.test(l) && cur.length) push();
+    const p = plainLine(l);
+    if (cur.length && isSignaturePartyLine(p) && (!isSignatureField(p) || /^الطرف/.test(p))) push();
     cur.push(l);
   }
   push();
   return cols;
 }
-/** هل المتن عقد (فيه عنوان «# عقد …» أو كتلة توقيعات الأطراف) */
+/** سطر يبدأ خانة طرف في التوقيعات: «الطرف الأول»، «الطرف الثاني – المستأجر»، «عن شركة …»، «عن بلدية …»، «الجهة …» */
+export const isSignaturePartyLine = (p: string) => p.length <= 80 && /^(الطرف\s+\S+|عن\s+(?!ها[:：])\S+|الجهة\s+\S+|المؤجر|المستأجر|ممثل\s+\S+)/.test(p)
+  && !/[:：]\s*\S.{30,}$/.test(p);
+const isSignatureField = (p: string) => /^[^:：]{2,25}[:：]/.test(p);
+/** كتلة توقيعات من مجموعات الأطراف (أول سطر في كل مجموعة عنوان الطرف) */
+export function signatureBlock(groups: string[][]): string {
+  return [SIGNATURES_OPEN, ...groups.map(g => g.join('\n')).join(`\n${SIGNATURES_SEP}\n`).split('\n'), SIGNATURES_CLOSE].join('\n');
+}
+/** أسطر محددة ← مجموعات أطراف (تبدأ مجموعة جديدة عند كل «الطرف …/عن …») */
+export function signatureGroups(lines: string[]): string[][] {
+  const groups: string[][] = [];
+  for (const l of lines) {
+    const p = plainLine(l);
+    if (!p || p === SIGNATURES_OPEN || p === SIGNATURES_CLOSE || p === SIGNATURES_SEP) continue;
+    // «الطرف الأول: شركة …» عنوان طرف، أما «عن: …» ونحوها فحقل
+    const party = isSignaturePartyLine(p) && (!isSignatureField(p) || /^الطرف/.test(p));
+    if (party || !groups.length) groups.push([`**${p}**`]);
+    else groups[groups.length - 1].push(p.replace(/\s*[.…_]{3,}\s*$/, '').trim());
+  }
+  return groups;
+}
+/**
+ * ذيل توقيعات الأطراف في نص ملصوق: يبدأ بسطر «الطرف …/عن …/المؤجر…»، وكل ما بعده
+ * عناوين أطراف أو حقول «الاسم: ……» أو أسطر قصيرة (اسم الجهة)، وفيه حقلان على الأقل.
+ */
+export function findSignatureSection(lines: string[], from = 0, to = lines.length): { start: number; block: string } | null {
+  for (let k = from; k < to; k++) {
+    const p = plainLine(lines[k]);
+    if (!p || !isSignaturePartyLine(p)) continue;
+    const rest = lines.slice(k + 1, to).map(plainLine).filter(Boolean);
+    const ok = rest.every(x => isSignaturePartyLine(x) || isSignatureField(x) || (x.length <= 70 && !/[.。]$/.test(x)));
+    if (ok && rest.filter(isSignatureField).length >= 2) return { start: k, block: signatureBlock(signatureGroups(lines.slice(k, to))) };
+  }
+  return null;
+}
+
+/** هل المتن يحتوي كتلة توقيعات أطراف (:::توقيعات) */
+export const hasSignaturesBlock = (body: string | null | undefined) =>
+  String(body || '').split('\n').some(l => l.trim() === SIGNATURES_OPEN);
+
+/** هل المتن عقد (فيه عنوان «# عقد …» أو كتلة توقيعات عقد) */
 export const isContractBody = (body: string | null | undefined) => {
   const s = String(body || '');
-  return s.split('\n').some(l => l.trim() === SIGNATURES_OPEN) || /^\s*#\s+عقد\s/.test(s);
+  if (/^\s*#\s+عقد\s/.test(s)) return true;
+  if (!hasSignaturesBlock(s)) return false;
+  const hasContractSignals = /(^|\n)\s*(#{1,6}\s+)?(\*\*)?(البند|المادة)\s+(الأول|الثاني|الثالث|1|2)|الطرف\s+(الأول|الثاني)/.test(s);
+  const hasProposalTitle = /^\s*#\s*(عرض|مقترح|مذكرة|دراسة|برنامج)(?:\s|$)/.test(s);
+  return hasContractSignals && !hasProposalTitle;
 };
+
+/** هل المراسلة عرض فني/مالي أو مقترح تعاون أو اتفاقية */
+export const isProposalBody = (body: string | null | undefined, subject?: string | null) => {
+  const b = String(body || '');
+  const sub = String(subject || '').trim();
+  if (isContractBody(b)) return false;
+  const titleLine = (b.trim().match(/^#\s+(.+)/)?.[1] || '').replace(/\*\*/g, '').trim();
+  const proposalStartRe = /^(عرض|مقترح|مذكرة|اتفاقية|دراسة|برنامج)(\s|$)/;
+  if (proposalStartRe.test(titleLine) || proposalStartRe.test(sub)) return true;
+  if (/(عرض\s+(مقدم|مقدّم|أسعار|فني|تعاون)|البيانات\s+والتكاليف|بنود\s+وآلية\s+التعاون|الاعتماد\s+والتوقيع)/.test(`${sub}\n${b}`)) return true;
+  if (hasSignaturesBlock(b)) return true;
+  return false;
+};
+
+/** استنتاج تصنيف المراسلة (خطاب رسمي / عرض أو اتفاقية / عقد) */
+export function detectLetterCategory(l: Pick<Letter, 'subject' | 'body' | 'category'>): LetterCategory {
+  if (isValidCategory(l.category)) return l.category;
+  if (isContractBody(l.body) || /^\s*(#\s+)?عقد\s/.test(String(l.subject || '').trim())) return 'contract';
+  if (isProposalBody(l.body, l.subject)) return 'proposal';
+  return 'letter';
+}
 
 /**
  * عقد منسوخ (مثل «# عقد إيجار…» ثم «البند الأول…» ثم توقيع الطرفين) ← حقول مراسلة بتنسيق العقد:
@@ -448,23 +541,9 @@ export function splitPastedContract(markup: string): PastedLetterParts | null {
 
   let end = lines.length;
   while (end > firstAt && !plainLine(lines[end - 1])) end--;
-  // ذيل التوقيعات: أول «الطرف الأول …» بعد آخر بند، يليه حقول «الاسم: ……» ونحوها
-  const lastClause = lines.reduce((at, l, k) => (/^(البند|المادة)\s/.test(plainLine(l)) ? k : at), firstAt);
-  // يقبل «الطرف الأول» وحدها أو «الطرف الأول – المؤجر» أو «الطرف الأول: …»
-  const sigAt = lines.findIndex((l, k) => k > lastClause && /^الطرف\s+\S+(\s*[–\-—:(]|\s*$)/.test(plainLine(l)) && plainLine(l).length <= 80
-    && lines.slice(k + 1, end).some(x => /^[^:：]{2,25}[:：]/.test(plainLine(x))));
-  let signatures = '';
-  if (sigAt > 0) {
-    const groups: string[][] = [];
-    for (const l of lines.slice(sigAt, end)) {
-      const p = plainLine(l);
-      if (!p) continue;
-      if (/^الطرف\s/.test(p) || !groups.length) groups.push([`**${p}**`]);
-      else groups[groups.length - 1].push(p.replace(/\s*[.…_]{3,}\s*$/, '').trim());
-    }
-    signatures = [SIGNATURES_OPEN, ...groups.map(g => g.join('\n')).join(`\n${SIGNATURES_SEP}\n`).split('\n'), SIGNATURES_CLOSE].join('\n');
-    end = sigAt;
-  }
+  const sig = findSignatureSection(lines, firstAt + 1, end);
+  const signatures = sig?.block || '';
+  if (sig) end = sig.start;
 
   const body = lines.slice(firstAt + 1, end).map(l => {
     const t = l.trim();
@@ -474,15 +553,15 @@ export function splitPastedContract(markup: string): PastedLetterParts | null {
     return t;
   }).join('\n').replace(/\n{3,}/g, '\n\n').trim();
   return {
-    subject: title, recipient: '', greeting: '', closing: '', signer_name: '', signer_title: '',
+    subject: title, recipient: '', greeting: '', closing: '', signer_name: '', signer_title: '', category: 'contract',
     body: [`# ${title}`, body, signatures].filter(Boolean).join('\n\n'),
   };
 }
 
 /**
  * تقسيم مراسلة كاملة منسوخة (من ChatGPT وغيره) إلى حقولها:
- * اسم الشركة يُحذف، «إلى…» ← الموجَّه إليه، «الموضوع:» ← الموضوع، «تحية…» ← التحية،
- * «وتفضلوا…» ← الختام، وما بعده (عدا اسم الشركة) ← صفة الموقِّع، و«أولاً/ثانياً…» تصبح عناوين.
+ * يحفظ عنوان المستند (# عرض …)، «إلى…» ← الموجَّه إليه، «الموضوع:» ← الموضوع، «تحية…» ← التحية،
+ * «وتفضلوا…» ← الختام، وتوقيعات الأطراف في الذيل ← كتلة توقيعات، مع الحفاظ على مستويات العناوين وتداخل القوائم.
  * يعيد null إن لم يكن النص مراسلة.
  */
 export function splitPastedLetter(markup: string, companyNames: string[] = []): PastedLetterParts | null {
@@ -496,13 +575,21 @@ export function splitPastedLetter(markup: string, companyNames: string[] = []): 
   const reGreeting = /^(تحية|السلام عليكم|بعد التحية)/;
   const reClosing = /^(و?تفضلوا|و?تقبلوا|مع (خالص|فائق)|وشكرا|شاكرين|والسلام عليكم|ودمتم)/;
   const reMeta = /^(التاريخ|الرقم الإشاري|الرقم الاشاري|الإشاري|المرجع|الرقم)\s*[:：]/;
+  const reDocBanner = /^(عرض|مقترح|مذكرة|اتفاقية|دراسة|برنامج|تقرير|بيان|قرار|إعلان|اعلان)(?:\s|$)/;
   const parts: PastedLetterParts = { body: '' };
+  let docTitle = '';
 
   // الرأس: من الأعلى حتى أول سطر من متن المراسلة
   let i = 0;
   for (; i < lines.length; i++) {
+    const rawTrim = lines[i].trim();
     const p = plainLine(lines[i]);
     if (!p) continue;
+    // عنوان مستند H1 أعلى العرض/المقترح (# عرض مقدّم من شركة...) يُحفظ ولا يُحذف كاسم شركة مكرر
+    if (/^#\s+/.test(rawTrim) && !docTitle && !parts.recipient && !parts.subject && !parts.greeting) {
+      if (!isCompany(p) || reDocBanner.test(p)) docTitle = p;
+      continue;
+    }
     if (reSubject.test(p) && !parts.subject) { parts.subject = p.replace(reSubject, '').trim(); continue; }
     if (reGreeting.test(p) && !parts.greeting) { parts.greeting = p; continue; }
     if (reMeta.test(p)) {
@@ -518,6 +605,9 @@ export function splitPastedLetter(markup: string, companyNames: string[] = []): 
   // الذيل: آخر سطر ختام قريب من النهاية
   let end = lines.length;
   while (end > i && !plainLine(lines[end - 1])) end--;
+  // توقيعات الأطراف في الذيل («عن شركة …/عن بلدية …» أو «الطرف الأول/الثاني») ← كتلة توقيعات
+  const sig = findSignatureSection(lines, i, end);
+  if (sig) { end = sig.start; while (end > i && !plainLine(lines[end - 1])) end--; }
   let closeAt = -1;
   for (let k = end - 1, seen = 0; k >= i && seen < 16; k--) {
     const p = plainLine(lines[k]);
@@ -528,7 +618,7 @@ export function splitPastedLetter(markup: string, companyNames: string[] = []): 
   let attachments = '';
   if (closeAt >= 0) {
     parts.closing = plainLine(lines[closeAt]);
-    const after = lines.slice(closeAt + 1);
+    const after = lines.slice(closeAt + 1, end);
     // «المرفقات:» وما بعدها قائمة مرفقات (تُلحق بآخر المتن)
     const attAt = after.findIndex(l => /^(ال)?مرفقات\s*[:：]?$/.test(plainLine(l)));
     if (attAt >= 0) {
@@ -544,37 +634,69 @@ export function splitPastedLetter(markup: string, companyNames: string[] = []): 
     end = closeAt;
   }
 
-  if (!parts.subject && !parts.greeting && !parts.closing && !parts.recipient) return null;
+  if (!parts.subject && !parts.greeting && !parts.closing && !parts.recipient && !(docTitle && sig)) return null;
+  if (sig) {
+    parts.signer_name = '';
+    parts.signer_title = '';
+    if (closeAt < 0) parts.closing = '';
+  }
 
-  // المتن: الأسطر الغامقة بالكامل وأسطر «أولاً:…» تصبح عناوين
+  // المتن: الحفاظ على مستويات #/##/### وتداخل القوائم، وتمييز العناوين دون تحويل البنود أو الإجماليات لعناوين
   const reOrdinal = new RegExp(`^(${ORDINALS})\\s*[:：\\-–.]`);
-  parts.body = lines.slice(i, end).map(l => {
+  const bodyLines = lines.slice(i, end).map(l => {
+    const indent = l.match(/^(\s*)/)?.[1].replace(/\t/g, '  ') || '';
     const t = l.trim();
     if (!t) return '';
     const p = plainLine(t);
-    // سطر غامق ينتهي بنقطة (مثل «**إجمالي …: 17 لوحة.**») يبقى غامقاً لا عنواناً
-    const fullBold = (/^\*\*[^*]+\*\*[:：]?$/.test(t) && !/[.。]\s*\*\*$/.test(t)) || /^#{1,6}\s/.test(t);
-    if (p.length <= 120 && (fullBold || reOrdinal.test(normAr(p)))) return `## ${p}`;
+    const hMatch = t.match(/^(#{1,4})\s+/);
+    if (hMatch) return `${hMatch[1]} ${p}`;
+    if (/^([-•*]|[0-9٠-٩]{1,2}[.)])\s+/.test(t)) return `${indent.length >= 2 ? '   ' : ''}${t}`;
+    const isNumberedBold = /^\*\*\s*[0-9٠-٩]{1,2}[.)-]\s+/.test(t);
+    const isKeyValueBold = /^\*\*[^*:：]{2,40}[:：]\s*\S/.test(t);
+    const fullBold = /^\*\*[^*]+\*\*[:：]?$/.test(t) && !/[.。]\s*\*\*$/.test(t) && !isNumberedBold && !isKeyValueBold;
+    if (p.length <= 90 && (reOrdinal.test(normAr(p)) || fullBold)) return `## ${p}`;
     return t;
-  }).join('\n').concat(attachments ? `\n\n${attachments}` : '').replace(/\n{3,}/g, '\n\n').trim();
+  });
+  const merged = [...(docTitle ? [`# ${docTitle}`, ''] : []), ...bodyLines];
+  parts.body = merged.join('\n').concat(attachments ? `\n\n${attachments}` : '', sig ? `\n\n${sig.block}` : '').replace(/\n{3,}/g, '\n\n').trim();
+  parts.category = isProposalBody(parts.body, parts.subject) ? 'proposal' : 'letter';
   return parts;
 }
 
-/** تحويل HTML المنسوخ (ChatGPT / إكسل / Word / Google Sheets) إلى التنسيق المبسّط مع الحفاظ على الجداول */
+/** تحويل HTML المنسوخ (ChatGPT / إكسل / Word / Google Sheets) إلى التنسيق المبسّط مع الحفاظ على العناوين والقوائم المتداخلة والجداول */
 export function htmlToMarkup(html: string): string {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   doc.querySelectorAll('style,script,meta,title,link').forEach(e => e.remove());
   const out: string[] = [];
   const inline = (n: Node): string => {
-    if (n.nodeType === 3) return (n.textContent || '').replace(/ /g, ' ').replace(/\s+/g, ' ');
+    if (n.nodeType === 3) return (n.textContent || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ');
     if (n.nodeType !== 1) return '';
     const el = n as HTMLElement;
     if (el.tagName === 'BR') return '\n';
     const inner = Array.from(el.childNodes).map(inline).join('');
-    return /^(B|STRONG)$/.test(el.tagName) && inner.trim() ? `**${inner.trim()}**` : inner;
+    if (/^(B|STRONG)$/.test(el.tagName) && inner.trim()) return `**${inner.trim()}**`;
+    if (/^(I|EM)$/.test(el.tagName) && inner.trim()) return `*${inner.trim()}*`;
+    return inner;
   };
   const oneLine = (el: Element) => inline(el).replace(/\s*\n\s*/g, ' ').trim();
   const cellText = (el: Element) => oneLine(el).replace(/\*\*/g, '').replace(/\|/g, '/');
+  const walkList = (listEl: Element, ordered: boolean, depth = 0) => {
+    let idx = Math.max(1, Number(listEl.getAttribute('start') || 1) || 1);
+    const pad = depth > 0 ? '   '.repeat(depth) : '';
+    Array.from(listEl.children).filter(c => c.tagName === 'LI').forEach(li => {
+      const nested: Element[] = [];
+      let text = '';
+      li.childNodes.forEach(ch => {
+        if (ch.nodeType === 1 && /^(UL|OL)$/.test((ch as Element).tagName)) nested.push(ch as Element);
+        else text += inline(ch);
+      });
+      const clean = text.replace(/\s*\n\s*/g, ' ').trim();
+      if (clean) out.push(`${pad}${ordered ? `${idx++}.` : '-'} ${clean}`);
+      else if (ordered) idx++;
+      nested.forEach(nl => walkList(nl, nl.tagName === 'OL', depth + 1));
+    });
+    if (depth === 0) out.push('');
+  };
   const BLOCK = /^(P|DIV|H[1-6]|UL|OL|TABLE|BLOCKQUOTE|PRE|SECTION|ARTICLE|HEADER|FOOTER|MAIN|HR|GOOGLE-SHEETS-HTML-ORIGIN)$/;
   const walk = (parent: Node) => {
     let buf = '';
@@ -589,10 +711,15 @@ export function htmlToMarkup(html: string): string {
           .map(tr => Array.from(tr.children).filter(c => /^T[HD]$/.test(c.tagName)).map(cellText)).filter(r => r.some(Boolean));
         const cols = Math.max(0, ...rows.map(r => r.length));
         if (rows.length) out.push(...rows.map(r => `| ${Array.from({ length: cols }, (_, i) => r[i] || '').join(' | ')} |`), '');
-      } else if (/^H[1-6]$/.test(tag)) { const t = oneLine(el); if (t) out.push(`## ${t}`, ''); }
-      else if (tag === 'UL' || tag === 'OL') {
-        Array.from(el.children).filter(c => c.tagName === 'LI').forEach(li => { const t = oneLine(li); if (t) out.push(`- ${t}`); });
-        out.push('');
+      } else if (/^H([1-6])$/.test(tag)) {
+        const lvl = Math.min(4, Number(tag[1]));
+        const t = oneLine(el).replace(/\*\*/g, '');
+        if (t) out.push(`${'#'.repeat(lvl)} ${t}`, '');
+      } else if (tag === 'UL' || tag === 'OL') {
+        walkList(el, tag === 'OL', 0);
+      } else if (tag === 'BLOCKQUOTE') {
+        const t = oneLine(el);
+        if (t) out.push(`> ${t}`, '');
       } else if (tag !== 'HR') walk(el);
     });
     flush();
@@ -639,40 +766,94 @@ export function serializeImageLine(img: { url: string; caption?: string; width?:
   return `![${cap}${meta}](${String(img.url || '').trim().replace(/\)/g, '%29')})`;
 }
 
-/** تحويل النص المبسّط إلى كتل HTML (عناوين/فقرات/قوائم/جداول/صور) */
-export function renderMarkup(text: string, origin = '', sign: { stamp?: string; signature?: string } = {}): string {
+/** تحويل النص المبسّط إلى كتل HTML (عناوين/فقرات/قوائم/اقتباس/جداول/صور/توقيعات) */
+export function renderMarkup(text: string, origin = '', sign: { stamp?: string; signature?: string; companyName?: string } = {}): string {
   const lines = String(text || '').replace(/\r/g, '').split('\n');
   const out: string[] = [];
-  let para: string[] = [], list: string[] = [], olist: string[] = [], table: string[][] = [];
+  let para: string[] = [], quote: string[] = [], list: string[] = [], olist: string[] = [], table: string[][] = [];
+  let listSub = false;
+  /** رقم أول بند في القائمة المرقّمة الحالية (حتى لا يعود الترقيم إلى 1 بعد نقاط فرعية) */
+  let olStart = 1;
   let sigs: string[] | null = null;
   let bid = 0;
   /** خانة فارغة للتعبئة اليدوية بدل سلسلة النقاط «……» */
   const fills = (html: string) => html.replace(/[.…_]{5,}/g, m => `<span class="fill" style="min-width:${Math.min(18, Math.max(3, m.length * 0.3)).toFixed(1)}em"></span>`);
-  /** نص مع خط الأرقام وتغميق «**نص**» */
-  const fmt = (s: string) => fills(nums(esc(s))).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+  /** نص مع خط الأرقام وتغميق «**نص**» وإمالة «*نص*» */
+  const fmt = (s: string) => fills(nums(esc(s)))
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^\w*])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\*)/g, '$1<em>$2</em>');
   const cell = (c: string) => fmt(c.trim());
-  const flushPara = () => { if (para.length) { out.push(`<p data-bid="b${bid++}">${para.map(l => fmt(l.trim())).join('<br/>')}</p>`); para = []; } };
-  const flushList = () => {
-    if (list.length) { out.push(`<ul data-bid="b${bid++}">${list.map(l => `<li>${fmt(l)}</li>`).join('')}</ul>`); list = []; }
-    if (olist.length) { out.push(`<ol data-bid="b${bid++}">${olist.map(l => `<li>${fmt(l)}</li>`).join('')}</ol>`); olist = []; }
+  const flushPara = () => {
+    if (!para.length) return;
+    if (para.length === 1) {
+      const single = para[0].trim();
+      const plain = plainLine(single);
+      if (/^\*\*[^*]+\*\*[:：.]?$/.test(single)) {
+        if (/^(إجمالي|اجمالي|الإجمالي|المجموع)(?:\s|[:：]|$)/.test(plain)) {
+          out.push(`<p class="callout-total" data-bid="b${bid++}">${fmt(single)}</p>`);
+          para = []; return;
+        }
+        if (/^[0-9٠-٩]{1,2}[.)\-]\s+/.test(plain)) {
+          out.push(`<p class="item-head" data-bid="b${bid++}">${fmt(single)}</p>`);
+          para = []; return;
+        }
+        if (/^[^:：]{2,35}[:：]\s*\S/.test(plain)) {
+          out.push(`<p class="meta-badge" data-bid="b${bid++}">${fmt(single)}</p>`);
+          para = []; return;
+        }
+      }
+    }
+    out.push(`<p data-bid="b${bid++}">${para.map(l => fmt(l.trim())).join('<br/>')}</p>`);
+    para = [];
   };
-  /** توقيعات الأطراف جنباً إلى جنب؛ ختم الشركة وتوقيعها في خانة الطرف الأول */
+  const flushQuote = () => {
+    if (!quote.length) return;
+    out.push(`<blockquote class="note-box" data-bid="b${bid++}">${quote.map(l => fmt(l)).join('<br/>')}</blockquote>`);
+    quote = [];
+  };
+  const flushList = () => {
+    if (list.length) { out.push(`<ul${listSub ? ' class="sub-list"' : ''} data-bid="b${bid++}">${list.map(l => `<li>${fmt(l)}</li>`).join('')}</ul>`); list = []; listSub = false; }
+    if (olist.length) { out.push(`<ol data-bid="b${bid++}"${olStart > 1 ? ` start="${olStart}"` : ''}>${olist.map(l => `<li>${fmt(l)}</li>`).join('')}</ol>`); olist = []; }
+  };
+  /** توقيعات الأطراف جنباً إلى جنب؛ ختم الشركة وتوقيعها في خانة الشركة (أو الطرف الأول) */
   const flushSigs = () => {
     if (!sigs) return;
     const cols = splitSignatureColumns(sigs);
+    const cname = sign.companyName ? normAr(sign.companyName) : '';
+    const matchedCol = cname ? cols.findIndex(c => c.some(l => normAr(plainLine(l)).includes(cname))) : -1;
+    const companyCol = matchedCol >= 0 ? matchedCol : 0;
     const col = (c: string[], k: number) => {
-      const imgs = k === 0 && (sign.stamp || sign.signature)
-        ? `<span class="sig-imgs">${sign.stamp ? `<img class="stamp" src="${esc(sign.stamp)}" alt=""/>` : ''}${sign.signature ? `<img class="sig-img" src="${esc(sign.signature)}" alt=""/>` : ''}</span>` : '';
       const fields = c.map(l => l.match(/^([^:：]{2,25})[:：]\s*(.*)$/));
-      // الختم والتوقيع يُثبَّتان على سطر «التوقيع/الختم» (أو آخر حقل) فلا يتحركان مع تعديل باقي النص
-      let anchor = -1;
-      fields.forEach((f, i) => { if (f && /توقيع|ختم/.test(f[1])) anchor = i; });
-      if (anchor < 0) fields.forEach((f, i) => { if (f) anchor = i; });
+      let sigAnchor = -1, stampAnchor = -1, lastField = -1;
+      fields.forEach((f, i) => {
+        if (!f) return;
+        lastField = i;
+        if (/توقيع/.test(f[1])) sigAnchor = i;
+        if (/ختم/.test(f[1])) stampAnchor = i;
+      });
+      const combinedAnchor = sigAnchor === stampAnchor ? sigAnchor : (stampAnchor < 0 ? sigAnchor : sigAnchor < 0 ? stampAnchor : -1);
+      const fallbackAnchor = combinedAnchor >= 0 ? combinedAnchor : lastField;
+      const separate = sigAnchor >= 0 && stampAnchor >= 0 && sigAnchor !== stampAnchor;
+      const stampTag = sign.stamp ? `<img class="stamp" src="${esc(sign.stamp)}" alt=""/>` : '';
+      const sigTag = sign.signature ? `<img class="sig-img" src="${esc(sign.signature)}" alt=""/>` : '';
+      const hasMarks = k === companyCol && (sign.stamp || sign.signature);
+      const imgsForRow = (i: number) => {
+        if (!hasMarks) return '';
+        if (separate) {
+          if (i === stampAnchor && stampTag) return `<span class="sig-imgs">${stampTag}</span>`;
+          if (i === sigAnchor && sigTag) return `<span class="sig-imgs sig-only">${sigTag}</span>`;
+          return '';
+        }
+        return i === fallbackAnchor ? `<span class="sig-imgs">${stampTag}${sigTag}</span>` : '';
+      };
       const rows = c.map((l, i) => {
         const f = fields[i];
-        return f ? `<div class="sig-field"><span>${fmt(f[1])}:</span><span class="sig-val">${f[2] ? fmt(f[2]) : ''}${i === anchor ? imgs : ''}</span></div>` : `<div class="sig-head">${fmt(l)}</div>`;
+        if (!f) return `<div class="sig-head">${fmt(l)}</div>`;
+        const cleanVal = /^[.…_–\s-]{3,}$/.test(f[2].trim()) ? '' : f[2].trim();
+        return `<div class="sig-field"><span>${fmt(f[1])}:</span><span class="sig-val">${cleanVal ? fmt(cleanVal) : ''}${imgsForRow(i)}</span></div>`;
       }).join('');
-      return `<div class="sig-col">${rows}${anchor < 0 ? imgs : ''}</div>`;
+      const colFallback = hasMarks && lastField < 0 ? `<span class="sig-imgs">${stampTag}${sigTag}</span>` : '';
+      return `<div class="sig-col">${rows}${colFallback}</div>`;
     };
     if (cols.length) out.push(`<div class="sigs" data-bid="b${bid++}" style="--sig-cols:${cols.length}">${cols.map(col).join('')}</div>`);
     sigs = null;
@@ -684,9 +865,10 @@ export function renderMarkup(text: string, origin = '', sign: { stamp?: string; 
     out.push(`<table data-bid="b${bid++}"><thead><tr>${head.map(c => `<th>${cell(c)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr${r.slice(0, 2).some(c => isTotalLabel(c || '')) ? ' class="total"' : ''}>${r.map(td).join('')}</tr>`).join('')}</tbody></table>`);
     table = [];
   };
-  const flush = () => { flushPara(); flushList(); flushTable(); };
+  const flush = () => { flushPara(); flushQuote(); flushList(); flushTable(); };
   for (const raw of lines) {
     const l = raw.trimEnd();
+    const indent = raw.match(/^(\s*)/)?.[1].replace(/\t/g, '  ').length || 0;
     const t = l.trim();
     if (sigs) { if (t === SIGNATURES_CLOSE) flushSigs(); else sigs.push(t); continue; }
     if (t === SIGNATURES_OPEN) { flush(); sigs = []; continue; }
@@ -700,18 +882,33 @@ export function renderMarkup(text: string, origin = '', sign: { stamp?: string; 
     }
     // فواصل Markdown (--- / ***) وأسوار الكود لا تُطبع
     if (/^(-{3,}|\*{3,}|_{3,}|```.*)$/.test(t)) { flush(); continue; }
-    // «# عنوان» = عنوان المستند في الوسط (مثل «عقد إيجار…»)، و«## …» عناوين الأقسام والبنود
+    // اقتباس / ملاحظة فنية (> نص)
+    if (/^>\s*/.test(t)) { flushPara(); flushList(); flushTable(); quote.push(t.replace(/^>\s*/, '')); continue; }
+    // «# عنوان» = عنوان المستند في الوسط، «## …» عناوين الأقسام، «### …» عناوين فرعية
     if (/^#\s+/.test(t)) { flush(); out.push(`<h2 class="doc-title" data-bid="b${bid++}">${fmt(t.replace(/^#\s+/, '').replace(/\*\*/g, ''))}</h2>`); continue; }
-    if (/^#{2,6}\s+/.test(t)) { flush(); out.push(`<h3 data-bid="b${bid++}">${fmt(t.replace(/^#{1,6}\s+/, '').replace(/\*\*/g, ''))}</h3>`); continue; }
-    if (/^[-•*]\s+/.test(t)) { flushPara(); flushTable(); if (olist.length) flushList(); list.push(t.replace(/^[-•*]\s+/, '')); continue; }
-    if (/^[0-9٠-٩]{1,2}[.)]\s+/.test(t)) { flushPara(); flushTable(); if (list.length) flushList(); olist.push(t.replace(/^[0-9٠-٩]{1,2}[.)]\s+/, '')); continue; }
+    if (/^##\s+/.test(t)) { flush(); out.push(`<h3 data-bid="b${bid++}">${fmt(t.replace(/^##\s+/, '').replace(/\*\*/g, ''))}</h3>`); continue; }
+    if (/^###\s+/.test(t)) { flush(); out.push(`<h4 data-bid="b${bid++}">${fmt(t.replace(/^###\s+/, '').replace(/\*\*/g, ''))}</h4>`); continue; }
+    if (/^#{4,6}\s+/.test(t)) { flush(); out.push(`<h5 data-bid="b${bid++}">${fmt(t.replace(/^#{4,6}\s+/, '').replace(/\*\*/g, ''))}</h5>`); continue; }
+    if (/^[-•*]\s+/.test(t)) {
+      flushPara(); flushQuote(); flushTable();
+      const sub = indent >= 2;
+      if (olist.length || (list.length && listSub !== sub)) flushList();
+      listSub = sub;
+      list.push(t.replace(/^[-•*]\s+/, ''));
+      continue;
+    }
+    if (/^[0-9٠-٩]{1,2}[.)]\s+/.test(t)) {
+      flushPara(); flushQuote(); flushTable(); if (list.length) flushList();
+      if (!olist.length) olStart = Number(normDigits(t.match(/^[0-9٠-٩]{1,2}/)![0])) || 1;
+      olist.push(t.replace(/^[0-9٠-٩]{1,2}[.)]\s+/, '')); continue;
+    }
     if (/^\|.*\|$/.test(t)) {
-      flushPara(); flushList();
+      flushPara(); flushQuote(); flushList();
       const cells = t.slice(1, -1).split('|');
       if (cells.every(c => /^\s*:?-{2,}:?\s*$/.test(c))) continue;
       table.push(cells); continue;
     }
-    flushList(); flushTable(); para.push(t);
+    flushQuote(); flushList(); flushTable(); para.push(t);
   }
   flush(); flushSigs();
   return out.join('\n');
@@ -912,14 +1109,17 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   const wmUrl = abs(company.watermark_url, origin) || customLogo;
   const stamp = abs(company.stamp_url, origin);
   const sigImg = abs(company.signature_url, origin);
-  // العقد: توقيع الأطراف داخل المتن (الختم والتوقيع في خانة الطرف الأول) بدل خانة الموقّع الفردية
-  const contractSigs = !!opts.markup && String(letter.body || '').split('\n').some(l => l.trim() === SIGNATURES_OPEN);
-  const docTitle = opts.markup ? (String(letter.body || '').trim().match(/^#\s+(.+)/)?.[1] || '').replace(/\*\*/g, '').trim() : '';
+  // توقيعات الأطراف داخل المتن (الختم والتوقيع في خانة الشركة) بدل خانة الموقّع الفردية
+  const contractSigs = !!opts.markup && hasSignaturesBlock(letter.body);
+  const rawBody = String(letter.body || '');
+  const leadingTitleMatch = opts.markup ? rawBody.match(/^\s*#\s+([^\n]+)(?:\r?\n+)?/) : null;
+  const docTitle = leadingTitleMatch ? leadingTitleMatch[1].replace(/\*\*/g, '').trim() : '';
+  const bodyWithoutLeadingTitle = leadingTitleMatch ? rawBody.slice(leadingTitleMatch[0].length) : rawBody;
   const withStamp = letter.with_stamp !== false && !!stamp;
   const withSig = letter.with_signature !== false && !!sigImg;
   const bodyHtml = opts.markup
-    ? renderMarkup(letter.body, origin, contractSigs ? { stamp: withStamp ? stamp : '', signature: withSig ? sigImg : '' } : {})
-    : String(letter.body || '').split(/\n\s*\n/).filter(p => p.trim()).map((p, i) => `<p data-bid="p${i}">${nums(esc(p.trim())).replace(/\n/g, '<br/>')}</p>`).join('');
+    ? renderMarkup(bodyWithoutLeadingTitle, origin, contractSigs ? { stamp: withStamp ? stamp : '', signature: withSig ? sigImg : '', companyName: company.name } : {})
+    : rawBody.split(/\n\s*\n/).filter(p => p.trim()).map((p, i) => `<p data-bid="p${i}">${nums(esc(p.trim())).replace(/\n/g, '<br/>')}</p>`).join('');
   const signer = opts.hideSign || contractSigs ? '' : (letter.signer_name ?? '') || company.signer_name || '';
   const signerTitle = opts.hideSign || contractSigs ? '' : (letter.signer_title ?? '') || company.signer_title || '';
   const hasSign = !contractSigs && !!(signer || signerTitle || withStamp || withSig);
@@ -967,6 +1167,7 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   ${opts.hideReference ? '' : headerValue(81, letter.reference_number)}`;
 
   const blocks = `
+      ${docTitle ? `<h2 class="doc-title" data-bid="dt">${nums(esc(docTitle))}</h2>` : ''}
       ${letter.recipient && !opts.hideRecipient ? `<div class="to" data-bid="to">${nums(esc(letter.recipient))}</div>` : ''}
       ${letter.greeting && !opts.hideGreeting ? `<div class="greet" data-bid="gr">${nums(esc(letter.greeting))}</div>` : ''}
       ${letter.subject && letter.subject.trim() !== docTitle ? `<div class="subject" data-bid="sj">الموضوع: ${nums(esc(letter.subject))}</div>` : ''}
@@ -1032,7 +1233,9 @@ function fitLetterText() {
     var tag = last.tagName, cont = contOf(nf, last);
     if ((tag === 'UL' || tag === 'OL') && last.children.length > 1) {
       if (!cont) { cont = last.cloneNode(false); nf.insertBefore(cont, nf.firstChild); }
-      cont.insertBefore(last.lastElementChild, cont.firstChild); return true;
+      cont.insertBefore(last.lastElementChild, cont.firstChild);
+      if (tag === 'OL') cont.start = (last.start || 1) + last.children.length;
+      return true;
     }
     if (tag === 'TABLE' && last.tBodies[0] && last.tBodies[0].rows.length > 1) {
       if (!cont) { cont = last.cloneNode(false); if (last.tHead) cont.appendChild(last.tHead.cloneNode(true)); cont.appendChild(document.createElement('tbody')); nf.insertBefore(cont, nf.firstChild); }
@@ -1161,12 +1364,18 @@ ${letterheadArtworkStyles(font, numFont, activeIdentityFont, customNameSize)}
   .paper-designed .content .subject { padding: 5pt 9pt; border-right: 2pt solid transparent; margin-bottom: .85em; }
   .paper-designed[data-mode="full"] .content .subject { background: ${color}16; border-right-color: ${color}; }
   .content h3 { font-size: 1.08em; font-weight: 800; margin: .9em 0 .45em; padding-right: 8pt; border-right: 3pt solid ${color}; line-height: 1.4; }
+  .content h4 { font-size: 1em; font-weight: 800; margin: .75em 0 .35em; padding-right: 7pt; border-right: 2pt solid ${color}88; color: #2d292a; line-height: 1.4; }
+  .content h5 { font-size: .95em; font-weight: 700; margin: .6em 0 .25em; color: #3d383a; line-height: 1.4; }
   .content h2.doc-title { text-align: center; font-size: 1.35em; font-weight: 800; margin: .1em 0 .8em; line-height: 1.4; }
   .content h2.doc-title::after { content: ''; display: block; width: 64pt; height: 2pt; margin: .3em auto 0; background: ${color}; border-radius: 2pt; }
+  .content blockquote.note-box { margin: .5em 0 .8em; padding: 6pt 10pt; border-right: 2.5pt solid ${color}; background: ${color}0e; border-radius: 2pt; font-size: .96em; }
+  .content p.item-head { margin: .65em 0 .2em; font-weight: 800; break-after: avoid; }
+  .content p.meta-badge { display: inline-block; margin: .1em 0 .65em; padding: 3pt 9pt; background: ${color}14; border: .6pt solid ${color}55; border-radius: 3pt; font-weight: 700; }
+  .content p.callout-total { margin: .6em 0 .85em; padding: 5pt 10pt; background: ${color}18; border-right: 3pt solid ${color}; font-weight: 800; break-inside: avoid; }
   .content .fill { display: inline-block; height: 1em; vertical-align: baseline; border-bottom: .8pt dotted #6b666a; }
-  .content ol { margin: 0 0 .8em; padding: 0 1.4em 0 0; }
+  .content ol { margin: 0 0 .7em; padding: 0 1.4em 0 0; }
   .content ol li::marker { font-family: '${numFont}', '${font}', sans-serif; font-weight: 700; }
-  .content .sigs { display: grid; grid-template-columns: repeat(var(--sig-cols, 2), minmax(0, 1fr)); gap: 18pt; margin: 1.4em 0 .4em; break-inside: avoid; }
+  .content .sigs { display: grid; grid-template-columns: repeat(var(--sig-cols, 2), minmax(0, 1fr)); gap: 18pt; margin: 1.1em 0 .4em; break-inside: avoid; }
   .content .sig-col { position: relative; padding: 8pt 10pt 26pt; border-top: 1.5pt solid ${color}; background: ${color}0d; min-height: 105pt; }
   .content .sig-head { font-weight: 700; text-align: center; line-height: 1.5; }
   .content .sig-head:first-child { font-weight: 800; margin-bottom: .2em; }
@@ -1177,7 +1386,9 @@ ${letterheadArtworkStyles(font, numFont, activeIdentityFont, customNameSize)}
   /* مثبّتان على سطر التوقيع: الختم في طرفه الأيسر والتوقيع في وسطه */
   .content .sig-imgs .stamp { position: absolute; left: 0; bottom: -22pt; width: 72pt; height: 72pt; object-fit: contain; mix-blend-mode: multiply; opacity: .92; transform: rotate(-8deg); z-index: 2; }
   .content .sig-imgs .sig-img { position: absolute; left: 34%; bottom: -4pt; height: 36pt; max-width: 45%; object-fit: contain; mix-blend-mode: multiply; z-index: 3; }
-  .content ul { margin: 0 0 .8em; padding: 0 1.2em 0 0; }
+  .content .sig-imgs.sig-only .sig-img { left: 26%; max-width: 55%; }
+  .content ul { margin: 0 0 .7em; padding: 0 1.2em 0 0; }
+  .content ul.sub-list { margin: -.35em 0 .6em; padding: 0 2.5em 0 0; list-style-type: circle; }
   .content li { margin: 0 0 .25em; }
   .content li::marker { color: ${color}; }
   .content table { width: 100%; border-collapse: collapse; margin: .2em 0 .9em; font-size: .86em; line-height: 1.45; }

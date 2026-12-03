@@ -14,13 +14,47 @@ export async function addExtraSheets(wb: XLSX.WorkBook): Promise<void> {
   await addSlidesSheet(wb);
 }
 
-async function addPricingSheet(wb: XLSX.WorkBook) {
+/** الفئة الافتراضية لأسعار التصدير إن لم يُحدَّد غيرها. */
+export const EXPORT_PRICING_CATEGORY = 'شركات';
+const EXPORT_PRICING_CATEGORY_KEY = 'export_pricing_category';
+
+/** فئة الزبون التي تُؤخذ منها أسعار ملفات التصدير (جدول pricing) — محفوظة في system_settings. */
+export async function getExportPricingCategory(): Promise<string> {
   try {
+    const { data } = await supabase
+      .from('system_settings')
+      .select('setting_value')
+      .eq('setting_key', EXPORT_PRICING_CATEGORY_KEY)
+      .maybeSingle();
+    const v = String((data as any)?.setting_value ?? '').trim();
+    return v || EXPORT_PRICING_CATEGORY;
+  } catch {
+    return EXPORT_PRICING_CATEGORY;
+  }
+}
+
+export async function setExportPricingCategory(category: string): Promise<boolean> {
+  const { error } = await supabase
+    .from('system_settings')
+    .upsert({ setting_key: EXPORT_PRICING_CATEGORY_KEY, setting_value: category } as any, { onConflict: 'setting_key' });
+  return !error;
+}
+
+/** فئات الزبائن التي لها أسعار فعلاً في جدول pricing. */
+export async function listPricingCategories(): Promise<string[]> {
+  const { data } = await supabase.from('pricing').select('customer_category');
+  return Array.from(new Set((data || []).map((r: any) => String(r.customer_category || '').trim()).filter(Boolean)))
+    .sort((a, b) => a.localeCompare(b, 'ar'));
+}
+
+export async function addPricingSheet(wb: XLSX.WorkBook) {
+  try {
+    const category = await getExportPricingCategory();
     // مصدر شيت الأسعار هو جدول الأسعار الرئيسي حتى تطابق ملفات التصدير صفحة الأسعار ونظام المعاملات.
     const { data, error } = await supabase
       .from('pricing')
       .select('size, size_id, billboard_level, one_month, "2_months", "3_months", "6_months", full_year, one_day, duration_prices')
-      .eq('customer_category', 'شركات');
+      .eq('customer_category', category);
 
     if (error || !data || data.length === 0) return;
 
@@ -70,7 +104,7 @@ async function addPricingSheet(wb: XLSX.WorkBook) {
     }
 
     // بناء الصفوف بنفس ترتيب القالب: لكل (مستوى × فترة × مقاس) صف
-    const headers = ['billboard_level', 'الفترة', 'size_id', 'المقاس', 'شركات'];
+    const headers = ['billboard_level', 'الفترة', 'size_id', 'المقاس', category];
     const rows: any[][] = [];
 
     let fallbackId = 1;
@@ -97,7 +131,7 @@ async function addPricingSheet(wb: XLSX.WorkBook) {
       { wch: 14 }, // الفترة
       { wch: 8 },  // size_id
       { wch: 14 }, // المقاس
-      { wch: 12 }, // شركات
+      { wch: 12 }, // سعر الفئة
     ];
     XLSX.utils.book_append_sheet(wb, ws, 'الأسعار');
   } catch (e) {

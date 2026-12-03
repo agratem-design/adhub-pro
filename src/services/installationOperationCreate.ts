@@ -66,6 +66,8 @@ export interface CreateOperationInput {
   independent?: boolean;
   validateOnly?: boolean;
   acceptedInactiveContractIds?: number[];
+  /** إعادة تركيب بتاريخ سابق (yyyy-MM-dd): يُفحص التعارض بهذا التاريخ ويُسجَّل به الأمر */
+  operationDate?: string;
 }
 
 /**
@@ -83,6 +85,8 @@ export async function createInstallationOperation(input: CreateOperationInput): 
   if (!billboardIds.length) throw new Error('اختر لوحة واحدة على الأقل');
   const mainContract = contractIds[0];
   const today = format(new Date(), 'yyyy-MM-dd');
+  const opDate = taskType === 'reinstallation' && /^\d{4}-\d{2}-\d{2}$/.test(input.operationDate || '') && input.operationDate! < today ? input.operationDate! : null;
+  const refDate = opDate || today;
 
   // 1) العقود المختارة
   const { data: chosen, error: chosenError } = await supabase.from('Contract')
@@ -104,14 +108,14 @@ export async function createInstallationOperation(input: CreateOperationInput): 
   for (let offset = 0; ; offset += 500) {
     const { data, error } = await supabase.from('Contract')
       .select('Contract_Number, "Contract Date", "End Date", billboard_ids, billboards_released, "Renewal Status"')
-      .gte('End Date', today).order('Contract_Number').range(offset, offset + 499);
+      .gte('End Date', refDate).order('Contract_Number').range(offset, offset + 499);
     if (error) throw error;
     active.push(...(data || []));
     if (!data || data.length < 500) break;
   }
-  const conflicts = blockedInstallationBillboards(active, contractIds, today);
+  const conflicts = blockedInstallationBillboards(active, contractIds, refDate);
   const conflictId = billboardIds.find(id => conflicts.has(id));
-  if (conflictId != null) throw new Error(`اللوحة ${conflictId} مرتبطة بعقد نشط آخر #${conflicts.get(conflictId)}`);
+  if (conflictId != null) throw new Error(`اللوحة ${conflictId} مرتبطة بعقد نشط آخر #${conflicts.get(conflictId)}${opDate ? ` بتاريخ ${opDate}` : ''}`);
 
   // 3) استبعاد الموقوفة
   const { data: paused, error: pausedError } = await supabase.from('paused_billboards' as any).select('billboard_id, lifecycle_state').in('contract_number', contractIds);
@@ -183,6 +187,7 @@ export async function createInstallationOperation(input: CreateOperationInput): 
         task_type: taskType,
         ...(reinstallNumber ? { reinstallation_number: reinstallNumber } : {}),
         task_name: input.taskName || null,
+        ...(opDate ? { created_at: `${opDate}T09:00:00+02:00` } : {}),
       } as any).select('id').single();
       if (error) throw error;
       taskId = created.id;
@@ -199,6 +204,11 @@ export async function createInstallationOperation(input: CreateOperationInput): 
       if (error) throw error;
     }
     taskIds.push(taskId!);
+  }
+  if (opDate && taskIds.length) {
+    // أمر العمل يُنشأ بمشغل القاعدة بتاريخ اليوم؛ نضبطه بتاريخ العملية ليظهر بترتيبه في القائمة وكشف الحساب
+    const { error } = await supabase.from('composite_tasks').update({ created_at: `${opDate}T09:00:00+02:00`, invoice_date: opDate } as any).in('installation_task_id', taskIds);
+    if (error) throw error;
   }
   if (taskType === 'installation') {
     const allIds = [...byTeam.values()].flat();

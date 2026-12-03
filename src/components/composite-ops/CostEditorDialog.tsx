@@ -13,7 +13,7 @@ import { Wrench, Printer, Scissors, Percent, Search, Loader2, ShieldCheck, Save,
 import { money, changeCostLineFaces, applyBulkPrice, computeOperation, lineArea, linePrintRate, r2, smartDistribute, type BulkMode, type BulkTarget } from '@/lib/compositeCosts';
 import { useSystemDialog } from '@/contexts/SystemDialogContext';
 import { ZoomImage } from '@/components/composite-ops/ImageZoom';
-import { loadEditor, saveEditor, discountAmount, type DiscountMode, type EditorLine, type EditorState, type OperationRow } from '@/services/compositeOperations';
+import { loadEditor, saveEditor, setOperationDate, discountAmount, type DiscountMode, type EditorLine, type EditorState, type OperationRow } from '@/services/compositeOperations';
 
 
 type Tab = 'installation' | 'print' | 'cutout';
@@ -319,6 +319,17 @@ export function CostEditorDialog({ op, open, onOpenChange, onSaved }: { op: Oper
     }
   };
 
+  const [opDate, setOpDate] = useState('');
+  const [savingDate, setSavingDate] = useState(false);
+  useEffect(() => { setOpDate(String(op?.createdAt || '').slice(0, 10)); }, [op?.key, op?.createdAt]);
+  const saveDate = async () => {
+    if (!op || !opDate || opDate === String(op.createdAt || '').slice(0, 10)) return;
+    setSavingDate(true);
+    try { await setOperationDate(op, opDate); toast.success('تم تغيير تاريخ المهمة'); onSaved(); }
+    catch (e: any) { toast.error(e.message || 'تعذر تغيير التاريخ'); }
+    finally { setSavingDate(false); }
+  };
+
   const instIncluded = !!totals?.installation.included;
   const missingCustomer = useMemo(() => lines.filter(l => !(l.customer > 0)).length, [lines]);
   const printIncluded = !!totals?.print.included;
@@ -339,6 +350,14 @@ export function CostEditorDialog({ op, open, onOpenChange, onSaved }: { op: Oper
             {op?.teams.map(t => <span key={t} className="rounded-md bg-muted px-2 py-0.5">{t}</span>)}
             {instIncluded && <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 text-emerald-700 dark:text-emerald-400">التركيب مشمول بالعقد</span>}
             {printIncluded && <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 text-emerald-700 dark:text-emerald-400">الطباعة مشمولة بالعقد</span>}
+            <span className="flex items-center gap-1.5">تاريخ المهمة
+              <Input type="date" value={opDate} onChange={e => setOpDate(e.target.value)} className="h-7 w-36 text-xs tabular-nums" aria-label="تاريخ المهمة" />
+              {op && opDate && opDate !== String(op.createdAt || '').slice(0, 10) && (
+                <Button size="sm" variant="outline" className="h-7 gap-1 px-2 text-xs" disabled={savingDate} onClick={saveDate}>
+                  {savingDate ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}حفظ التاريخ
+                </Button>
+              )}
+            </span>
           </DialogDescription>
         </header>
 

@@ -1,6 +1,7 @@
 import { usePersistedState } from '@/hooks/usePersistedState';
 import { useDraftBackup } from '@/hooks/useDraftBackup';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -10,19 +11,21 @@ import { Switch } from '@/components/ui/switch';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
 import { useSystemDialog } from '@/contexts/SystemDialogContext';
-import { ArrowLeft, ArrowRight, Archive, ArchiveRestore, Building2, CalendarDays, Check, Copy, FileSignature, FileText, FilePlus2, Image as ImageIcon, LayoutTemplate, Loader2, Mail, Pencil, Printer, Save, Search, Upload, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Archive, ArchiveRestore, Briefcase, Building2, CalendarDays, Check, ChevronDown, Copy, FileSignature, FileText, FilePlus2, Image as ImageIcon, LayoutTemplate, Loader2, Mail, Pencil, Printer, Save, Search, Upload, X } from 'lucide-react';
 import { preparePrintWindow, writePrintWindow } from '@/utils/printWindowHelper';
 import { LetterPreview, MODE_HINT, PrintMenu } from '@/components/correspondence/LetterParts';
 import { LetterBodyEditor } from '@/components/correspondence/LetterBodyEditor';
 import { ContractLetterDialog } from '@/components/correspondence/ContractLetterDialog';
 import { contractToLetter } from '@/services/contractLetters';
 import {
-  LETTER_FONTS, NUMBER_FONTS, PRINT_MODE_LABELS, archiveLetter, displayReference, hasNoReference, isContractBody, newNoReference, letterheadCompaniesQuery, loadLetters, nextReference, renderLetterHtml, saveCompany, saveLetter, templatePreviewSvg,
+  LETTER_FONTS, NUMBER_FONTS, PRINT_MODE_LABELS, archiveLetter, detectLetterCategory, displayReference, hasNoReference, hasSignaturesBlock, isContractBody, isProposalBody, newNoReference, letterheadCompaniesQuery, loadLetters, nextReference, renderLetterHtml, saveCompany, saveLetter, templatePreviewSvg,
   type RenderOptions,
-  type Letter, type LetterheadCompany, type LetterPrintMode,
+  type Letter, type LetterCategory, type LetterheadCompany, type LetterPrintMode,
 } from '@/services/correspondence';
+import { CATEGORY_LABELS, PROPOSAL_STARTERS, SECTION_TABS, type CorrespondenceSectionFilter, type ProposalStarter } from '@/services/proposalTemplates';
 import { CLASSIC_TEMPLATE, DEFAULT_SECONDARY, isClassicTemplate, LETTERHEAD_TEMPLATES, normalizeTemplateColor } from '@/services/letterheadTemplates';
 
 /** المراسلات: صفحات متعددة عند امتلاء الصفحة + جداول + ترقيم الصفحات في الأسفل */
@@ -348,15 +351,35 @@ export default function Correspondence() {
   const [saving, setSaving] = useState(false);
   const [mode, setMode] = usePersistedState<LetterPrintMode>('correspondence.mode', 'full');
   const [yearOnlyDate, setYearOnlyDate] = usePersistedState<boolean>('correspondence.yearOnlyDate', false);
+  const [section, setSection] = usePersistedState<CorrespondenceSectionFilter>('correspondence.section', 'all');
+  const [searchParams] = useSearchParams();
+  useEffect(() => {
+    const param = searchParams.get('section');
+    if (param === 'proposals' || param === 'proposal') setSection('proposal');
+    else if (param === 'contracts' || param === 'contract') setSection('contract');
+    else if (param === 'letters' || param === 'letter') setSection('letter');
+  }, [searchParams, setSection]);
   const [noStamp, setNoStamp] = useState(false);
   const [pages, setPages] = useState(1);
   const [contractPicker, setContractPicker] = useState(false);
 
   const company = companies.find(c => c.id === (draft?.company_id || companyId)) || null;
+  const scopedLetters = useMemo(
+    () => nonReports.filter(l => !!l.archived_at === showArchived && (!companyId || l.company_id === companyId)),
+    [nonReports, showArchived, companyId],
+  );
+  const sectionCounts = useMemo(() => {
+    const counts: Record<CorrespondenceSectionFilter, number> = { all: scopedLetters.length, proposal: 0, letter: 0, contract: 0 };
+    scopedLetters.forEach(l => { counts[detectLetterCategory(l)]++; });
+    return counts;
+  }, [scopedLetters]);
   const list = useMemo(() => {
     const s = q.trim();
-    return nonReports.filter(l => !!l.archived_at === showArchived && (!companyId || l.company_id === companyId) && (!s || [l.reference_number, l.recipient, l.subject, l.body].some(v => String(v || '').includes(s))));
-  }, [nonReports, showArchived, companyId, q]);
+    return scopedLetters.filter(l =>
+      (section === 'all' || detectLetterCategory(l) === section)
+      && (!s || [l.reference_number, l.recipient, l.subject, l.body].some(v => String(v || '').includes(s)))
+    );
+  }, [scopedLetters, section, q]);
   const setArchived = async (l: Letter, archived: boolean) => {
     try { await archiveLetter(l.id!, archived); qc.invalidateQueries({ queryKey: ['letters'] }); toast.success(archived ? `أُرشفت المراسلة ${displayReference(l.reference_number)}` : `استُرجعت المراسلة ${displayReference(l.reference_number)}`); }
     catch (e: any) { toast.error(e.message, { duration: 9000 }); }
@@ -364,6 +387,14 @@ export default function Correspondence() {
 
   const companyLetters = letters.filter(l => !companyId || l.company_id === companyId);
   const monthLetters = companyLetters.filter(l => l.letter_date?.slice(0, 7) === today().slice(0, 7));
+  const proposalLettersCount = companyLetters.filter(l => detectLetterCategory(l) === 'proposal').length;
+
+  const startProposal = async (starter: ProposalStarter) => {
+    if (!company) return;
+    if (draft && !(await closeDraft())) return;
+    setSection('proposal');
+    open({ ...emptyLetter(company, allLetters), ...starter.build(company), category: 'proposal' });
+  };
 
   const html = useMemo(() => (company && draft ? renderLetterHtml(company, draft, window.location.origin, { ...LETTER_LAYOUT, mode, yearOnlyDate }) : ''), [company, draft, mode, yearOnlyDate]);
   const set = (patch: Partial<Letter>) => setDraft(d => (d ? { ...d, ...patch } : d));
@@ -419,12 +450,32 @@ export default function Correspondence() {
           {company ? <Button variant="outline" onClick={async () => { if (draft && !(await closeDraft())) return; setCompanyId(''); setEditingCompany(null); setQ(''); }}><ArrowRight className="h-4 w-4" />جميع الشركات</Button>
             : <Button variant="outline" onClick={() => setEditingCompany({})}><Building2 className="h-4 w-4" />إضافة شركة</Button>}
           {company && <Button variant="outline" title="إنشاء عقد أو إشعار أو مطالبة من عقد مسجّل في نظام العقود" onClick={async () => { if (!draft || await closeDraft()) setContractPicker(true); }}><FileSignature className="h-4 w-4" />من عقد</Button>}
-          {company && <Button onClick={async () => { if (!draft || await closeDraft()) open(emptyLetter(company, allLetters)); }}><FilePlus2 className="h-4 w-4" />مراسلة جديدة</Button>}
+          {company && (
+            <DropdownMenu dir="rtl">
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" className="border-primary/40 bg-primary/5 text-foreground hover:bg-primary/15" title="إنشاء عرض فني ومالي أو مقترح تعاون بتنسيق كامل">
+                  <Briefcase className="h-4 w-4 text-primary" />عرض / اتفاقية جديدة<ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-80 text-right">
+                <DropdownMenuLabel className="text-xs text-muted-foreground">اختر قالباً للبدء (أو الصق العرض في المحرر)</DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                {PROPOSAL_STARTERS.map(starter => (
+                  <DropdownMenuItem key={starter.id} onSelect={() => void startProposal(starter)} className="flex-col items-start gap-0.5 py-2">
+                    <span className="font-semibold">{starter.label}</span>
+                    <span className="text-xs leading-5 text-muted-foreground">{starter.hint}</span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+          {company && <Button onClick={async () => { if (!draft || await closeDraft()) open({ ...emptyLetter(company, allLetters), category: section === 'proposal' ? 'proposal' : 'letter' }); }}><FilePlus2 className="h-4 w-4" />مراسلة جديدة</Button>}
         </div>
       </header>
       {company && <ContractLetterDialog open={contractPicker} onOpenChange={setContractPicker} onPick={(c, kind) => {
         setContractPicker(false);
-        open({ ...emptyLetter(company, allLetters), ...contractToLetter(c, company, kind) });
+        const category: LetterCategory = kind === 'contract' ? 'contract' : 'letter';
+        open({ ...emptyLetter(company, allLetters), ...contractToLetter(c, company, kind), category });
         toast.success(`أُنشئت المسودة من العقد رقم ${c.Contract_Number} — راجعها ثم احفظها`);
       }} />}
 
@@ -477,13 +528,14 @@ export default function Correspondence() {
         </div>
       </div>
 
-      {!draft && <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+      {!draft && <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {[
           { label: 'إجمالي المراسلات', value: companyLetters.length, icon: Archive },
+          { label: 'العروض والاتفاقيات', value: proposalLettersCount, icon: Briefcase },
           { label: 'مراسلات هذا الشهر', value: monthLetters.length, icon: CalendarDays },
           { label: 'الشركات المسجلة', value: companies.length, icon: Building2 },
         ].map(({ label, value, icon: Icon }) => (
-          <div key={label} className="flex items-center gap-3 rounded-xl border border-border bg-card p-4 last:col-span-2 sm:last:col-span-1">
+          <div key={label} className="flex items-center gap-3 rounded-xl border border-border bg-card p-4">
             <Icon className="h-5 w-5 shrink-0 text-primary" />
             <div><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-bold tabular-nums">{companiesQ.isLoading || lettersQ.isLoading ? '—' : value}</p></div>
           </div>
@@ -502,7 +554,20 @@ export default function Correspondence() {
               </div>
             </div>
             <div className="space-y-3 rounded-xl border border-border bg-muted/25 p-3 sm:p-4">
-              <h3 className="text-sm font-bold">بيانات المراسلة</h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold">بيانات المراسلة</h3>
+                <div role="group" aria-label="تصنيف المراسلة" className="inline-flex rounded-lg border border-border bg-background p-0.5 text-xs">
+                  {(['letter', 'proposal', 'contract'] as LetterCategory[]).map(cat => {
+                    const active = detectLetterCategory(draft) === cat;
+                    return (
+                      <button key={cat} type="button" aria-pressed={active} onClick={() => set({ category: cat })}
+                        className={cn('min-h-8 rounded-md px-2.5 py-1 font-medium transition-colors', active ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}>
+                        {CATEGORY_LABELS[cat]}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1 text-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -529,7 +594,13 @@ export default function Correspondence() {
               <h3 className="font-bold">نص المراسلة</h3>
               <LetterBodyEditor key={draft.id || 'new'} value={draft.body} onChange={body => set({ body })} font={company.font_family}
                 companyNames={[company.name, ...companies.map(c => c.name)]}
-                onLetter={parts => { const prev = draft; set(Object.fromEntries(Object.entries(parts).filter(([k, v]) => k === 'body' || v || (v === '' && isContractBody(parts.body)))) as Partial<Letter>); return () => setDraft(prev); }} />
+                onDefine={(field, text) => { const prev = draft[field]; set({ [field]: text } as Partial<Letter>); return () => set({ [field]: prev } as Partial<Letter>); }}
+                onLetter={parts => {
+                  const prev = draft;
+                  const allowClear = isContractBody(parts.body) || isProposalBody(parts.body, parts.subject) || hasSignaturesBlock(parts.body);
+                  set(Object.fromEntries(Object.entries(parts).filter(([k, v]) => k === 'body' || v || (v === '' && allowClear))) as Partial<Letter>);
+                  return () => setDraft(prev);
+                }} />
               <label className="block space-y-1 text-sm">الختام<Input value={draft.closing || ''} onChange={e => set({ closing: e.target.value })} /></label>
             </div>
             <div className="space-y-3 rounded-xl border border-border bg-muted/25 p-3 sm:p-4">
@@ -568,10 +639,39 @@ export default function Correspondence() {
         </div>
       ) : (
         <section className="space-y-3">
+          <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div role="tablist" aria-label="أقسام المراسلات" className="flex flex-wrap gap-1.5">
+                {SECTION_TABS.map(tab => {
+                  const active = section === tab.id;
+                  const Icon = tab.id === 'proposal' ? Briefcase : tab.id === 'contract' ? FileSignature : tab.id === 'letter' ? FileText : Mail;
+                  return (
+                    <button key={tab.id} type="button" role="tab" aria-selected={active} title={tab.description} onClick={() => setSection(tab.id)}
+                      className={cn('inline-flex min-h-10 items-center gap-2 rounded-lg border px-3 py-1.5 text-sm font-medium transition-all',
+                        active ? 'border-primary bg-primary text-primary-foreground shadow-sm' : 'border-border bg-muted/30 text-foreground hover:border-primary/50 hover:bg-primary/5')}>
+                      <Icon className="h-4 w-4" />
+                      <span>{tab.label}</span>
+                      <span className={cn('rounded-full px-2 py-0.5 text-xs tabular-nums', active ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-background text-muted-foreground')}>
+                        {sectionCounts[tab.id]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {section === 'proposal' && company && (
+                <Button size="sm" onClick={() => void startProposal(PROPOSAL_STARTERS[0])}><Briefcase className="h-4 w-4" />إنشاء عرض / اتفاقية</Button>
+              )}
+            </div>
+            {section === 'proposal' && (
+              <p className="rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs leading-6 text-foreground/90">
+                قسم مخصص للعروض الفنية والمالية ومقترحات التعاون — يدعم عناوين المستند (<code className="rounded bg-background px-1">#</code>)، الأقسام الرئيسية والفرعية (<code className="rounded bg-background px-1">## / ###</code>)، بنود التكاليف والإجماليات، القوائم المرقمة والمتداخلة، واعتماد وتوقيع الطرفين.
+              </p>
+            )}
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border bg-card p-4">
             <div>
-              <h2 className="font-bold">{showArchived ? 'المراسلات المؤرشفة' : 'سجل المراسلات'}</h2>
-              <p className="mt-1 text-xs text-muted-foreground">{list.length} مراسلة{q.trim() ? ' تطابق البحث' : showArchived ? ' في الأرشيف' : ' محفوظة للشركة المحددة'}</p>
+              <h2 className="font-bold">{showArchived ? 'المراسلات المؤرشفة' : SECTION_TABS.find(t => t.id === section)?.label || 'سجل المراسلات'}</h2>
+              <p className="mt-1 text-xs text-muted-foreground">{list.length} {section === 'proposal' ? 'عرض / اتفاقية' : section === 'contract' ? 'عقد' : 'مراسلة'}{q.trim() ? ' تطابق البحث' : showArchived ? ' في الأرشيف' : ' محفوظة للشركة المحددة'}</p>
               <button type="button" onClick={() => setShowArchived(v => !v)} className="mt-1.5 inline-flex min-h-8 items-center gap-1 text-xs font-medium text-primary underline-offset-2 hover:underline">
                 {showArchived ? <><ArrowRight className="h-3.5 w-3.5" />العودة للمراسلات النشطة</> : <><Archive className="h-3.5 w-3.5" />الأرشيف ({archivedCount})</>}
               </button>
@@ -584,10 +684,10 @@ export default function Correspondence() {
           </div>
           {companiesQ.isLoading || lettersQ.isLoading ? <div className="space-y-2">{Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
             : !list.length ? <div className="flex flex-col items-center rounded-2xl border border-dashed border-primary/30 bg-card px-5 py-14 text-center">
-              <span className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-primary/10 text-primary"><Mail className="h-8 w-8" /></span>
-              <h3 className="text-lg font-bold">{q.trim() ? 'لا توجد نتائج مطابقة' : company ? 'ابدأ مراسلتك الأولى' : 'أضف شركتك للبدء'}</h3>
-              <p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">{q.trim() ? 'جرّب رقمًا إشاريًا أو اسم مستلم أو موضوعًا آخر.' : company ? 'أنشئ مراسلة بهوية شركتك وراجعها قبل الطباعة.' : 'أدخل بيانات الشركة وشعارها لتجهيز قالب مراسلاتك.'}</p>
-              <Button className="mt-5" variant={q.trim() ? 'outline' : 'default'} onClick={() => q.trim() ? setQ('') : company ? open(emptyLetter(company, allLetters)) : setEditingCompany({})}>{q.trim() ? <X className="h-4 w-4" /> : <FilePlus2 className="h-4 w-4" />}{q.trim() ? 'مسح البحث' : company ? 'إنشاء مراسلة' : 'إضافة شركة'}</Button>
+              <span className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-primary/10 text-primary">{section === 'proposal' ? <Briefcase className="h-8 w-8" /> : <Mail className="h-8 w-8" />}</span>
+              <h3 className="text-lg font-bold">{q.trim() ? 'لا توجد نتائج مطابقة' : section === 'proposal' ? 'لا توجد عروض أو اتفاقيات محفوظة بعد' : company ? 'ابدأ مراسلتك الأولى' : 'أضف شركتك للبدء'}</h3>
+              <p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">{q.trim() ? 'جرّب رقمًا إشاريًا أو اسم مستلم أو موضوعًا آخر.' : section === 'proposal' ? 'أنشئ عرضاً فنياً ومالياً أو اتفاقية تعاون من القوالب الجاهزة، أو الصق نص العرض مباشرة في المحرر.' : company ? 'أنشئ مراسلة بهوية شركتك وراجعها قبل الطباعة.' : 'أدخل بيانات الشركة وشعارها لتجهيز قالب مراسلاتك.'}</p>
+              <Button className="mt-5" variant={q.trim() ? 'outline' : 'default'} onClick={() => q.trim() ? setQ('') : section === 'proposal' && company ? void startProposal(PROPOSAL_STARTERS[0]) : company ? open(emptyLetter(company, allLetters)) : setEditingCompany({})}>{q.trim() ? <X className="h-4 w-4" /> : section === 'proposal' ? <Briefcase className="h-4 w-4" /> : <FilePlus2 className="h-4 w-4" />}{q.trim() ? 'مسح البحث' : section === 'proposal' ? 'إنشاء عرض / اتفاقية' : company ? 'إنشاء مراسلة' : 'إضافة شركة'}</Button>
             </div>
             : (
               <div className="overflow-x-auto rounded-xl border border-border bg-card">
@@ -596,16 +696,27 @@ export default function Correspondence() {
                     <tr><th className="p-3 text-right">الرقم الإشاري</th><th className="p-3 text-right">التاريخ</th><th className="p-3 text-right">الموجَّه إليه / الموضوع</th><th className="p-3 text-left">الإجراءات</th></tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {list.map(l => (
+                    {list.map(l => {
+                      const cat = detectLetterCategory(l);
+                      return (
                       <tr key={l.id} className="grid grid-cols-2 p-3 transition-colors hover:bg-primary/5 md:table-row md:p-0">
                         <td className={cn('p-2 md:p-3', hasNoReference(l.reference_number) ? 'text-xs text-muted-foreground' : 'font-bold tabular-nums')} dir={hasNoReference(l.reference_number) ? 'rtl' : 'ltr'} style={{ textAlign: 'right' }}>{displayReference(l.reference_number)}</td>
                         <td className="p-2 text-left tabular-nums md:p-3 md:text-right">{String(l.letter_date).split('-').reverse().join('/')}</td>
-                        <td className="col-span-2 p-2 md:p-3"><div className="font-semibold">{l.recipient?.trim() || l.subject?.trim() || '—'}</div>{l.recipient?.trim() && <div className="text-xs text-muted-foreground">{l.subject}</div>}</td>
+                        <td className="col-span-2 p-2 md:p-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold">{l.recipient?.trim() || l.subject?.trim() || '—'}</span>
+                            <span className={cn('inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium',
+                              cat === 'proposal' ? 'bg-primary/15 text-primary' : cat === 'contract' ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400' : 'bg-muted text-muted-foreground')}>
+                              {CATEGORY_LABELS[cat]}
+                            </span>
+                          </div>
+                          {l.recipient?.trim() && l.subject && <div className="text-xs text-muted-foreground">{l.subject}</div>}
+                        </td>
                         <td className="col-span-2 p-2 md:p-3">
                           <div className="flex flex-wrap items-center justify-end gap-1">
                             {!showArchived && <Button size="sm" variant="outline" className="h-8" onClick={() => open(l)}><Pencil className="h-3.5 w-3.5" />تعديل</Button>}
                             <PrintMenu size="sm" onPrint={m => print(l, m)} yearOnlyDate={yearOnlyDate} onYearOnlyDateChange={setYearOnlyDate} noStamp={noStamp} onNoStampChange={setNoStamp} />
-                            <Button size="sm" variant="ghost" className="h-10 w-10" aria-label="نسخ كمراسلة جديدة" title="نسخ كمراسلة جديدة" onClick={() => { const c = companies.find(x => x.id === l.company_id); open({ ...l, id: undefined, created_at: undefined, archived_at: undefined, letter_date: today(), reference_number: hasNoReference(l.reference_number) ? newNoReference() : nextReference(c?.reference_prefix || '', allLetters.filter(x => x.company_id === l.company_id)) }); }}><Copy className="h-3.5 w-3.5" /></Button>
+                            <Button size="sm" variant="ghost" className="h-10 w-10" aria-label="نسخ كمراسلة جديدة" title="نسخ كمراسلة جديدة" onClick={() => { const c = companies.find(x => x.id === l.company_id); open({ ...l, id: undefined, created_at: undefined, archived_at: undefined, letter_date: today(), category: cat, reference_number: hasNoReference(l.reference_number) ? newNoReference() : nextReference(c?.reference_prefix || '', allLetters.filter(x => x.company_id === l.company_id)) }); }}><Copy className="h-3.5 w-3.5" /></Button>
                             {showArchived
                               ? <Button size="sm" variant="outline" className="h-8" onClick={() => setArchived(l, false)}><ArchiveRestore className="h-3.5 w-3.5" />استرجاع</Button>
                               : <Button size="sm" variant="ghost" aria-label={`أرشفة المراسلة ${displayReference(l.reference_number)}`} title="أرشفة المراسلة (يمكن استرجاعها)" className="h-10 w-10 text-muted-foreground hover:bg-amber-500/10 hover:text-amber-700" onClick={async () => {
@@ -615,7 +726,7 @@ export default function Correspondence() {
                           </div>
                         </td>
                       </tr>
-                    ))}
+                    );})}
                   </tbody>
                 </table>
               </div>
