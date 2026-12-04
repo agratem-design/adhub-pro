@@ -310,7 +310,8 @@ export default function ContractPDFDialog(props: ContractPDFDialogProps) {
     companyId: '', withStamp: true, withSignature: true, withCustomerStamp: true,
   });
   const [retry, setRetry] = useState(0);
-  const isSnapshot = props.contract?._document_snapshot === true;
+  // معاينة إيقاف كلي (صفحة الإيقاف الكلي): نسخة محسوبة لا تُقرأ لها الملاحق المحفوظة
+  const isSnapshot = props.contract?._document_snapshot === true || props.contract?._stop_simulation === true;
   const isOffer = !props.contract?.Contract_Number || props.contract?.is_offer || props.contract?.offer_number;
   useEffect(() => {
     if (!props.open) {
@@ -397,7 +398,7 @@ interface ContractPDFDialogContentProps extends ContractPDFDialogProps {
 function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardPrices, printOptions, printChoice, onChoosePrint, loadingBundle, printIdentity, onPrintIdentityChange }: ContractPDFDialogContentProps) {
   const [isGenerating, setIsGenerating] = useState(false);
   const [printMode, setPrintMode] = useState<'auto' | 'manual'>('auto');
-  const [includePausedBillboards, setIncludePausedBillboards] = useState(false);
+  const [includePausedBillboards, setIncludePausedBillboards] = useState(contract?._stop_simulation === true);
   const [useInstallationImages, setUseInstallationImages] = useState(false);
   const { companyId, withStamp, withSignature, withCustomerStamp } = printIdentity;
   const companiesQuery = useQuery(letterheadCompaniesQuery);
@@ -854,7 +855,12 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
     }
 
     const durationName = getContractDurationName(contract, durations);
-    const durationLabel = durationName || (durationDays ? `${durationDays} يوم` : '');
+    // عقد أُوقفت كل لوحاته: نهايته قُصّرت إلى تاريخ الإيقاف، فلا يُطبع اسم المدة الأصلية (مثل «سنة كاملة»)
+    const namedDays = Number(durations.find(d => d.name === durationName)?.days || 0);
+    const fullyStopped = contract?._stop_simulation === true
+      || (!!contract?.Contract_Number && contract?.billboard_ids != null && !String(contract.billboard_ids).split(',').some(id => Number(id.trim()) > 0));
+    const stoppedEarly = fullyStopped && namedDays > 0 && Number(durationDays) > 0 && namedDays - Number(durationDays) > 7;
+    const durationLabel = stoppedEarly ? 'حتى تاريخ الإيقاف' : durationName || (durationDays ? `${durationDays} يوم` : '');
 
     // Format dates with Arabic month names
     const formatArabicDate = (dateString: string): string => {
@@ -1251,7 +1257,8 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
           .from('paused_billboards' as any)
           .select('*')
           .eq('contract_number', Number(cn));
-        const paused = (pausedData || []).filter((p: any) => p.lifecycle_state !== 'cancelled');
+        // لوحات الإيقاف الكلي المحسوبة (غير محفوظة) تُضاف إلى الموقوفة فعلاً لتظهر في العقد المطبوع
+        const paused = [...(pausedData || []), ...((contract as any)?._simulated_paused || [])].filter((p: any) => p.lifecycle_state !== 'cancelled');
         if (Array.isArray(paused) && paused.length > 0) {
           // Fetch replacements for this contract
           const { data: replacements } = contract?._document_snapshot && !contract._use_current_billboards ? { data: contract._snapshot_replacements || [] } : await supabase
@@ -1398,8 +1405,13 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
               (b: any) => String(b.ID || b.id || '') === String(p.billboard_id),
             );
             if (existingPausedIdx >= 0) {
+              // الصف الموجود قد يكون من بيانات اللوحات المحفوظة قديماً (بلا البلدية/المنطقة/أقرب نقطة دالة)،
+              // فنكمل الحقول الناقصة من سجل اللوحة الحالي دون الكتابة فوق الموجود
+              const existingRow = billboardsToShow[existingPausedIdx];
+              const filled = Object.fromEntries(Object.entries(base).filter(([key]) => existingRow[key] == null || existingRow[key] === ''));
               billboardsToShow[existingPausedIdx] = {
-                ...billboardsToShow[existingPausedIdx],
+                ...existingRow,
+                ...filled,
                 ...pausedRowProps,
               };
             } else {

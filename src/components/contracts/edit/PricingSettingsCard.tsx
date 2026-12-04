@@ -9,13 +9,14 @@ export function PricingSettingsCard({
   useFactorsPricing, setUseFactorsPricing, useStoredPrices, setUseStoredPrices, hasStoredPrices,
   refreshing, onRefreshFromTable, currency, setCurrency, exchangeRate, setExchangeRate, currencies, currencySymbol,
 }: {
-  useFactorsPricing: boolean;
-  setUseFactorsPricing: (v: boolean) => void;
-  useStoredPrices: boolean;
-  setUseStoredPrices: (v: boolean) => void;
-  hasStoredPrices: boolean;
-  refreshing: boolean;
-  onRefreshFromTable: () => void;
+  /** بدون هذه الخصائص (إنشاء عقد جديد) يُخفى قسم مصدر الأسعار ويبقى قسم العملة */
+  useFactorsPricing?: boolean;
+  setUseFactorsPricing?: (v: boolean) => void;
+  useStoredPrices?: boolean;
+  setUseStoredPrices?: (v: boolean) => void;
+  hasStoredPrices?: boolean;
+  refreshing?: boolean;
+  onRefreshFromTable?: () => void;
   currency: string;
   setCurrency: (v: string) => void;
   exchangeRate: number;
@@ -24,11 +25,12 @@ export function PricingSettingsCard({
   currencySymbol: string;
 }) {
   return (
-    <EditSection icon={SlidersHorizontal} title="إعدادات التسعير" description="مصدر الأسعار وعملة العقد">
+    <EditSection icon={SlidersHorizontal} title="إعدادات التسعير" description={setUseFactorsPricing ? 'مصدر الأسعار وعملة العقد' : 'الأسعار من جدول التسعير الحالي، وعملة العقد'}>
+      {setUseFactorsPricing && (<>
       <Field label="نظام التسعير">
         <Segmented
           value={useFactorsPricing ? 'factors' : 'table'}
-          onChange={v => setUseFactorsPricing(v === 'factors')}
+          onChange={v => setUseFactorsPricing?.(v === 'factors')}
           options={[
             { value: 'table', label: 'جدول الأسعار', icon: List },
             { value: 'factors', label: 'نظام المعاملات', icon: Calculator },
@@ -54,7 +56,7 @@ export function PricingSettingsCard({
                 تحديث الأسعار من الجدول الحالي
               </Button>
             ) : hasStoredPrices ? (
-              <Button variant="ghost" size="sm" className="w-full gap-1.5 text-muted-foreground" onClick={() => setUseStoredPrices(true)}>
+              <Button variant="ghost" size="sm" className="w-full gap-1.5 text-muted-foreground" onClick={() => setUseStoredPrices?.(true)}>
                 <History className="h-4 w-4" />الرجوع إلى الأسعار المحفوظة
               </Button>
             ) : (
@@ -69,6 +71,7 @@ export function PricingSettingsCard({
           <ExternalLink className="h-4 w-4 text-muted-foreground" />
         </a>
       )}
+      </>)}
 
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="عملة العقد" icon={Coins}>

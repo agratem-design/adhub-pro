@@ -125,6 +125,7 @@ const distributeRoundedPrint = (values: number[]): number[] => {
 export default function ContractEdit() {
   const { category: defaultPricingCategory } = useDefaultPricingCategory();
   const [compensationChoices, setCompensationChoices] = useState<CompensationChoices>({});
+  const [pricingCategorySource, setPricingCategorySource] = useState<string | null>(null);
   const [workspaceSection, setWorkspaceSection] = useState<'basics' | 'boards' | 'catalog' | 'pricing' | 'payments' | 'friends' | 'designs' | 'addenda'>('basics');
   // صفحة واحدة: الأقسام كلها ظاهرة، والتنقل يمرّر إلى القسم؛ اختيار اللوحات طبقة كاملة فوق الصفحة
   const [removalPauseBoard, setRemovalPauseBoard] = useState<Billboard | null>(null);
@@ -1262,7 +1263,7 @@ export default function ContractEdit() {
         }
 
         // ✅ NEW: Load friend rental operating fee settings
-        const friendFeeEnabled = c.friend_rental_operating_fee_enabled === true;
+        const friendFeeEnabled = c.friend_rental_operating_fee_enabled !== false; // مفعلة افتراضياً، تُلغى فقط إذا أُلغيت صراحة
         const friendFeeRate = Number(c.friend_rental_operating_fee_rate ?? 3);
         setFriendRentalOperatingFeeEnabled(friendFeeEnabled);
         setFriendRentalOperatingFeeRate(friendFeeRate);
@@ -2640,9 +2641,10 @@ export default function ContractEdit() {
 
     // آخر فئة سعرية استُخدمت للزبون (عقد أو عرض) تُطبَّق فوراً
     try {
-      const category = await fetchCustomerPricingCategory(customer.id, customer.name);
+      const category = await fetchCustomerPricingCategory(customer.id, customer.name, { prefer: 'contract' });
       if (category && category !== pricingCategory && (!pricingCategories?.length || pricingCategories.includes(category))) {
         handlePricingCategoryChange(category);
+        setPricingCategorySource('آخر عقد للزبون أو بطاقته');
         toast.info(`تم تطبيق آخر فئة سعرية للزبون: ${category}`);
       }
     } catch (err) {
@@ -3539,7 +3541,7 @@ export default function ContractEdit() {
           discount={Number(discountAmount || 0)}
           installmentsSum={ceInstallmentsSum}
           boardsCount={selected.length}
-          durationLabel={pricingMode === 'days' ? `${durationDays} يوم` : `${durationMonths} شهر`}
+          durationLabel={pricingMode === 'days' ? `${durationDays} يوم` : durationName(durationMonths, durations)}
           startDate={startDate}
           endDate={endDate}
           includeInstallation={includeInstallationInPrice}
@@ -3549,6 +3551,7 @@ export default function ContractEdit() {
             { label: 'إضافة لوحات جديدة', icon: CeIconAdd, onClick: () => setWorkspaceSection('catalog') },
             { label: 'لوحة موقوفة من عقد آخر', icon: CeIconPause, onClick: () => setPausedFromContractOpen(true) },
             { label: 'استعارة لوحة من عقد آخر', icon: CeIconBorrow, onClick: () => setBorrowDialogOpen(true), tone: 'warning' },
+            ...(!isExpiredContract && contractNumber ? [{ label: 'إيقاف كلي للعقد', icon: CeIconPause, onClick: () => navigate(`/admin/contract-full-stop?contract=${contractNumber}`), tone: 'warning' as const }] : []),
             ...(!isExpiredContract && compensationRows.length > 0 ? [{ label: 'تعويض العقود الأصلية', icon: CeIconComp, onClick: () => setCompensationDialogOpen(true), badge: compensationRows.length }] : []),
           ]}
           note="تعديلات العقد تُحفظ بزر الحفظ. الإيقاف والاستبدال والاستئناف تُنفّذ فور تأكيدها وتظهر في السجل."
@@ -3566,7 +3569,7 @@ export default function ContractEdit() {
               adType={adType}
               setAdType={setAdType}
               pricingCategory={pricingCategory}
-              setPricingCategory={handlePricingCategoryChange}
+              setPricingCategory={(c) => { handlePricingCategoryChange(c); setPricingCategorySource('اختيار يدوي'); }}
               pricingCategories={pricingCategories}
               customers={customers}
               customerOpen={customerOpen}
@@ -3575,6 +3578,7 @@ export default function ContractEdit() {
               setCustomerQuery={setCustomerQuery}
               onAddCustomer={handleAddCustomer}
               onSelectCustomer={handleSelectCustomer}
+              pricingCategorySource={pricingCategorySource}
             />
 
             {/* تواريخ العقد */}

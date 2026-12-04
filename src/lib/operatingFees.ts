@@ -21,7 +21,7 @@ export function calculateOperatingFees(record: Record<string, any>, paid = finan
   const installationRate = financialNumber(record.operating_fee_rate_installation ?? rate);
   const printRate = financialNumber(record.operating_fee_rate_print ?? rate);
   const friendCosts = rows(record.friend_rental_data).reduce((sum, row) => sum + financialNumber(row.friendRentalCost ?? row.friend_rental_cost), 0);
-  const friendFee = record.friend_rental_operating_fee_enabled === true
+  const friendFee = record.friend_rental_operating_fee_enabled !== false && record.friend_rental_operating_fee_enabled !== 'false'
     ? Math.round(friendCosts * financialNumber(record.friend_rental_operating_fee_rate) / 100) : 0;
   const partnershipRows = rows(record.partnership_operating_data);
   const partnershipFee = partnershipRows.reduce((sum, row) => sum + financialNumber(row.operating_fee_amount), 0);

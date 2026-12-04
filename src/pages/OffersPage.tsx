@@ -233,6 +233,8 @@ export default function OffersPage() {
   const [loadingContracts, setLoadingContracts] = useState(false);
   const [contractSearchQuery, setContractSearchQuery] = useState('');
   const [contractAdTypeFilter, setContractAdTypeFilter] = useState<string>('all');
+  // فلترة العقود حسب الزبون (لاختيار كل عقوده دفعة واحدة)
+  const [contractCustomerFilter, setContractCustomerFilter] = useState<string>('all');
   // اختيار أكثر من عقد لإنشاء عرض مدموج منها
   const [pickedContractNumbers, setPickedContractNumbers] = useState<number[]>([]);
   // أرقام العقود المدموجة في العرض الحالي (تُحفظ فقط عند الإنشاء من عقدين فأكثر)
@@ -694,65 +696,18 @@ export default function OffersPage() {
     setCustomerQuery('');
   };
 
-  // Create offer from existing contract
-  const handleCreateFromContract = (contract: any) => {
-    setSourceContractNumbers([]);
-    setCustomerName(contract['Customer Name'] || '');
-    setCustomerId(contract.customer_id || null);
-    setAdType(contract['Ad Type'] || '');
-    setPricingCategory(contract.customer_category || 'عادي');
-    
-    // Parse billboard IDs
-    if (contract.billboard_ids) {
-      const ids = typeof contract.billboard_ids === 'string'
-        ? contract.billboard_ids.split(',').map((id: string) => id.trim()).filter(Boolean)
-        : [];
-      setSelected(ids);
-    }
-    
-    // Set dates
-    if (contract['Contract Date']) {
-      setStartDate(contract['Contract Date']);
-    }
-    if (contract['End Date']) {
-      setEndDate(contract['End Date']);
-    }
-    
+  // إنشاء عرض من عقد أو أكثر: يُفتح في صفحة العرض نفسها (OfferEdit) معبّأة ببيانات العقود
+  const openOfferFromContracts = (picked: any[]) => {
+    if (picked.length === 0) return;
+    setPickedContractNumbers([]);
     setShowContractDialog(false);
-    setActiveTab('create');
-    toast.success('تم تحميل بيانات العقد');
+    navigate('/admin/offers/create', { state: { fromContracts: picked } });
   };
+  const handleCreateFromContract = (contract: any) => openOfferFromContracts([contract]);
+  const handleCreateFromContracts = (picked: any[]) => openOfferFromContracts(picked);
 
   const togglePickedContract = (num: number) => {
     setPickedContractNumbers((prev) => (prev.includes(num) ? prev.filter((n) => n !== num) : [...prev, num]));
-  };
-
-  // Create offer from two or more contracts: merge their billboards (no duplicates) and keep their numbers
-  const handleCreateFromContracts = (picked: any[]) => {
-    const first = picked[0];
-    const billboardIds = Array.from(new Set(picked.flatMap((c) =>
-      typeof c.billboard_ids === 'string'
-        ? c.billboard_ids.split(',').map((id: string) => id.trim()).filter(Boolean)
-        : []
-    )));
-    const starts = picked.map((c) => c['Contract Date']).filter(Boolean).sort();
-    const ends = picked.map((c) => c['End Date']).filter(Boolean).sort();
-
-    setCustomerName(first['Customer Name'] || '');
-    setCustomerId(first.customer_id || null);
-    setAdType(first['Ad Type'] || '');
-    setPricingCategory(first.customer_category || 'عادي');
-    setSelected(billboardIds);
-    if (starts.length > 0) setStartDate(starts[0]);
-    if (ends.length > 0) setEndDate(ends[ends.length - 1]);
-    setSourceContractNumbers(picked.map((c) => Number(c.Contract_Number)));
-    setPickedContractNumbers([]);
-    setShowContractDialog(false);
-    setActiveTab('create');
-
-    const customersCount = new Set(picked.map((c) => c.customer_id || c['Customer Name'] || '')).size;
-    if (customersCount > 1) toast.warning('العقود المختارة لزبائن مختلفين، تم أخذ الزبون من أول عقد');
-    toast.success(`تم دمج ${billboardIds.length} لوحة من ${picked.length} عقود`);
   };
 
   // Save offer
@@ -1654,6 +1609,19 @@ export default function OffersPage() {
     return customers.find(c => c.id === customerId) || null;
   };
 
+  const contractCustomerKey = (c: any) => String(c.customer_id || c['Customer Name'] || '');
+  const contractCustomers = useMemo(() => {
+    const map = new Map<string, { key: string; name: string; count: number }>();
+    for (const c of contracts) {
+      const key = contractCustomerKey(c);
+      if (!key) continue;
+      const cur = map.get(key);
+      if (cur) cur.count += 1;
+      else map.set(key, { key, name: c['Customer Name'] || 'بدون اسم', count: 1 });
+    }
+    return Array.from(map.values()).sort((x, y) => x.name.localeCompare(y.name, 'ar'));
+  }, [contracts]);
+
   const filteredContracts = useMemo(() => {
     return contracts.filter(c => {
       const name = c['Customer Name'] || '';
@@ -1666,10 +1634,11 @@ export default function OffersPage() {
         adType.toLowerCase().includes(contractSearchQuery.toLowerCase());
       
       const matchesAdType = contractAdTypeFilter === 'all' || adType === contractAdTypeFilter;
+      const matchesCustomer = contractCustomerFilter === 'all' || contractCustomerKey(c) === contractCustomerFilter;
       
-      return matchesSearch && matchesAdType;
+      return matchesSearch && matchesAdType && matchesCustomer;
     });
-  }, [contracts, contractSearchQuery, contractAdTypeFilter]);
+  }, [contracts, contractSearchQuery, contractAdTypeFilter, contractCustomerFilter]);
 
   const currentCurrency = CURRENCIES.find(c => c.code === contractCurrency) || CURRENCIES[0];
 
@@ -1771,7 +1740,7 @@ export default function OffersPage() {
                   <DialogTrigger asChild>
                     <Button 
                       variant="outline" 
-                      onClick={() => { loadContracts(); setPickedContractNumbers([]); setShowContractDialog(true); }}
+                      onClick={() => { loadContracts(); setPickedContractNumbers([]); setContractCustomerFilter('all'); setShowContractDialog(true); }}
                       className="gap-2 border-primary/30 hover:bg-primary/10"
                     >
                       <Copy className="h-4 w-4" />
@@ -1782,7 +1751,7 @@ export default function OffersPage() {
                     <DialogHeader>
                       <DialogTitle className="flex items-center gap-2">
                         <FileText className="h-5 w-5" />
-                        اختيار عقد لإنشاء عرض منه
+                        اختيار عقد أو أكثر لإنشاء عرض منها
                       </DialogTitle>
                     </DialogHeader>
                     <div className="space-y-4">
@@ -1808,6 +1777,32 @@ export default function OffersPage() {
                           </SelectContent>
                         </Select>
                       </div>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <Select value={contractCustomerFilter} onValueChange={(v) => { setContractCustomerFilter(v); setPickedContractNumbers([]); }}>
+                          <SelectTrigger className="w-[260px]">
+                            <SelectValue placeholder="الزبون" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">كل الزبائن</SelectItem>
+                            {contractCustomers.map((cu) => (
+                              <SelectItem key={cu.key} value={cu.key}>{cu.name} ({cu.count})</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        {contractCustomerFilter !== 'all' && filteredContracts.length > 0 && (() => {
+                          const nums = filteredContracts.map((c) => Number(c.Contract_Number));
+                          const allPicked = nums.every((n) => pickedContractNumbers.includes(n));
+                          return (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setPickedContractNumbers(allPicked ? [] : nums)}
+                            >
+                              {allPicked ? 'إلغاء تحديد الكل' : `تحديد كل عقود الزبون (${nums.length})`}
+                            </Button>
+                          );
+                        })()}
+                      </div>
                       <ScrollArea className="h-[400px]">
                         {loadingContracts ? (
                           <div className="text-center py-10">جاري التحميل...</div>
@@ -1822,6 +1817,7 @@ export default function OffersPage() {
                                 <TableHead>الزبون</TableHead>
                                 <TableHead>نوع الإعلان</TableHead>
                                 <TableHead>التاريخ</TableHead>
+                                <TableHead>اللوحات</TableHead>
                                 <TableHead>الإجراء</TableHead>
                               </TableRow>
                             </TableHeader>
@@ -1840,6 +1836,7 @@ export default function OffersPage() {
                                     <Badge variant="outline">{c['Ad Type'] || '-'}</Badge>
                                   </TableCell>
                                   <TableCell>{c['Contract Date']}</TableCell>
+                                  <TableCell>{String(c.billboard_ids || '').split(',').filter((x: string) => x.trim()).length}</TableCell>
                                   <TableCell>
                                     <Button size="sm" onClick={() => handleCreateFromContract(c)}>
                                       اختيار
@@ -1851,17 +1848,17 @@ export default function OffersPage() {
                           </Table>
                         )}
                       </ScrollArea>
-                      {pickedContractNumbers.length >= 2 && (
+                      {pickedContractNumbers.length >= 1 && (
                         <div className="flex items-center justify-between gap-3 rounded-lg border border-primary/30 bg-primary/5 p-3">
                           <span className="text-sm text-muted-foreground">
-                            تم اختيار {pickedContractNumbers.length} عقود — سيتم دمج لوحاتها في عرض واحد
+                            {pickedContractNumbers.length === 1 ? 'تم اختيار عقد واحد' : `تم اختيار ${pickedContractNumbers.length} عقود — سيتم دمج لوحاتها في عرض واحد`}
                           </span>
                           <Button
                             onClick={() => handleCreateFromContracts(contracts.filter((c) => pickedContractNumbers.includes(Number(c.Contract_Number))))}
                             className="gap-2"
                           >
                             <Copy className="h-4 w-4" />
-                            إنشاء عرض من {pickedContractNumbers.length} عقود
+                            {pickedContractNumbers.length === 1 ? 'إنشاء عرض من العقد' : `إنشاء عرض من ${pickedContractNumbers.length} عقود`}
                           </Button>
                         </div>
                       )}

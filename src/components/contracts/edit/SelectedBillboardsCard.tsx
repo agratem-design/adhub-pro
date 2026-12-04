@@ -1193,10 +1193,13 @@ export function SelectedBillboardsCard({
                             onClick={() => { if (!bulkSelectMode) setBulkSelectMode(true); toggleBulkSelect(billboardId); }}
                           />
                         )}
+                        {/* التبديل والإيقاف لعقد محفوظ فقط (لا معنى لهما في عقد جديد) */}
+                        {contractNumber ? (<>
                         <span data-draft-operation={onQueueSwap ? '' : undefined} className="contents">
                           <CardIconButton icon={ArrowLeftRight} tone="primary" title={pendingSwapByOriginal.has(billboardId) ? 'تغيير التبديل المعلّق' : 'تبديل اللوحة'} onClick={() => { setSwappingBillboard(b); setSwapDialogOpen(true); }} />
                         </span>
                         <CardIconButton icon={PauseCircle} tone="warning" title="إيقاف مؤقت للوحة" onClick={() => { setQuickPausingBillboard(b); setQuickPauseOpen(true); }} />
+                        </>) : null}
                         <CardIconButton
                           icon={X}
                           tone="danger"

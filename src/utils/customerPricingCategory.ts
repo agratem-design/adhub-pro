@@ -1,10 +1,25 @@
 import { supabase } from '@/integrations/supabase/client';
 
+export type CustomerCategorySource = 'contract' | 'offer' | 'customer';
+export interface CustomerCategoryResult { category: string; source: CustomerCategorySource; }
+
+export const CUSTOMER_CATEGORY_SOURCE_LABEL: Record<CustomerCategorySource, string> = {
+  contract: 'آخر عقد للزبون',
+  offer: 'آخر عرض للزبون',
+  customer: 'بطاقة الزبون',
+};
+
 /**
- * الفئة السعرية التي تُطبَّق تلقائياً عند اختيار زبون في العقد أو العرض:
- * آخر فئة استُخدمت له (الأحدث بين آخر عقد وآخر عرض)، ثم فئة بطاقة الزبون إن لم يكن له تاريخ.
+ * الفئة السعرية التي تُطبَّق تلقائياً عند اختيار زبون في العقد أو العرض.
+ * - prefer = 'contract' (العقود): آخر عقد ← فئة بطاقة الزبون ← آخر عرض.
+ * - prefer = 'latest' (الافتراضي، العروض): الأحدث بين آخر عقد وآخر عرض ← فئة بطاقة الزبون.
+ * إن لم يوجد شيء تُعاد null ويبقى للمستدعي تطبيق الفئة الافتراضية.
  */
-export async function fetchCustomerPricingCategory(customerId?: string | null, customerName?: string | null): Promise<string | null> {
+export async function fetchCustomerPricingCategoryDetailed(
+  customerId?: string | null,
+  customerName?: string | null,
+  options: { prefer?: 'contract' | 'latest' } = {},
+): Promise<CustomerCategoryResult | null> {
   const name = (customerName || '').replace(/[,()"']/g, ' ').trim();
   if (!customerId && !name) return null;
 
@@ -17,7 +32,8 @@ export async function fetchCustomerPricingCategory(customerId?: string | null, c
     let row: any = null;
     if (customerId) row = (await base().eq('customer_id', customerId).maybeSingle()).data;
     if (!row && name) row = (await base().ilike('Customer Name', name).maybeSingle()).data;
-    return row ? { category: String(row.customer_category), date: String(row['Contract Date'] || '') } : null;
+    const category = String(row?.customer_category || '').trim();
+    return category ? { category, date: String(row['Contract Date'] || '') } : null;
   };
 
   const lastOffer = async () => {
@@ -29,16 +45,37 @@ export async function fetchCustomerPricingCategory(customerId?: string | null, c
     let row: any = null;
     if (customerId) row = (await base().eq('customer_id', customerId).maybeSingle()).data;
     if (!row && name) row = (await base().ilike('customer_name', name).maybeSingle()).data;
-    return row ? { category: String(row.pricing_category), date: String(row.created_at || '').slice(0, 10) } : null;
+    const category = String(row?.pricing_category || '').trim();
+    return category ? { category, date: String(row.created_at || '').slice(0, 10) } : null;
   };
 
-  const [contract, offer] = await Promise.all([lastContract(), lastOffer()]);
-  const latest = contract && offer ? (offer.date > contract.date ? offer : contract) : contract || offer;
-  if (latest?.category.trim()) return latest.category.trim();
-
-  if (customerId) {
+  const cardCategory = async () => {
+    if (!customerId) return null;
     const { data } = await supabase.from('customers').select('pricing_category').eq('id', customerId).maybeSingle();
-    if (data?.pricing_category) return String(data.pricing_category).trim();
+    const category = String(data?.pricing_category || '').trim();
+    return category || null;
+  };
+
+  const [contract, offer, card] = await Promise.all([lastContract(), lastOffer(), cardCategory()]);
+
+  if (options.prefer === 'contract') {
+    if (contract) return { category: contract.category, source: 'contract' };
+    if (card) return { category: card, source: 'customer' };
+    if (offer) return { category: offer.category, source: 'offer' };
+    return null;
   }
+
+  const latest = contract && offer ? (offer.date > contract.date ? 'offer' : 'contract') : contract ? 'contract' : offer ? 'offer' : null;
+  if (latest === 'contract') return { category: contract!.category, source: 'contract' };
+  if (latest === 'offer') return { category: offer!.category, source: 'offer' };
+  if (card) return { category: card, source: 'customer' };
   return null;
+}
+
+export async function fetchCustomerPricingCategory(
+  customerId?: string | null,
+  customerName?: string | null,
+  options: { prefer?: 'contract' | 'latest' } = {},
+): Promise<string | null> {
+  return (await fetchCustomerPricingCategoryDetailed(customerId, customerName, options))?.category ?? null;
 }

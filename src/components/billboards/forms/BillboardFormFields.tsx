@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useBillboardLevelInfo, orderLevelCodes } from '@/hooks/useBillboardLevelNames';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -47,6 +48,7 @@ export const BillboardFormFields: React.FC<BillboardFormFieldsProps> = ({
   setBillboardTypes,
   setDbSizes
 }) => {
+  const { data: levelInfo } = useBillboardLevelInfo();
   const [districtInput, setDistrictInput] = useState(form.District || '');
   const [showDistrictSuggestions, setShowDistrictSuggestions] = useState(false);
 
@@ -309,8 +311,13 @@ export const BillboardFormFields: React.FC<BillboardFormFieldsProps> = ({
                 <SelectValue placeholder="اختر" />
               </SelectTrigger>
               <SelectContent className="bg-popover border-border">
-                {levels.filter(lv => lv && String(lv).trim()).map((lv) => (
-                  <SelectItem key={lv} value={lv}>{lv}</SelectItem>
+                {orderLevelCodes(levels, levelInfo).map(({ code, name }) => (
+                  <SelectItem key={code} value={code}>
+                    <span className="inline-flex items-center gap-2">
+                      <span dir="ltr" className="inline-flex h-5 min-w-5 items-center justify-center rounded bg-muted px-1 text-xs font-bold">{code}</span>
+                      {name && <span className="text-muted-foreground">{name}</span>}
+                    </span>
+                  </SelectItem>
                 ))}
                 <SelectItem value="__add_new__" className="text-primary font-medium">
                   + إضافة مستوى

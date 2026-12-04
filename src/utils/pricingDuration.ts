@@ -24,15 +24,45 @@ export function readDurationPrice(row: any, key: string): number | null {
   return value == null || !Number.isFinite(Number(value)) ? null : Number(value);
 }
 
+/** عدد أشهر المدة؛ المدد المسجلة بالأيام فقط (months = 0) تُحوَّل من أيامها حتى لا تختفي من القوائم */
+export function durationMonthsOf(d: Pick<PricingDuration, 'months' | 'days'>): number {
+  const months = Number(d.months);
+  if (months > 0) return months;
+  const days = Number(d.days);
+  return days > 1 ? Math.round((days / 30) * 1000) / 1000 : 0;
+}
+
+const sameMonths = (d: PricingDuration, months: number) => Math.abs(durationMonthsOf(d) - months) < 0.001;
+
+export interface DurationOption { months: number; days: number; name: string; label: string; }
+
+/** خيارات مدة العقد: كل المدد النشطة من جدول المدد (عدا اليومي) مرتبة بالأيام، مع إبقاء المدة الحالية ظاهرة */
+export function contractDurationOptions(durations: PricingDuration[] = [], current?: number): DurationOption[] {
+  const list: DurationOption[] = durations
+    .filter(d => d.is_active !== false && d.db_column !== 'one_day' && durationMonthsOf(d) > 0)
+    .map(d => ({ months: durationMonthsOf(d), days: Number(d.days) || Math.round(durationMonthsOf(d) * 30), name: d.name, label: d.label }));
+  if (!durations.length) {
+    for (const m of [1, 2, 3, 6, 12]) list.push({ months: m, days: m === 12 ? 365 : m * 30, name: durationName(m), label: '' });
+  }
+  const cur = Number(current);
+  if (cur > 0 && !list.some(o => Math.abs(o.months - cur) < 0.001)) {
+    list.push({ months: cur, days: Math.round(cur * 30), name: durationName(cur, durations), label: 'مدة العقد الحالية' });
+  }
+  const seen = new Set<string>();
+  return list
+    .filter(o => { const k = o.months.toFixed(3); if (seen.has(k)) return false; seen.add(k); return true; })
+    .sort((a, b) => a.days - b.days || a.months - b.months);
+}
+
 export function durationPrice(row: any, months: number, durations: PricingDuration[] = []): number | null {
   const numMonths = Number(months);
-  const key = durations.find(d => Number(d.months) === numMonths)?.db_column ?? legacyColumns[numMonths];
+  const key = durations.find(d => sameMonths(d, numMonths))?.db_column ?? legacyColumns[numMonths];
   return key ? readDurationPrice(row, key) : null;
 }
 
 export function durationName(months: number | string, durations: PricingDuration[] = []): string {
   const num = Number(months);
-  const matched = durations.find(d => Number(d.months) === num);
+  const matched = durations.find(d => sameMonths(d, num));
   if (matched?.name) return matched.name;
   if (!Number.isFinite(num) || num <= 0) return '';
   if (num === 1) return 'شهر واحد';
@@ -44,7 +74,7 @@ export function durationName(months: number | string, durations: PricingDuration
 export function durationEnd(start: string, months: number, fixed: boolean, durations: PricingDuration[] = []): Date {
   const date = new Date(start);
   const numMonths = Number(months);
-  const duration = durations.find(d => Number(d.months) === numMonths && isCustomDuration(d.db_column));
+  const duration = durations.find(d => sameMonths(d, numMonths) && isCustomDuration(d.db_column));
   if (duration || fixed) {
     date.setDate(date.getDate() + (duration ? duration.days : Math.round(numMonths * 30)));
   } else {

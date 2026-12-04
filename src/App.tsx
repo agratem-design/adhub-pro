@@ -143,6 +143,7 @@ const LogoManagement = lazyRetry(() => import("./pages/LogoManagement"));
 const ExportContentSettings = lazyRetry(() => import("./pages/ExportContentSettings"));
 const ExportPricingList = lazyRetry(() => import("./pages/ExportPricingList"));
 const ContractClosureSimulator = lazyRetry(() => import("./pages/ContractClosureSimulator"));
+const ContractFullStop = lazyRetry(() => import("./pages/ContractFullStop"));
 const GoogleDriveUploaderPage = lazyRetry(() => import("./pages/GoogleDriveUploaderPage"));
 const GoogleCalendarSyncPage = lazyRetry(() => import("./pages/GoogleCalendarSyncPage"));
 const AlertsCenter = lazyRetry(() => import("./pages/AlertsCenter"));
@@ -247,6 +248,7 @@ const adminRoutes: { path: string; Component: React.LazyExoticComponent<any>; pe
   { path: "export-content-settings", Component: ExportContentSettings, permission: "settings" },
   { path: "export-pricing", Component: ExportPricingList, permission: "pricing" },
   { path: "contract-closure-simulator", Component: ContractClosureSimulator, permission: "contracts" },
+  { path: "contract-full-stop", Component: ContractFullStop, permission: "contracts" },
   { path: "drive-uploader", Component: GoogleDriveUploaderPage, permission: "settings" },
   { path: "google-calendar", Component: GoogleCalendarSyncPage },
   { path: "alerts-center", Component: AlertsCenter, permission: "overdue_payments" },

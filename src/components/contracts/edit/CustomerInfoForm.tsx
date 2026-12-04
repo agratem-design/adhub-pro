@@ -23,12 +23,14 @@ interface CustomerInfoFormProps {
   onSelectCustomer: (customer: { id: string; name: string; company?: string; phone?: string }) => void;
   customerCompany?: string | null;
   customerPhone?: string | null;
+  /** مصدر الفئة المطبّقة تلقائياً (آخر عقد، بطاقة الزبون...) */
+  pricingCategorySource?: string | null;
 }
 
 export function CustomerInfoForm({
   customerName, adType, setAdType, pricingCategory, setPricingCategory, pricingCategories, customers,
   customerOpen, setCustomerOpen, customerQuery, setCustomerQuery, onAddCustomer, onSelectCustomer,
-  customerCompany, customerPhone,
+  customerCompany, customerPhone, pricingCategorySource,
 }: CustomerInfoFormProps) {
   const [categoryOpen, setCategoryOpen] = useState(false);
   const [categoryQuery, setCategoryQuery] = useState('');
@@ -94,7 +96,7 @@ export function CustomerInfoForm({
         <Field label="نوع الإعلان" icon={Megaphone}>
           <Input value={adType} onChange={e => setAdType(e.target.value)} placeholder="مثال: مواد صحية" className="h-10" />
         </Field>
-        <Field label="الفئة السعرية" icon={Tag}>
+        <Field label="الفئة السعرية" icon={Tag} hint={pricingCategorySource ? `المصدر: ${pricingCategorySource} · يمكن تغييرها يدوياً` : undefined}>
           <Popover open={categoryOpen} onOpenChange={setCategoryOpen}>
             <PopoverTrigger asChild>
               <Button variant="outline" role="combobox" className="h-10 w-full justify-between font-medium">

@@ -4,6 +4,8 @@ import { applyPricingRules, defaultPricingRules, type PricingRules } from '@/uti
 import { usePersistedState } from '@/hooks/usePersistedState';
 import { useDefaultPricingCategory } from '@/hooks/useDefaultPricingCategory';
 import { CompanyPriceEditor } from '@/components/pricing/CompanyPriceEditor';
+import { PriceRoundingDialog } from '@/components/pricing/PriceRoundingDialog';
+import { ZeroSizesDialog } from '@/components/pricing/ZeroSizesDialog';
 import { normalizePrintLevels, resolvePrintLevels, type PrintLevelSelection } from '@/utils/pricingPrintLevels';
 import { escapePrintText, printSizeCatalog } from '@/utils/printSizeCatalog';
 import './PricingList.css';
@@ -268,11 +270,12 @@ export default function PricingList() {
     return result;
   }, [levels, sizesData, categories, pricingData]);
 
-  const [selectedLevel, setSelectedLevel] = useState<string>('A');
-  const [selectedMonthKey, setSelectedMonthKey] = useState<MonthKey>('سنة كاملة');
-  const [sizeFilter, setSizeFilter] = useState<string[]>([]);
-  const [otherCustomer, setOtherCustomer] = useState<string>(defaultPricingCategory);
-  const categoryInitialized = useRef(false);
+  // اختيارات الصفحة تُحفظ في الجلسة (تبقى عند التنقل وتحديث الصفحة)
+  const [selectedLevel, setSelectedLevel] = usePersistedState<string>('pricingList.level', 'A');
+  const [selectedMonthKey, setSelectedMonthKey] = usePersistedState<MonthKey>('pricingList.duration', 'سنة كاملة');
+  const [sizeFilter, setSizeFilter] = usePersistedState<string[]>('pricingList.sizeFilter', []);
+  const [otherCustomer, setOtherCustomer] = usePersistedState<string>('pricingList.customer', defaultPricingCategory);
+  const categoryInitialized = useRef((() => { try { return sessionStorage.getItem('pstate_pricingList.customer') !== null; } catch { return false; } })());
   useEffect(() => {
     if (defaultCategoryLoaded && !categoryInitialized.current) {
       setOtherCustomer(defaultPricingCategory);
@@ -284,7 +287,17 @@ export default function PricingList() {
   const [customCategoryOrder, setCustomCategoryOrder] = useState<string[]>(loadCachedCategoryOrder);
   const [categoryOrderOpen, setCategoryOrderOpen] = useState(false);
 
-  const [editing, setEditing] = useState<{ size: string; customer: string; month: MonthKeyAll } | null>(null);
+  const [editing, setEditing] = useState<{ size: string; customer: string; month: MonthKeyAll; level?: string } | null>(null);
+  // فئة المرجع للمقارنة (افتراضياً شركات) — محفوظة في هذا المتصفح
+  const [referenceCategory, setReferenceCategoryState] = useState<string>(() => {
+    try { return localStorage.getItem('pricingList.referenceCategory') || 'شركات'; } catch { return 'شركات'; }
+  });
+  const setReferenceCategory = (value: string) => {
+    setReferenceCategoryState(value);
+    try { localStorage.setItem('pricingList.referenceCategory', value); } catch {}
+  };
+  // عرض جميع المستويات معاً كأعمدة في الجدول
+  const [showAllLevels, setShowAllLevels] = usePersistedState('pricingList.showAllLevels', false);
 
   const [addCatOpen, setAddCatOpen] = useState(false);
   const [newCatName, setNewCatName] = useState('');
@@ -308,6 +321,9 @@ export default function PricingList() {
   // إضافة حالات حذف المقاس
   const [deleteSizeOpen, setDeleteSizeOpen] = useState(false);
   const [deletingSize, setDeletingSize] = useState<string | null>(null);
+  type DeleteSizeScope = 'duration' | 'level' | 'allLevels' | 'levelAllCategories';
+  const [deleteSizeScope, setDeleteSizeScope] = useState<DeleteSizeScope>('level');
+  const [deletingSizeBusy, setDeletingSizeBusy] = useState(false);
 
   const initialPrintSettings = useMemo(() => loadSavedPrintSettings(), []);
   const [printOpen, setPrintOpen] = useState(false);
@@ -326,7 +342,15 @@ export default function PricingList() {
   const [durationVisibility, setDurationVisibility] = useState<Record<string, boolean>>(initialPrintSettings.durationVisibility || {});
   const printMonthOptions = MONTH_OPTIONS.filter(option => durationVisibility[option.dbColumn] ?? ![15, 45].includes(option.days));
   const [excludedPrintSizes, setExcludedPrintSizes] = usePersistedState<string[]>('pricingList.excludedPrintSizes', []);
-  const effectivePrintLevels = selectedPrintLevels.filter(level => !savedRules.enabled || !savedRules.baseOnly || level === savedRules.baseLevel);
+  // طريقة عرض المستويات في الطباعة (تتجاوز قواعد التسعير المحفوظة عند اختيارها من نافذة الطباعة)
+  const [printLevelModeChoice, setPrintLevelMode] = usePersistedState<'full' | 'percent' | null>('pricingList.printLevelMode', null);
+  const [printReferenceChoice, setPrintReferenceLevel] = usePersistedState<string | null>('pricingList.printReferenceLevel', null);
+  const [showLevelPercentages, setShowLevelPercentages] = usePersistedState<boolean>('pricingList.printShowPercentages', true);
+  const [printPagePerLevel, setPrintPagePerLevel] = usePersistedState<boolean>('pricingList.printPagePerLevel', true);
+  const [printHideZeroSizes, setPrintHideZeroSizes] = usePersistedState<boolean>('pricingList.printHideZeroSizes', true);
+  const printLevelMode: 'full' | 'percent' = printLevelModeChoice ?? (savedRules.enabled && savedRules.baseOnly ? 'percent' : 'full');
+  const printReferenceLevel = [printReferenceChoice, savedRules.baseLevel].find(level => level && allLevels.includes(level)) || allLevels[0] || 'A';
+  const effectivePrintLevels = printLevelMode === 'percent' ? [printReferenceLevel] : selectedPrintLevels;
   const availablePrintSizes = [...new Set(pricingData.filter(row =>
     row.customer_category === printCategory && effectivePrintLevels.includes(row.billboard_level) && row.size?.trim() &&
     (!savedRules.enabled || !savedRules.sizeAliases[row.size]) &&
@@ -406,6 +430,8 @@ export default function PricingList() {
     toast.info('تمت استعادة الإعدادات الافتراضية للطباعة والتصدير');
   };
   const [relativeTarget, setRelativeTarget] = useState<{ customer: string; size?: string; level?: string } | null>(null);
+  const [roundingCustomer, setRoundingCustomer] = useState<string | null>(null);
+  const [zeroSizesCustomer, setZeroSizesCustomer] = useState<string | null>(null);
   const [showCompanyComparison, setShowCompanyComparison] = usePersistedState<boolean>('pricingList.showCompanyComparison', true);
   const [comparisonBenchmark, setComparisonBenchmark] = useState<string>('شركات');
 
@@ -685,8 +711,10 @@ export default function PricingList() {
   useEffect(() => {
     if (MONTH_OPTIONS.length > 0) {
       if (!hasInitializedDuration) {
-        const highestDuration = MONTH_OPTIONS[MONTH_OPTIONS.length - 1];
-        setSelectedMonthKey(highestDuration.key);
+        // احترام المدة المحفوظة في الجلسة؛ وإلا أعلى مدة
+        if (!MONTH_OPTIONS.some(m => m.key === selectedMonthKey)) {
+          setSelectedMonthKey(MONTH_OPTIONS[MONTH_OPTIONS.length - 1].key);
+        }
         setHasInitializedDuration(true);
       } else {
         const exists = MONTH_OPTIONS.some(m => m.key === selectedMonthKey);
@@ -906,55 +934,51 @@ export default function PricingList() {
     }
   };
 
-  // دالة حذف المقاس من قائمة الأسعار (يدعم الحذف على مستوى الفئة فقط أو المستوى بالكامل)
-  const deleteSize = async (deleteAllCategories: boolean = false) => {
+  // حذف المقاس: سعر مدة واحدة، أو من مستوى للفئة، أو من كل المستويات للفئة، أو من المستوى لكل الفئات
+  const openDeleteSize = (size: string, scope: DeleteSizeScope) => {
+    setDeletingSize(size);
+    setDeleteSizeScope(scope);
+    setDeleteSizeOpen(true);
+  };
+
+  const deleteSize = async () => {
     if (!deletingSize) return;
-
+    const targetCustomer = otherCustomer === PRIMARY_SENTINEL ? 'عادي' : otherCustomer;
+    const monthOption = MONTH_OPTIONS.find(m => m.key === selectedMonthKey);
+    setDeletingSizeBusy(true);
     try {
-      const targetCustomer = otherCustomer === PRIMARY_SENTINEL ? 'عادي' : otherCustomer;
-      console.log('[Pricing] بدء حذف المقاس...', deletingSize, selectedLevel, targetCustomer, deleteAllCategories);
-
-      if (!deleteAllCategories) {
-        // حذف من الفئة المحددة فقط
-        const { error } = await supabase
-          .from('pricing')
-          .delete()
-          .eq('size', deletingSize)
-          .eq('billboard_level', selectedLevel)
-          .eq('customer_category', targetCustomer);
-
-        if (error) {
-          console.error('[Pricing] خطأ في حذف المقاس من الفئة:', error);
-          toast.error(`حدث خطأ في حذف المقاس من فئة ${targetCustomer}: ${error.message}`);
-          return;
+      if (deleteSizeScope === 'duration') {
+        if (!monthOption) return;
+        const rows = pricingData.filter(p => p.size === deletingSize && p.customer_category === targetCustomer && (showAllLevels || p.billboard_level === selectedLevel));
+        for (const row of rows) {
+          const update: any = isCustomDuration(monthOption.dbColumn)
+            ? { duration_prices: Object.fromEntries(Object.entries((row as any).duration_prices || {}).filter(([k]) => k !== monthOption.dbColumn)) }
+            : { [monthOption.dbColumn]: 0 };
+          const { error } = await supabase.from('pricing').update(update).eq('id', row.id);
+          if (error) { toast.error(`تعذر حذف سعر ${deletingSize}: ${error.message}`); return; }
         }
-
-        toast.success(`تم حذف المقاس "${deletingSize}" من فئة "${targetCustomer}" بنجاح`);
+        toast.success(`تم حذف سعر «${monthOption.label}» للمقاس ${deletingSize} من فئة ${targetCustomer}`);
       } else {
-        // حذف لجميع الفئات في المستوى المحدد
-        const { error } = await supabase
-          .from('pricing')
-          .delete()
-          .eq('size', deletingSize)
-          .eq('billboard_level', selectedLevel);
-
-        if (error) {
-          console.error('[Pricing] خطأ في حذف المقاس من المستوى:', error);
-          toast.error(`حدث خطأ في حذف المقاس: ${error.message}`);
-          return;
-        }
-
-        toast.success(`تم حذف المقاس "${deletingSize}" من المستوى ${selectedLevel} بالكامل`);
+        let query = supabase.from('pricing').delete().eq('size', deletingSize);
+        if (deleteSizeScope !== 'levelAllCategories') query = query.eq('customer_category', targetCustomer);
+        if (deleteSizeScope !== 'allLevels') query = query.eq('billboard_level', selectedLevel);
+        const { error } = await query;
+        if (error) { toast.error(`حدث خطأ في حذف المقاس: ${error.message}`); return; }
+        toast.success(
+          deleteSizeScope === 'level' ? `تم حذف المقاس ${deletingSize} من فئة ${targetCustomer} في المستوى ${selectedLevel}`
+          : deleteSizeScope === 'allLevels' ? `تم حذف المقاس ${deletingSize} من فئة ${targetCustomer} في كل المستويات`
+          : `تم حذف المقاس ${deletingSize} من المستوى ${selectedLevel} لكل الفئات`
+        );
       }
-
-      // إعادة تحميل البيانات
       await loadData();
-
+      queryClient.invalidateQueries({ queryKey: ['pricing'] });
       setDeleteSizeOpen(false);
       setDeletingSize(null);
     } catch (error) {
       console.error('[Pricing] خطأ في الاتصال بقاعدة البيانات:', error);
       toast.error('حدث خطأ في الاتصال بقاعدة البيانات');
+    } finally {
+      setDeletingSizeBusy(false);
     }
   };
 
@@ -1403,6 +1427,18 @@ export default function PricingList() {
     return sizeFilter.length ? validSizes.filter(s => sizeFilter.includes(s)) : validSizes;
   }, [selectedLevel, sizeFilter, pricingData, sizesData, otherCustomer]);
 
+  // المقاسات عبر كل المستويات (لعرض «كل المستويات»)
+  const sizesAllLevels = useMemo(() => {
+    const customer = otherCustomer === PRIMARY_SENTINEL ? null : otherCustomer;
+    const names = Array.from(new Set(pricingData
+      .filter(p => !customer || p.customer_category === customer)
+      .map(p => p.size)))
+      .filter(s => s && s.trim() !== '');
+    const order = new Map(sizesData.map(s => [s.name, s.sort_order ?? 999] as [string, number]));
+    names.sort((a, b) => (order.get(a) ?? 999) - (order.get(b) ?? 999));
+    return sizeFilter.length ? names.filter(s => sizeFilter.includes(s)) : names;
+  }, [pricingData, sizesData, sizeFilter, otherCustomer]);
+
   // الحصول على جميع المقاسات من جدول الأسعار
   const allSizes = useMemo(() => {
     return Array.from(new Set(pricingData.map(p => p.size)));
@@ -1438,11 +1474,11 @@ export default function PricingList() {
     return uniqueCategories;
   }, [categories, pricingData]);
 
-  const getVal = (size: string, customer: string, month: MonthKeyAll): number | null => {
+  const getVal = (size: string, customer: string, month: MonthKeyAll, level: string = selectedLevel): number | null => {
     // البحث في قاعدة البيانات
     const dbRow = pricingData.find(p =>
       p.size === size &&
-      p.billboard_level === selectedLevel &&
+      p.billboard_level === level &&
       p.customer_category === customer
     );
 
@@ -1588,7 +1624,7 @@ export default function PricingList() {
     return null;
   }, [showCompanyComparison, otherCustomer, comparisonBenchmark, sizesForLevel, selectedMonthKey, pricingData, selectedLevel]);
 
-  const setVal = async (size: string, customer: string, month: MonthKeyAll, rawValue: number | string | null) => {
+  const setVal = async (size: string, customer: string, month: MonthKeyAll, rawValue: number | string | null, level: string = selectedLevel) => {
     try {
       const monthOption = MONTH_OPTIONS.find(m => m.key === month);
       if (!monthOption) return;
@@ -1607,7 +1643,7 @@ export default function PricingList() {
       // البحث عن السجل الموجود
       const existingRow = pricingData.find(p =>
         p.size === size &&
-        p.billboard_level === selectedLevel &&
+        p.billboard_level === level &&
         p.customer_category === customer
       );
 
@@ -1644,7 +1680,7 @@ export default function PricingList() {
         // إنشاء سجل جديد
         const newRow: any = {
           size,
-          billboard_level: selectedLevel,
+          billboard_level: level,
           customer_category: customer,
           one_month: 0,
           '2_months': 0,
@@ -1746,19 +1782,20 @@ export default function PricingList() {
     });
 
     // تحديد المستويات المطلوب طباعتها
-    const levelsToShow = resolvePrintLevels(levelFilter, allLevels).filter(level => !savedRules.enabled || !savedRules.baseOnly || level === savedRules.baseLevel);
-    const referenceLevel = allLevels.includes(savedRules.baseLevel) ? savedRules.baseLevel : allLevels[0];
+    const chosenLevels = resolvePrintLevels(levelFilter, allLevels);
+    const referenceLevel = printReferenceLevel;
+    const levelsToShow = printLevelMode === 'percent' ? [referenceLevel] : chosenLevels;
     const actualRates = pricingLevelPercentages(pricingData.filter(row => !excludedPrintSizes.includes(row.size)), cat, referenceLevel, allLevels, printMonthOptions.map(option => option.dbColumn));
     const percentageText = (rate: number) => rate === 0 ? 'بنفس السعر (0%)' : `${rate < 0 ? 'تخفيض' : 'زيادة'} ${Math.abs(rate)}%`;
-    const levelNotes = allLevels.filter(level => level !== referenceLevel && !savedRules.hiddenPrintLevels?.includes(level)).flatMap(level => {
-      const configured = savedRules.enabled ? savedRules.rates[level] : undefined;
+    const levelNotes = !showLevelPercentages ? [] : chosenLevels.filter(level => level !== referenceLevel && !savedRules.hiddenPrintLevels?.includes(level)).flatMap(level => {
+      const configured = savedRules.enabled && savedRules.baseLevel === referenceLevel ? savedRules.rates[level] : undefined;
       const rates = configured !== undefined ? [configured] : actualRates[level] || [];
       if (!rates.length) return [];
       const description = rates.length === 1 ? percentageText(rates[0]) : `${percentageText(rates[0])} إلى ${percentageText(rates[rates.length - 1])} حسب المقاس والمدة`;
       return [`المستوى ${level}: ${description}`];
     });
     const aliasNotes = savedRules.enabled ? Object.entries(savedRules.sizeAliases).filter(([size, source]) => !excludedPrintSizes.includes(size) && !excludedPrintSizes.includes(source)).map(([size, source]) => `${size} بنفس أسعار ${source}`) : [];
-    const rulesNote = levelNotes.length || aliasNotes.length ? `<aside class="pricing-rules-note"><strong>${escapePrintText(`فروق المستويات بالنسبة للمستوى ${referenceLevel}`)}</strong><div>${[...levelNotes, ...aliasNotes].map(note => `<span>${escapePrintText(note)}</span>`).join(' · ')}</div></aside>` : '';
+    const rulesNote = levelNotes.length || aliasNotes.length ? `<aside class="pricing-rules-note"><strong>${escapePrintText(levelNotes.length ? `أسعار المستويات بالنسبة للمستوى ${referenceLevel}` : 'مقاسات بنفس السعر')}</strong><div>${[...levelNotes, ...aliasNotes].map(note => `<span>${escapePrintText(note)}</span>`).join(' · ')}</div></aside>` : '';
 
 
     // جمع جميع المقاسات من المستويات المحددة
@@ -1776,25 +1813,40 @@ export default function PricingList() {
       level, size,
       row: pricingData.find(row => row.size?.trim() === size.trim() && row.billboard_level === level && row.customer_category === cat),
     })));
-    const { rows: printableEntries, columns: sheetDurations } = printablePricing(entries, printMonthOptions, (entry, option) => readDurationPrice(entry.row, option.dbColumn));
-    const includeLevel = showLevel || new Set(printableEntries.map(entry => entry.level)).size > 1;
-    const cards = printableEntries.map(entry => `<section class="size-card">
+    const entryPrice = (entry: typeof entries[number], option: typeof printMonthOptions[number]) => readDurationPrice(entry.row, option.dbColumn);
+    const basePrintable = printablePricing(entries, printMonthOptions, entryPrice);
+    // المقاس الذي سعره صفر في أي مدة مطبوعة لا يظهر في هذا المستوى
+    const printableEntries = printHideZeroSizes
+      ? basePrintable.rows.filter(entry => basePrintable.columns.every(option => (entryPrice(entry, option) ?? 0) > 0))
+      : basePrintable.rows;
+    const sheetDurations = basePrintable.columns.filter(option => printableEntries.some(entry => (entryPrice(entry, option) ?? 0) > 0));
+    const splitByLevel = printPagePerLevel && new Set(printableEntries.map(entry => entry.level)).size > 1;
+    const includeLevel = showLevel || (!splitByLevel && new Set(printableEntries.map(entry => entry.level)).size > 1);
+    const renderCard = (entry: typeof printableEntries[number]) => `<section class="size-card">
       <div class="size-heading"><div class="size-label"><span>مقاس المساحة الإعلانية</span><bdi dir="ltr">${escapePrintText(entry.size)}</bdi>${includeLevel ? `<small>${escapePrintText(entry.level)}</small>` : ''}</div><div class="print-size-label"><span>مقاس الطباعة</span><bdi dir="ltr">${escapePrintText(sizesData.find(size => size.name.trim() === entry.size.trim())?.print_size?.trim() || 'غير محدد')}</bdi></div></div>
       <div class="duration-prices" style="--columns: ${sheetDurations.length}; --price-font: ${Math.max(6, Math.min(11, 66 / sheetDurations.length))}pt; --label-font: ${Math.max(6, Math.min(11, 70 / sheetDurations.length))}pt">
         ${sheetDurations.map(option => { const value = readDurationPrice(entry.row, option.dbColumn); return `<div class="duration-price"><div class="duration-label">${option.days} يوم</div><div class="price"><bdi>${value != null && value > 0 ? Number(value).toLocaleString('ar-LY') : '—'}</bdi>${value != null && value > 0 ? '<small>د.ل</small>' : ''}</div></div>`; }).join('')}
       </div>
-    </section>`).join('');
-    const levelPages = `<div class="page consolidated-page"><div class="consolidated-frame"><div id="single-sheet-content">
+    </section>`;
+    // صفحة واحدة لكل المستويات، أو صفحة مستقلة لكل مستوى
+    const pageGroups = splitByLevel
+      ? levelsToShow.map(level => ({ level, entries: printableEntries.filter(entry => entry.level === level) })).filter(group => group.entries.length)
+      : [{ level: '', entries: printableEntries }];
+    const renderPage = (group: { level: string; entries: typeof printableEntries }) => {
+      const levelLabel = group.level ? `المستوى ${group.level}${levels.find(l => l.level_code === group.level)?.level_name ? ` — ${levels.find(l => l.level_code === group.level)!.level_name}` : ''}` : '';
+      return `<div class="page consolidated-page"><div class="consolidated-frame"><div class="single-sheet-content">
       <header class="header">
         ${logoSrc ? `<div class="logo-area"><img src="${escapePrintText(logoSrc)}" class="logo" alt="شعار" /></div>` : ''}
         <div class="title-area"><h1 class="main-title"><span>أسعار إيجار</span><br><span>المساحات الإعلانية</span></h1><p class="header-note">السعر يشمل التركيب · لا يشمل تكلفة الطباعة</p></div>
       </header>
-      <div class="sheet-meta"><span>${escapePrintText(monthYearDisplay)}</span><span>جميع الأسعار بالدينار الليبي</span></div>
+      <div class="sheet-meta"><span>${escapePrintText(monthYearDisplay)}</span>${levelLabel ? `<span><strong>${escapePrintText(levelLabel)}</strong></span>` : ''}<span>جميع الأسعار بالدينار الليبي</span></div>
       ${savedRules.position === 'top' ? rulesNote : ''}
-      <div class="price-cards" data-count="${printableEntries.length}">${cards}</div>
+      <div class="price-cards" data-count="${group.entries.length}">${group.entries.map(renderCard).join('')}</div>
       ${savedRules.position === 'bottom' ? rulesNote : ''}
       <footer class="footer"><span>تاريخ الإصدار: ${today}</span><span>الأسعار قابلة للتغيير</span></footer>
     </div></div></div>`;
+    };
+    const levelPages = pageGroups.map(renderPage).join('');
 
     return `<!DOCTYPE html>
 <html dir="rtl" lang="ar">
@@ -1811,10 +1863,12 @@ export default function PricingList() {
   ${levelPages}
 <script>
 function fitPriceSheet() {
-  const content = document.getElementById('single-sheet-content');
-  const frame = document.querySelector('.consolidated-frame');
+  document.querySelectorAll('.consolidated-frame').forEach(fitFrame);
+}
+function fitFrame(frame) {
+  const content = frame.querySelector('.single-sheet-content');
   const cards = content && content.querySelector('.price-cards');
-  if (!content || !frame || !cards) return;
+  if (!content || !cards) return;
   const style = getComputedStyle(frame);
   const height = frame.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) - 2;
   const width = frame.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 1;
@@ -1837,9 +1891,26 @@ document.fonts.ready.then(fitPriceSheet);
 </html>`;
   };
 
+  // Ctrl+P: يفتح نافذة الطباعة، وإن كانت مفتوحة يطبع مباشرة
+  const printShortcutRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'p') {
+        event.preventDefault();
+        printShortcutRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  printShortcutRef.current = () => {
+    if (!printOpen) { setPrintCategory(otherCustomer === PRIMARY_SENTINEL ? 'عادي' : otherCustomer); setPrintOpen(true); return; }
+    if (autoSavePrintSettings) savePrintSettings(false);
+    handlePrint();
+  };
+
   const handlePrint = () => {
-    if (savedRules.enabled && savedRules.baseOnly && !selectedPrintLevels.includes(savedRules.baseLevel)) { toast.info('اختر المستوى المرجعي للطباعة أو ألغِ طباعة المستوى المرجعي فقط'); return; }
-    if (!selectedPrintLevels.length) { toast.info('اختر مستوى واحدًا على الأقل للطباعة'); return; }
+    if (printLevelMode === 'full' && !selectedPrintLevels.length) { toast.info('اختر مستوى واحدًا على الأقل للطباعة'); return; }
     if (!printMonthOptions.length) { toast.info('اختر مدة واحدة على الأقل للطباعة'); return; }
     if (!includedPrintSizeCount) { toast.info('اختر مقاسًا واحدًا على الأقل للطباعة'); return; }
     const hasPrices = pricingData.some(row => !excludedPrintSizes.includes(row.size) && row.customer_category === printCategory && effectivePrintLevels.includes(row.billboard_level) && printMonthOptions.some(option => (readDurationPrice(row, option.dbColumn) ?? 0) > 0));
@@ -2055,165 +2126,275 @@ document.fonts.ready.then(fitPriceSheet);
         </div>
       </header>
       {workspaceView === 'rules' && <PricingRulesEditor value={rules} savedValue={savedRules} onChange={setRules} levels={allLevels} sizes={sizesData.map(size => size.name)} onSave={saveRules} onSaveDisplay={saveRulesDisplay} busy={savingRules} />}
-      <div hidden={workspaceView !== 'prices'}>
-      <Card className="rounded-2xl border border-border bg-card shadow-sm overflow-hidden">
-        <CardHeader className="pricing-page-header p-4 sm:p-5 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div><CardTitle className="text-lg font-bold">اختر الأسعار التي تريد عرضها</CardTitle><p className="mt-1 text-sm text-muted-foreground">حدد الفئة والمستوى والمدة، ثم عدّل السعر مباشرة من الجدول.</p></div>
-            <div className="flex gap-2">
-              <Button variant="outline" onClick={() => setManagementOpen(true)}>إدارة القائمة</Button>
-              <Button onClick={() => { setPrintCategory(otherCustomer === PRIMARY_SENTINEL ? 'عادي' : otherCustomer); setPrintOpen(true); }}><Printer className="h-4 w-4 ml-2" />طباعة وتصدير</Button>
-            </div>
-          </div>
-          <div className="grid gap-4 sm:grid-cols-2 pricing-main-filters">
-            <label className="space-y-2 min-w-0"><span className="text-sm font-semibold block">فئة العميل</span><Select value={otherCustomer} onValueChange={category => { categoryInitialized.current = true; setOtherCustomer(category); }}><SelectTrigger className="h-11"><SelectValue placeholder="اختر الفئة" /></SelectTrigger><SelectContent><SelectItem value={PRIMARY_SENTINEL}>الفئات الأساسية</SelectItem>{orderedCategories.map(category => <SelectItem key={category} value={category}>{category}</SelectItem>)}</SelectContent></Select></label>
-            <div className="space-y-2 min-w-0"><span className="text-sm font-semibold block">المقاسات</span><MultiSelect options={allSizes.filter(Boolean).map(size => ({ label: size, value: size }))} value={sizeFilter} onChange={setSizeFilter} placeholder="جميع المقاسات" className="w-full min-h-11" /></div>
-          </div>
-          <div className="space-y-4 border-t border-border pt-4">
-            <div role="group" aria-label="مستوى اللوحات" className="space-y-2">
-              <span className="text-sm font-semibold flex items-center gap-2"><Layers className="h-4 w-4 text-primary" />مستوى اللوحات</span>
-              <div className="flex flex-wrap gap-2">{allLevels.map(code => <Button key={code} type="button" variant={selectedLevel === code ? 'default' : 'outline'} aria-pressed={selectedLevel === code} className="h-10 min-w-16" onClick={() => setSelectedLevel(code)}>{levels.find(level => level.level_code === code)?.level_name || code}<span className="mr-1 text-xs opacity-70">({code})</span></Button>)}</div>
-            </div>
-            <div role="group" aria-label="مدة الإيجار" className="space-y-2">
-              <span className="text-sm font-semibold flex items-center gap-2"><Calendar className="h-4 w-4 text-primary" />مدة الإيجار</span>
-              <div className="flex flex-wrap gap-2">{MONTH_OPTIONS.map(option => <Button key={option.key} type="button" variant={selectedMonthKey === option.key ? 'default' : 'outline'} aria-pressed={selectedMonthKey === option.key} className="h-10 gap-2" onClick={() => setSelectedMonthKey(option.key)}>{option.label}<span className="text-xs opacity-70">{option.days} يوم</span></Button>)}</div>
-            </div>
-          </div>
-          {sizeFilter.length > 0 && <Button variant="ghost" size="sm" className="self-start" onClick={() => setSizeFilter([])}><X className="w-4 h-4 ml-2" />إلغاء تصفية المقاسات</Button>}
-        </CardHeader>
-        <CardContent className="p-4 sm:p-6 space-y-4">
-          <div className="flex flex-wrap justify-between items-center gap-3">
-            <p className="text-sm text-muted-foreground font-medium">
-              {sizesForLevel.length} مقاس متاح لفئة «{otherCustomer === PRIMARY_SENTINEL ? 'عادي' : otherCustomer}» في المستوى {selectedLevel} · الأسعار بالدينار الليبي
-            </p>
-            <div className="flex items-center gap-2 flex-wrap">
-              <Button 
-                variant="default" 
-                size="sm" 
-                onClick={() => setAddSizeOpen(true)}
-                className="gap-1.5 h-9 font-bold cursor-pointer"
-              >
-                <Plus className="h-4 w-4" />
-                <span>إضافة مقاس للفئة</span>
-              </Button>
-              <Button 
-                variant="outline" 
-                size="sm" 
-                onClick={() => setRelativeTarget({
-                  customer: otherCustomer === PRIMARY_SENTINEL ? 'عادي' : otherCustomer,
-                  level: selectedLevel,
-                })}
-                className="gap-1.5 h-9 cursor-pointer"
-              >
-                <Percent className="h-4 w-4 ml-1" />
-                <span>{otherCustomer === 'شركات' ? 'تعديل أسعار المستوى بنسبة' : 'تعديل أسعار الفئة بنسبة'}</span>
-              </Button>
-            </div>
-          </div>
-          <div className="overflow-auto rounded-xl border border-border" role="region" aria-label="جدول الأسعار" tabIndex={0}>
-            <table className="w-full min-w-[700px] text-right text-sm">
-              <thead className="bg-muted">
-                <tr>
-                  {['المقاس', 'سعر الشركات', `سعر ${otherCustomer === PRIMARY_SENTINEL ? 'عادي' : otherCustomer}`, 'الفرق عن الشركات', 'الإجراءات'].map((title,i) => (
-                    <th key={i} className="p-4 font-bold border-b">{title}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {sizesForLevel.map(size => {
-                  const customer = otherCustomer === PRIMARY_SENTINEL ? 'عادي' : otherCustomer;
-                  const price = getVal(size, customer, selectedMonthKey);
-                  const base = getVal(size, 'شركات', selectedMonthKey);
-                  const diff = price != null && base != null && base > 0 ? price - base : null;
-                  const isEditing = editing?.size === size && editing.customer === customer && editing.month === selectedMonthKey;
-                  return (
-                    <tr key={size} className="border-b last:border-0 even:bg-muted/20 hover:bg-primary/5 transition-colors">
-                      <th scope="row" className="p-4 text-base font-bold"><bdi>{size}</bdi></th>
-                      <td className="p-4 tabular-nums">{base == null ? 'غير محدد' : formatPriceWithCommas(base)}</td>
-                      <td className="p-3">
-                        {isEditing ? (
-                          <PriceFormattedInput 
-                            autoFocus 
-                            initialValue={price} 
-                            aria-label={`سعر ${size}`} 
-                            onCommit={(newVal) => {
-                              if (newVal !== price) {
-                                void setVal(size, customer, selectedMonthKey, newVal); 
-                              }
-                              setEditing(null); 
-                            }}
-                            onCancel={() => setEditing(null)}
-                          />
-                        ) : (
-                          <button 
-                            className="inline-flex items-center gap-3 rounded-lg px-3 py-2 font-bold text-base hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-primary cursor-pointer" 
-                            onClick={() => setEditing({ size, customer, month: selectedMonthKey })} 
-                            aria-label={`تعديل سعر ${size} لفئة ${customer}`}
-                          >
-                            {price == null ? 'إضافة سعر' : formatPriceWithCommas(price)}
-                            <Edit2 className="h-3.5 w-3.5 text-muted-foreground" />
-                          </button>
-                        )}
-                      </td>
-                      <td className="p-4">
-                        {diff == null ? (
-                          <span className="text-muted-foreground">لا تتوفر مقارنة</span>
-                        ) : diff === 0 ? (
-                          <span className="text-muted-foreground">نفس السعر</span>
-                        ) : (
-                          <div className={diff < 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}>
-                            <span className="font-bold">{diff < 0 ? 'أقل' : 'أعلى'} {Math.abs(diff / base! * 100).toFixed(1)}%</span>
-                            <span className="block text-xs mt-1">بفارق {Math.abs(diff).toLocaleString('ar-LY')} د.ل</span>
-                          </div>
-                        )}
-                      </td>
-                      <td className="p-3">
-                        <div className="flex items-center gap-1.5 justify-start flex-wrap">
-                          <Button 
-                            variant="outline" 
-                            size="sm" 
-                            onClick={() => setRelativeTarget({ customer, size, level: selectedLevel })}
-                            className="h-8 text-xs font-semibold cursor-pointer"
-                          >
-                            نسبة / تصفير
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-8 px-2.5 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive border border-transparent hover:border-destructive/20 gap-1 rounded-lg cursor-pointer"
-                            onClick={() => {
-                              setDeletingSize(size);
-                              setDeleteSizeOpen(true);
-                            }}
-                            title={`حذف مقاس ${size} من فئة ${customer}`}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            <span>حذف من الفئة</span>
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-                {sizesForLevel.length === 0 && (
-                  <tr>
-                    <td colSpan={5} className="p-10 text-center text-muted-foreground">
-                      <div className="space-y-3">
-                        <p>لا توجد مقاسات مسجلة لفئة «{otherCustomer === PRIMARY_SENTINEL ? 'عادي' : otherCustomer}» في المستوى {selectedLevel}.</p>
-                        <Button variant="outline" size="sm" onClick={() => setAddSizeOpen(true)} className="gap-1.5 cursor-pointer">
-                          <Plus className="h-4 w-4" />
-                          <span>إضافة مقاس لهذه الفئة الآن</span>
-                        </Button>
-                      </div>
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+      <div hidden={workspaceView !== 'prices'} className="space-y-4">
+      {(() => {
+        const activeCustomer = otherCustomer === PRIMARY_SENTINEL ? 'عادي' : otherCustomer;
+        const isBaseCategory = activeCustomer === referenceCategory;
+        const levelName = (code: string) => levels.find(level => level.level_code === code)?.level_name || code;
+        const referenceOptions = [...new Set([referenceCategory, 'شركات', ...orderedCategories])];
+        const activeMonth = MONTH_OPTIONS.find(option => option.key === selectedMonthKey);
+        const activeLevelName = levels.find(level => level.level_code === selectedLevel)?.level_name || selectedLevel;
+        const pricedCount = showAllLevels
+          ? sizesAllLevels.reduce((n, size) => n + allLevels.filter(code => getVal(size, activeCustomer, selectedMonthKey, code) != null).length, 0)
+          : sizesForLevel.filter(size => getVal(size, activeCustomer, selectedMonthKey) != null).length;
+        return (
+          <>
+            {/* شريط الاختيار: الفئة + المقاسات + المستوى + المدة */}
+            <Card className="rounded-2xl border border-border bg-card shadow-sm">
+              <CardContent className="p-4 sm:p-5 space-y-4">
+                <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto] md:items-end pricing-main-filters">
+                  <label className="space-y-1.5 min-w-0">
+                    <span className="text-sm font-semibold flex items-center gap-2"><Users className="h-4 w-4 text-primary" />فئة العميل</span>
+                    <Select value={otherCustomer} onValueChange={category => { categoryInitialized.current = true; setOtherCustomer(category); }}>
+                      <SelectTrigger className="h-11 font-bold"><SelectValue placeholder="اختر الفئة" /></SelectTrigger>
+                      <SelectContent><SelectItem value={PRIMARY_SENTINEL}>الفئات الأساسية</SelectItem>{orderedCategories.map(category => <SelectItem key={category} value={category}>{category}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </label>
+                  <div className="space-y-1.5 min-w-0">
+                    <span className="text-sm font-semibold flex items-center gap-2"><Filter className="h-4 w-4 text-primary" />المقاسات</span>
+                    <div className="flex items-center gap-2">
+                      <MultiSelect options={allSizes.filter(Boolean).map(size => ({ label: size, value: size }))} value={sizeFilter} onChange={setSizeFilter} placeholder="جميع المقاسات" className="w-full min-h-11" />
+                      {sizeFilter.length > 0 && <Button variant="ghost" size="icon" className="h-11 w-11 shrink-0" onClick={() => setSizeFilter([])} title="إلغاء تصفية المقاسات" aria-label="إلغاء تصفية المقاسات"><X className="h-4 w-4" /></Button>}
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <Button variant="outline" className="h-11" onClick={() => setManagementOpen(true)}>إدارة القائمة</Button>
+                    <Button className="h-11" onClick={() => { setPrintCategory(activeCustomer); setPrintOpen(true); }}><Printer className="h-4 w-4 ml-2" />طباعة وتصدير</Button>
+                  </div>
+                </div>
 
-        </CardContent>
-      </Card>
+                <div className="grid gap-4 border-t border-border pt-4 lg:grid-cols-2">
+                  <div role="group" aria-label="مستوى اللوحات" className="space-y-1.5 min-w-0">
+                    <span className="text-sm font-semibold flex items-center gap-2"><Layers className="h-4 w-4 text-primary" />مستوى اللوحات</span>
+                    <div className="flex flex-wrap gap-1.5 rounded-xl bg-muted/50 p-1.5">
+                      <button type="button" aria-pressed={showAllLevels} onClick={() => { setShowAllLevels(true); setEditing(null); }}
+                        className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors ${showAllLevels ? 'bg-background font-bold text-primary shadow-sm ring-1 ring-primary/40' : 'text-muted-foreground hover:bg-background/60 hover:text-foreground'}`}>
+                        <Layers className="h-4 w-4" />كل المستويات
+                      </button>
+                      {allLevels.map(code => (
+                        <button key={code} type="button" aria-pressed={!showAllLevels && selectedLevel === code} onClick={() => { setShowAllLevels(false); setSelectedLevel(code); setEditing(null); }}
+                          className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors ${!showAllLevels && selectedLevel === code ? 'bg-background font-bold text-primary shadow-sm ring-1 ring-primary/40' : 'text-muted-foreground hover:bg-background/60 hover:text-foreground'}`}>
+                          <span dir="ltr" className={`flex h-6 min-w-6 items-center justify-center rounded-md px-1 text-xs font-bold ${!showAllLevels && selectedLevel === code ? 'bg-primary text-primary-foreground' : 'bg-muted'}`}>{code}</span>
+                          {levels.find(level => level.level_code === code)?.level_name || code}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div role="group" aria-label="مدة الإيجار" className="space-y-1.5 min-w-0">
+                    <span className="text-sm font-semibold flex items-center gap-2"><Calendar className="h-4 w-4 text-primary" />مدة الإيجار</span>
+                    <div className="flex flex-wrap gap-1.5 rounded-xl bg-muted/50 p-1.5">
+                      {MONTH_OPTIONS.map(option => (
+                        <button key={option.key} type="button" aria-pressed={selectedMonthKey === option.key} onClick={() => setSelectedMonthKey(option.key)} title={`${option.days} يوم`}
+                          className={`rounded-lg px-3 py-2 text-sm transition-colors ${selectedMonthKey === option.key ? 'bg-background font-bold text-primary shadow-sm ring-1 ring-primary/40' : 'text-muted-foreground hover:bg-background/60 hover:text-foreground'}`}>
+                          {option.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* جدول الأسعار */}
+            <Card className="rounded-2xl border border-border bg-card shadow-sm overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-muted/30 px-4 py-3 sm:px-5">
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold">
+                    أسعار فئة «{activeCustomer}» · {showAllLevels ? 'كل المستويات' : <>المستوى {activeLevelName} <span dir="ltr" className="text-muted-foreground">({selectedLevel})</span></>} · {activeMonth?.label || selectedMonthKey}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {(showAllLevels ? sizesAllLevels : sizesForLevel).length} مقاس · {pricedCount} سعر مسجّل · الأسعار بالدينار الليبي · انقر على السعر لتعديله
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="flex items-center gap-2 text-sm">
+                    <span className="text-muted-foreground whitespace-nowrap">المقارنة مع</span>
+                    <Select value={referenceCategory} onValueChange={setReferenceCategory}>
+                      <SelectTrigger className="h-9 w-36 bg-background" aria-label="فئة المرجع للمقارنة"><SelectValue /></SelectTrigger>
+                      <SelectContent>{referenceOptions.map(category => <SelectItem key={category} value={category}>{category}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </label>
+                  <Button variant="outline" size="sm" className="h-9 gap-1.5" onClick={() => setRelativeTarget({ customer: activeCustomer, level: selectedLevel })}>
+                    <Percent className="h-4 w-4" />{activeCustomer === 'شركات' ? 'تعديل المستوى بنسبة' : 'تعديل الفئة بنسبة'}
+                  </Button>
+                  <Button variant="outline" size="sm" className="h-9 gap-1.5" onClick={() => setZeroSizesCustomer(activeCustomer)} title="تصفير مقاسات في مستوى حتى لا تظهر في طباعته">
+                    <EyeOff className="h-4 w-4" />تصفير مقاسات
+                  </Button>
+                  <Button variant="outline" size="sm" className="h-9 gap-1.5" onClick={() => setRoundingCustomer(activeCustomer)} title="تقريب الأسعار إلى أقرب 500 أو 1000">
+                    <ArrowUpDown className="h-4 w-4" />تقريب الأسعار
+                  </Button>
+                  <Button size="sm" className="h-9 gap-1.5 font-bold" disabled={showAllLevels} title={showAllLevels ? 'اختر مستوى لإضافة مقاس له' : undefined} onClick={() => setAddSizeOpen(true)}>
+                    <Plus className="h-4 w-4" />إضافة مقاس
+                  </Button>
+                </div>
+              </div>
+              {showAllLevels ? (
+              <div className="overflow-auto" role="region" aria-label="جدول الأسعار لكل المستويات" tabIndex={0}>
+                <table className="w-full min-w-[560px] text-right text-sm">
+                  <thead className="bg-muted/60">
+                    <tr>
+                      <th className="sticky right-0 z-10 bg-muted p-3 sm:px-5 font-bold border-b">المقاس</th>
+                      {allLevels.map(code => (
+                        <th key={code} className="p-3 border-b text-center">
+                          <div className="font-bold"><span dir="ltr">{code}</span></div>
+                          <div className="text-xs font-normal text-muted-foreground">{levelName(code)}</div>
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sizesAllLevels.map(size => (
+                      <tr key={size} className="border-b last:border-0 even:bg-muted/15 hover:bg-primary/5 transition-colors">
+                        <th scope="row" className="sticky right-0 z-10 bg-card p-3 sm:px-5 text-base font-bold">
+                          <div className="flex items-center justify-between gap-2">
+                            <bdi dir="ltr">{size}</bdi>
+                            <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                              onClick={() => openDeleteSize(size, 'allLevels')}
+                              title={`حذف مقاس ${size} من فئة ${activeCustomer}`} aria-label={`حذف مقاس ${size} من فئة ${activeCustomer}`}>
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </th>
+                        {allLevels.map(code => {
+                          const price = getVal(size, activeCustomer, selectedMonthKey, code);
+                          const base = isBaseCategory ? null : getVal(size, referenceCategory, selectedMonthKey, code);
+                          const diff = price != null && base != null && base > 0 ? price - base : null;
+                          const isEditing = editing?.size === size && editing.customer === activeCustomer && editing.month === selectedMonthKey && editing.level === code;
+                          return (
+                            <td key={code} className="p-1.5 text-center align-middle">
+                              {isEditing ? (
+                                <PriceFormattedInput
+                                  autoFocus
+                                  initialValue={price}
+                                  aria-label={`سعر ${size} المستوى ${code}`}
+                                  onCommit={(newVal) => {
+                                    if (newVal !== price) void setVal(size, activeCustomer, selectedMonthKey, newVal, code);
+                                    setEditing(null);
+                                  }}
+                                  onCancel={() => setEditing(null)}
+                                />
+                              ) : (
+                                <button
+                                  className={`w-full rounded-lg border border-transparent px-2 py-1.5 tabular-nums hover:border-primary/30 hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-primary ${price == null ? 'text-muted-foreground' : 'font-bold'}`}
+                                  onClick={() => setEditing({ size, customer: activeCustomer, month: selectedMonthKey, level: code })}
+                                  aria-label={`تعديل سعر ${size} المستوى ${code}`}
+                                >
+                                  <span className="block">{price == null ? '—' : formatPriceWithCommas(price)}</span>
+                                  {!isBaseCategory && base != null && (
+                                    <span className={`block text-[11px] font-normal ${diff == null || diff === 0 ? 'text-muted-foreground' : diff < 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
+                                      {referenceCategory}: {formatPriceWithCommas(base)}{diff ? ` (${diff > 0 ? '+' : ''}${(diff / base * 100).toFixed(0)}%)` : ''}
+                                    </span>
+                                  )}
+                                </button>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                    {sizesAllLevels.length === 0 && (
+                      <tr><td colSpan={allLevels.length + 1} className="p-10 text-center text-muted-foreground">لا توجد مقاسات مسجلة لفئة «{activeCustomer}».</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              ) : (
+              <div className="overflow-auto" role="region" aria-label="جدول الأسعار" tabIndex={0}>
+                <table className="w-full min-w-[560px] text-right text-sm">
+                  <thead className="bg-muted/60">
+                    <tr>
+                      <th className="p-3 sm:px-5 font-bold border-b">المقاس</th>
+                      <th className="p-3 font-bold border-b">سعر «{activeCustomer}»</th>
+                      {!isBaseCategory && <th className="p-3 font-bold border-b text-muted-foreground">سعر {referenceCategory} (مرجع)</th>}
+                      {!isBaseCategory && <th className="p-3 font-bold border-b text-muted-foreground">الفرق عن {referenceCategory}</th>}
+                      <th className="p-3 font-bold border-b w-[1%] whitespace-nowrap text-center">إجراءات</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sizesForLevel.map(size => {
+                      const customer = activeCustomer;
+                      const price = getVal(size, customer, selectedMonthKey);
+                      const base = getVal(size, referenceCategory, selectedMonthKey);
+                      const diff = price != null && base != null && base > 0 ? price - base : null;
+                      const isEditing = editing?.size === size && editing.customer === customer && editing.month === selectedMonthKey;
+                      return (
+                        <tr key={size} className="border-b last:border-0 even:bg-muted/15 hover:bg-primary/5 transition-colors">
+                          <th scope="row" className="p-3 sm:px-5 text-base font-bold"><bdi dir="ltr">{size}</bdi></th>
+                          <td className="p-2">
+                            {isEditing ? (
+                              <PriceFormattedInput
+                                autoFocus
+                                initialValue={price}
+                                aria-label={`سعر ${size}`}
+                                onCommit={(newVal) => {
+                                  if (newVal !== price) void setVal(size, customer, selectedMonthKey, newVal);
+                                  setEditing(null);
+                                }}
+                                onCancel={() => setEditing(null)}
+                              />
+                            ) : (
+                              <button
+                                className={`group inline-flex min-w-32 items-center justify-between gap-3 rounded-lg border border-transparent px-3 py-2 text-base tabular-nums hover:border-primary/30 hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-primary ${price == null ? 'text-muted-foreground' : 'font-bold'}`}
+                                onClick={() => setEditing({ size, customer, month: selectedMonthKey })}
+                                aria-label={`تعديل سعر ${size} لفئة ${customer}`}
+                              >
+                                {price == null ? '+ إضافة سعر' : formatPriceWithCommas(price)}
+                                <Edit2 className="h-3.5 w-3.5 opacity-40 group-hover:opacity-100" />
+                              </button>
+                            )}
+                          </td>
+                          {!isBaseCategory && <td className="p-3 tabular-nums text-muted-foreground">{base == null ? '—' : formatPriceWithCommas(base)}</td>}
+                          {!isBaseCategory && (
+                            <td className="p-3">
+                              {diff == null ? (
+                                <span className="text-muted-foreground">—</span>
+                              ) : diff === 0 ? (
+                                <span className="text-muted-foreground">نفس السعر</span>
+                              ) : (
+                                <span className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-bold ${diff < 0 ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' : 'bg-amber-500/10 text-amber-700 dark:text-amber-400'}`}>
+                                  {diff < 0 ? <TrendingDown className="h-3.5 w-3.5" /> : <TrendingUp className="h-3.5 w-3.5" />}
+                                  {diff < 0 ? 'أقل' : 'أعلى'} {Math.abs(diff / base! * 100).toFixed(1)}%
+                                  <span className="font-normal opacity-80">({Math.abs(diff).toLocaleString('en-US')} د.ل)</span>
+                                </span>
+                              )}
+                            </td>
+                          )}
+                          <td className="p-2">
+                            <div className="flex items-center justify-center gap-1">
+                              <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setRelativeTarget({ customer, size, level: selectedLevel })}
+                                title="تعديل بنسبة / تصفير" aria-label={`تعديل سعر ${size} بنسبة أو تصفيره`}>
+                                <Percent className="h-4 w-4" />
+                              </Button>
+                              <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                onClick={() => openDeleteSize(size, 'level')}
+                                title={`حذف مقاس ${size} من فئة ${customer}`} aria-label={`حذف مقاس ${size} من فئة ${customer}`}>
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {sizesForLevel.length === 0 && (
+                      <tr>
+                        <td colSpan={isBaseCategory ? 3 : 5} className="p-10 text-center text-muted-foreground">
+                          <div className="space-y-3">
+                            <p>لا توجد مقاسات مسجلة لفئة «{activeCustomer}» في المستوى {selectedLevel}.</p>
+                            <Button variant="outline" size="sm" onClick={() => setAddSizeOpen(true)} className="gap-1.5">
+                              <Plus className="h-4 w-4" />إضافة مقاس لهذه الفئة
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              )}
+            </Card>
+          </>
+        );
+      })()}
       </div>
 
       <UIDialog.Dialog open={managementOpen} onOpenChange={setManagementOpen}>
@@ -2232,6 +2413,35 @@ document.fonts.ready.then(fitPriceSheet);
           <UIDialog.DialogFooter className="border-t pt-4"><Button variant="outline" onClick={() => setManagementOpen(false)}>تم</Button></UIDialog.DialogFooter>
         </UIDialog.DialogContent>
       </UIDialog.Dialog>
+
+      {zeroSizesCustomer && (
+        <ZeroSizesDialog
+          customer={zeroSizesCustomer}
+          records={pricingData}
+          levels={allLevels.map(code => ({ code, name: levels.find(l => l.level_code === code)?.level_name || code }))}
+          initialLevel={selectedLevel}
+          periods={MONTH_OPTIONS}
+          sizeOrder={(a, b) => {
+            const order = (n: string) => sizesData.find(s => s.name === n)?.sort_order ?? 999;
+            return order(a) - order(b) || String(a).localeCompare(String(b));
+          }}
+          onClose={() => setZeroSizesCustomer(null)}
+          onSaved={async () => { await loadData(); queryClient.invalidateQueries({ queryKey: ['pricing'] }); }}
+        />
+      )}
+
+      {roundingCustomer && (
+        <PriceRoundingDialog
+          customer={roundingCustomer}
+          records={pricingData}
+          levels={allLevels.map(code => ({ code, name: levels.find(l => l.level_code === code)?.level_name || code }))}
+          currentLevel={selectedLevel}
+          periods={MONTH_OPTIONS}
+          currentMonthKey={selectedMonthKey}
+          onClose={() => setRoundingCustomer(null)}
+          onSaved={async () => { await loadData(); queryClient.invalidateQueries({ queryKey: ['pricing'] }); }}
+        />
+      )}
 
       {relativeTarget && (
         <CompanyPriceEditor
@@ -2381,187 +2591,236 @@ document.fonts.ready.then(fitPriceSheet);
       </UIDialog.Dialog>
 
       {/* نافذة حذف المقاس */}
-      <UIDialog.Dialog open={deleteSizeOpen} onOpenChange={setDeleteSizeOpen}>
-        <UIDialog.DialogContent className="max-w-md rounded-2xl">
-          <UIDialog.DialogHeader>
-            <UIDialog.DialogTitle>
-              حذف المقاس من فئة «{otherCustomer === PRIMARY_SENTINEL ? 'عادي' : otherCustomer}»
-            </UIDialog.DialogTitle>
-            <UIDialog.DialogDescription>
-              المستوى {selectedLevel} · الفئة: {otherCustomer === PRIMARY_SENTINEL ? 'عادي' : otherCustomer}
-            </UIDialog.DialogDescription>
-          </UIDialog.DialogHeader>
-          <div className="py-4 space-y-3">
-            <p className="text-sm text-foreground">
-              هل أنت متأكد من حذف المقاس <strong>"{deletingSize}"</strong> من فئة <strong>"{otherCustomer === PRIMARY_SENTINEL ? 'عادي' : otherCustomer}"</strong> فقط للمستوى <strong>"{selectedLevel}"</strong>؟
-            </p>
-            <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3">
-              <p className="text-xs text-amber-600 dark:text-amber-400 font-medium">
-                ملاحظة: سيتم حذف هذا المقاس من فئة «{otherCustomer === PRIMARY_SENTINEL ? 'عادي' : otherCustomer}» فقط، ولن تتأثر باقي الفئات ولا أسعار الشركات أو اللوحات المنشأة.
-              </p>
-            </div>
-          </div>
-          <UIDialog.DialogFooter className="flex flex-col-reverse sm:flex-row gap-2 justify-between">
-            <Button variant="outline" onClick={()=>setDeleteSizeOpen(false)} className="cursor-pointer">إلغاء</Button>
-            <div className="flex items-center gap-2">
-              <Button 
-                variant="outline" 
-                className="text-red-600 border-red-300 hover:bg-red-50 dark:hover:bg-red-950/20 text-xs cursor-pointer" 
-                onClick={() => deleteSize(true)}
-                title="حذف هذا المقاس من كل الفئات في هذا المستوى"
-              >
-                حذف من المستوى بالكامل
-              </Button>
-              <Button variant="destructive" onClick={() => deleteSize(false)} className="cursor-pointer">
-                حذف من فئة {otherCustomer === PRIMARY_SENTINEL ? 'عادي' : otherCustomer}
-              </Button>
-            </div>
-          </UIDialog.DialogFooter>
+      <UIDialog.Dialog open={deleteSizeOpen} onOpenChange={o => !deletingSizeBusy && setDeleteSizeOpen(o)}>
+        <UIDialog.DialogContent dir="rtl" className="max-w-md rounded-2xl">
+          {(() => {
+            const cat = otherCustomer === PRIMARY_SENTINEL ? 'عادي' : otherCustomer;
+            const durationLabel = MONTH_OPTIONS.find(m => m.key === selectedMonthKey)?.label || selectedMonthKey;
+            const levelsLabel = showAllLevels ? 'كل المستويات' : `المستوى ${selectedLevel}`;
+            const options: { key: DeleteSizeScope; title: string; hint: string; hidden?: boolean }[] = [
+              { key: 'duration', title: `سعر مدة «${durationLabel}» فقط`, hint: `يمسح سعر هذه المدة لفئة ${cat} في ${levelsLabel}، وتبقى باقي المدد.` },
+              { key: 'level', title: `من المستوى ${selectedLevel} لفئة ${cat}`, hint: 'يحذف المقاس بكل مدده من هذا المستوى لهذه الفئة فقط.', hidden: showAllLevels },
+              { key: 'allLevels', title: `من كل المستويات لفئة ${cat}`, hint: 'يحذف المقاس بكل مدده من كل المستويات لهذه الفئة فقط.' },
+              { key: 'levelAllCategories', title: `من المستوى ${selectedLevel} لكل الفئات`, hint: 'يحذف المقاس من هذا المستوى في جميع الفئات.', hidden: showAllLevels },
+            ];
+            const current = options.find(o => o.key === deleteSizeScope);
+            return (
+              <>
+                <UIDialog.DialogHeader>
+                  <UIDialog.DialogTitle>حذف المقاس <bdi dir="ltr">{deletingSize}</bdi></UIDialog.DialogTitle>
+                  <UIDialog.DialogDescription>الفئة: {cat} · {levelsLabel}</UIDialog.DialogDescription>
+                </UIDialog.DialogHeader>
+                <div className="space-y-2 py-2" role="radiogroup" aria-label="نطاق الحذف">
+                  {options.filter(o => !o.hidden).map(o => (
+                    <button key={o.key} type="button" role="radio" aria-checked={deleteSizeScope === o.key} onClick={() => setDeleteSizeScope(o.key)}
+                      className={`block w-full rounded-xl border p-3 text-right transition-colors ${deleteSizeScope === o.key ? 'border-destructive bg-destructive/5 ring-1 ring-destructive/40' : 'border-border hover:border-destructive/40'}`}>
+                      <span className="block text-sm font-bold">{o.title}</span>
+                      <span className="mt-0.5 block text-xs text-muted-foreground">{o.hint}</span>
+                    </button>
+                  ))}
+                </div>
+                <p className="text-xs text-muted-foreground">لا يؤثر على اللوحات ولا العقود القائمة. لا يمكن التراجع، لكن يمكنك إعادة إدخال السعر لاحقاً.</p>
+                <UIDialog.DialogFooter className="gap-2">
+                  <Button variant="outline" onClick={() => setDeleteSizeOpen(false)} disabled={deletingSizeBusy}>إلغاء</Button>
+                  <Button variant="destructive" onClick={() => deleteSize()} disabled={deletingSizeBusy || !current || !!current.hidden}>
+                    {deleteSizeScope === 'duration' ? 'حذف سعر المدة' : 'حذف المقاس'}
+                  </Button>
+                </UIDialog.DialogFooter>
+              </>
+            );
+          })()}
         </UIDialog.DialogContent>
       </UIDialog.Dialog>
 
-      {/* نافذة الطباعة المتطورة */}
+      {/* نافذة الطباعة والتصدير — مبسطة: اختيار المحتوى يميناً، ملخص وإجراءات أسفل */}
       <UIDialog.Dialog open={printOpen} onOpenChange={setPrintOpen}>
-        <UIDialog.DialogContent dir="rtl" className="pricing-workspace pricing-print-dialog max-w-4xl max-h-[92vh] flex flex-col p-0 gap-0 overflow-hidden rounded-2xl border border-border/80 shadow-2xl bg-card">
+        <UIDialog.DialogContent dir="rtl" className="pricing-workspace pricing-print-dialog max-w-3xl max-h-[92vh] flex flex-col p-0 gap-0 overflow-hidden rounded-2xl border border-border shadow-2xl bg-card">
           <UIDialog.DialogHeader className="px-5 py-4 border-b border-border shrink-0">
-            <UIDialog.DialogTitle className="text-xl font-bold">طباعة قائمة الأسعار</UIDialog.DialogTitle>
-            <UIDialog.DialogDescription>اختر محتوى القائمة، ثم اضغط «معاينة وطباعة».</UIDialog.DialogDescription>
+            <UIDialog.DialogTitle className="text-xl font-bold flex items-center gap-2"><Printer className="h-5 w-5 text-primary" />طباعة وتصدير الأسعار</UIDialog.DialogTitle>
+            <UIDialog.DialogDescription>اختر الفئة والمستويات والمدد، ثم اطبع أو صدّر Excel.</UIDialog.DialogDescription>
           </UIDialog.DialogHeader>
-          <div className="print-dialog-body flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
-            <section className="space-y-4">
-              <h3 className="font-bold">بيانات القائمة</h3>
-              <div className="grid sm:grid-cols-2 gap-4">
-                <label className="space-y-2"><span className="block text-sm font-semibold">فئة الأسعار</span><Select value={printCategory} onValueChange={setPrintCategory}><SelectTrigger className="h-11"><SelectValue /></SelectTrigger><SelectContent>{[...new Set([printCategory, ...orderedCategories])].map(category => <SelectItem key={category} value={category}>{category}</SelectItem>)}</SelectContent></Select></label>
-                <div className="grid grid-cols-2 gap-3">
-                  <label className="space-y-2"><span className="block text-sm font-semibold">الشهر</span><select className="h-11 w-full rounded-md border border-border bg-background px-2 cursor-pointer" value={printMonth} onChange={e => setPrintMonth(e.target.value)}>{ARABIC_MONTH_NAMES.map(month => <option key={month}>{month}</option>)}</select></label>
-                  <label className="space-y-2"><span className="block text-sm font-semibold">السنة</span><Input type="number" min={2001} value={printYear} onChange={e => setPrintYear(Number(e.target.value) || new Date().getFullYear())} className="h-11" /></label>
-                </div>
-              </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-5">
+            {/* 1. الفئة */}
+            <section className="space-y-2">
+              <h3 className="text-sm font-bold flex items-center gap-2"><span className="flex h-6 w-6 items-center justify-center rounded-full bg-primary text-xs text-primary-foreground">1</span>فئة الأسعار</h3>
+              <Select value={printCategory} onValueChange={setPrintCategory}>
+                <SelectTrigger className="h-11 font-bold sm:max-w-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>{[...new Set([printCategory, ...orderedCategories])].map(category => <SelectItem key={category} value={category}>{category}</SelectItem>)}</SelectContent>
+              </Select>
             </section>
-            <section className="print-level-section space-y-3" aria-labelledby="print-level-title">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h3 id="print-level-title" className="font-bold flex items-center gap-2"><Layers className="h-4 w-4 text-primary" />مستويات اللوحات المطلوبة</h3>
-                  <p className="mt-1 text-sm text-muted-foreground">حدد مستوى أو أكثر. ستُطبع المستويات المحددة فقط، وجميع المدد في صف واحد.</p>
+
+            {/* 2. المستويات وطريقة عرضها */}
+            <section className="space-y-3" aria-labelledby="print-levels-title">
+              <h3 id="print-levels-title" className="text-sm font-bold flex items-center gap-2"><span className="flex h-6 w-6 items-center justify-center rounded-full bg-primary text-xs text-primary-foreground">2</span>المستويات وطريقة عرضها</h3>
+              <div role="radiogroup" aria-label="طريقة عرض المستويات" className="grid gap-2 sm:grid-cols-2">
+                {([
+                  { key: 'full', title: 'أسعار كاملة لكل مستوى', hint: 'بطاقة أسعار لكل مستوى مختار' },
+                  { key: 'percent', title: 'مستوى مرجعي + نسب', hint: 'أسعار المستوى المرجعي فقط، وباقي المستويات كنسبة منه' },
+                ] as const).map(option => (
+                  <button key={option.key} type="button" role="radio" aria-checked={printLevelMode === option.key} onClick={() => setPrintLevelMode(option.key)}
+                    className={`rounded-xl border p-3 text-right transition-colors ${printLevelMode === option.key ? 'border-primary bg-primary/10 ring-1 ring-primary/40' : 'border-border hover:border-primary/50'}`}>
+                    <span className="flex items-center gap-2 text-sm font-bold">{option.key === 'percent' ? <Percent className="h-4 w-4 text-primary" /> : <Layers className="h-4 w-4 text-primary" />}{option.title}</span>
+                    <span className="mt-1 block text-xs text-muted-foreground">{option.hint}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl bg-muted/40 p-3">
+                <label className="flex items-center gap-2 text-sm">
+                  <span className="font-semibold">المستوى المرجعي</span>
+                  <Select value={printReferenceLevel} onValueChange={setPrintReferenceLevel}>
+                    <SelectTrigger className="h-9 w-40 bg-background"><SelectValue /></SelectTrigger>
+                    <SelectContent>{allLevels.map(code => <SelectItem key={code} value={code}>{code} — {levels.find(level => level.level_code === code)?.level_name || code}</SelectItem>)}</SelectContent>
+                  </Select>
+                </label>
+                <label className="flex items-center gap-2 text-sm cursor-pointer">
+                  <input type="checkbox" className="h-4 w-4 accent-primary" checked={showLevelPercentages} onChange={e => setShowLevelPercentages(e.target.checked)} />
+                  إظهار نسب المستويات في الطباعة
+                </label>
+                <label className={`flex items-center gap-2 text-sm cursor-pointer ${printLevelMode === 'percent' ? 'opacity-50' : ''}`} title={printLevelMode === 'percent' ? 'يُطبع المستوى المرجعي فقط في وضع النسب' : undefined}>
+                  <input type="checkbox" className="h-4 w-4 accent-primary" disabled={printLevelMode === 'percent'} checked={printPagePerLevel} onChange={e => setPrintPagePerLevel(e.target.checked)} />
+                  كل مستوى في صفحة مستقلة
+                </label>
+                <label className="flex items-center gap-2 text-sm cursor-pointer" title="إذا كان سعر المقاس صفراً في أي مدة مطبوعة يُخفى من طباعة ذلك المستوى؛ أزل المدة من قائمة المدد إن لم تُرد ذلك">
+                  <input type="checkbox" className="h-4 w-4 accent-primary" checked={printHideZeroSizes} onChange={e => setPrintHideZeroSizes(e.target.checked)} />
+                  إخفاء المقاس إذا كان سعر أي مدة صفراً
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-muted-foreground">{printLevelMode === 'percent' ? 'المستويات التي تظهر نسبها' : 'المستويات المطبوعة'} ({selectedPrintLevels.length} من {allLevels.length})</p>
+                <div className="flex gap-1">
+                  <Button type="button" size="sm" variant="ghost" className="h-8" onClick={() => setPrintLevel('all')}>الكل</Button>
+                  <Button type="button" size="sm" variant="ghost" className="h-8" onClick={() => setPrintLevel([])}>لا شيء</Button>
                 </div>
-                <span className="rounded-lg bg-primary/10 px-3 py-1 text-sm font-bold">{selectedPrintLevels.length} من {allLevels.length}</span>
               </div>
-              <div className="flex gap-2">
-                <Button type="button" size="sm" variant="outline" onClick={() => setPrintLevel('all')}>تحديد الكل</Button>
-                <Button type="button" size="sm" variant="ghost" onClick={() => setPrintLevel([])}>إلغاء التحديد</Button>
-              </div>
-              <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-2">
+              <div className="flex flex-wrap gap-2">
                 {allLevels.map(code => {
-                  const info = levels.find(level => level.level_code === code);
                   const selected = selectedPrintLevels.includes(code);
                   const hasPrices = pricingData.some(row => row.billboard_level === code && row.customer_category === printCategory && printMonthOptions.some(option => (readDurationPrice(row, option.dbColumn) ?? 0) > 0));
                   return (
-                    <label key={code} className={`flex items-center gap-3 rounded-xl border p-3 cursor-pointer transition-all duration-200 ${selected ? 'border-primary bg-primary/10' : 'border-border bg-background hover:border-primary/60'}`}>
-                      <input type="checkbox" checked={selected} onChange={() => togglePrintLevel(code)} className="h-5 w-5 shrink-0 accent-primary cursor-pointer" />
-                      <span className="flex-1"><span className="block text-sm font-bold">{info?.level_name || code}</span><span className="text-xs text-muted-foreground">{hasPrices ? 'توجد أسعار للطباعة' : 'لا توجد أسعار لهذه الفئة؛ لن تُطبع صفحة فارغة'}</span></span>
-                      <span className="font-bold text-sm" dir="ltr">{code}</span>
-                    </label>
+                    <button key={code} type="button" aria-pressed={selected} onClick={() => togglePrintLevel(code)}
+                      title={hasPrices ? undefined : 'لا توجد أسعار لهذا المستوى في الفئة المختارة'}
+                      className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-sm transition-colors ${selected ? 'border-primary bg-primary/10 font-bold' : 'border-border hover:border-primary/50'} ${hasPrices ? '' : 'opacity-50'}`}>
+                      {selected ? <Check className="h-4 w-4 text-primary" /> : <span className="h-4 w-4" />}
+                      <span dir="ltr" className="font-bold">{code}</span>
+                      <span className="text-muted-foreground">{levels.find(level => level.level_code === code)?.level_name || ''}</span>
+                    </button>
                   );
                 })}
               </div>
-              {!selectedPrintLevels.length && <p role="status" className="text-sm text-destructive">اختر مستوى واحدًا على الأقل لتفعيل الطباعة والتصدير.</p>}
             </section>
-            <section className="space-y-3" aria-labelledby="print-durations-title">
-              <h3 id="print-durations-title" className="font-bold flex items-center gap-2"><Calendar className="h-4 w-4 text-primary" />المدد الظاهرة في الطباعة</h3>
-              <p className="text-sm text-muted-foreground">اختر المدد المطلوبة. مدتا 15 و45 يومًا مخفيتان افتراضيًا، وتظهر المدد المحددة في صف واحد.</p>
-              <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={() => setDurationVisibility(Object.fromEntries(MONTH_OPTIONS.map(option => [option.dbColumn, true])))}>إظهار الكل</Button>
-                <Button type="button" variant="ghost" size="sm" onClick={() => setDurationVisibility({})}>المدد الافتراضية</Button>
+
+            {/* 3. المدد */}
+            <section className="space-y-2" aria-labelledby="print-durations-title">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 id="print-durations-title" className="text-sm font-bold flex items-center gap-2"><span className="flex h-6 w-6 items-center justify-center rounded-full bg-primary text-xs text-primary-foreground">3</span>المدد <span className="font-normal text-muted-foreground">({printMonthOptions.length} من {MONTH_OPTIONS.length})</span></h3>
+                <div className="flex gap-1">
+                  <Button type="button" size="sm" variant="ghost" className="h-8" onClick={() => setDurationVisibility(Object.fromEntries(MONTH_OPTIONS.map(option => [option.dbColumn, true])))}>الكل</Button>
+                  <Button type="button" size="sm" variant="ghost" className="h-8" onClick={() => setDurationVisibility({})}>الافتراضي</Button>
+                </div>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              <div className="flex flex-wrap gap-2">
                 {MONTH_OPTIONS.map(option => {
                   const checked = durationVisibility[option.dbColumn] ?? ![15, 45].includes(option.days);
-                  return <label key={option.dbColumn} className={`flex items-center gap-2 rounded-xl border p-3 cursor-pointer ${checked ? 'border-primary bg-primary/10' : 'border-border'}`}>
-                    <input type="checkbox" checked={checked} onChange={event => setDurationVisibility(current => ({ ...current, [option.dbColumn]: event.target.checked }))} className="h-4 w-4 accent-primary cursor-pointer" />
-                    <span className="text-sm">{option.label}<span className="block text-xs text-muted-foreground">{option.days} يوم</span></span>
-                  </label>;
+                  return (
+                    <button key={option.dbColumn} type="button" aria-pressed={checked} title={`${option.days} يوم`}
+                      onClick={() => setDurationVisibility(current => ({ ...current, [option.dbColumn]: !checked }))}
+                      className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-sm transition-colors ${checked ? 'border-primary bg-primary/10 font-bold' : 'border-border text-muted-foreground hover:border-primary/50'}`}>
+                      {checked ? <Check className="h-4 w-4 text-primary" /> : <span className="h-4 w-4" />}
+                      {option.label}
+                    </button>
+                  );
                 })}
               </div>
-              {!printMonthOptions.length && <p role="status" className="text-sm text-destructive">اختر مدة واحدة على الأقل.</p>}
             </section>
-            <section className="space-y-3" aria-labelledby="print-sizes-title">
-              <div className="flex items-center justify-between gap-3"><h3 id="print-sizes-title" className="font-bold">المقاسات المطلوب طباعتها</h3><span className="text-sm font-semibold text-muted-foreground">{includedPrintSizeCount} من {availablePrintSizes.length}</span></div>
-              <p className="text-sm text-muted-foreground">ألغِ تحديد المقاس لاستبعاده من الطباعة. يُحفظ اختيارك تلقائيًا طوال الجلسة، حتى بعد تحديث الصفحة.</p>
-              <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={() => setExcludedPrintSizes(current => current.filter(size => !availablePrintSizes.includes(size)))}>تحديد الكل</Button><Button variant="ghost" size="sm" onClick={() => setExcludedPrintSizes(current => [...new Set([...current, ...availablePrintSizes])])}>إلغاء تحديد الكل</Button></div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-64 overflow-y-auto p-1">{availablePrintSizes.map(size => {
-                const included = !excludedPrintSizes.includes(size);
-                return <label key={size} className={`flex items-center gap-3 rounded-xl border p-3 cursor-pointer transition-colors duration-200 ${included ? 'border-primary bg-primary/10' : 'border-border bg-muted/30'}`}><input type="checkbox" className="h-5 w-5 accent-primary cursor-pointer" checked={included} onChange={event => setExcludedPrintSizes(current => event.target.checked ? current.filter(item => item !== size) : [...new Set([...current, size])])} /><span className="min-w-0"><bdi className="block font-semibold" dir="ltr">{size}</bdi><span className="block text-xs text-muted-foreground">{included ? 'سيُطبع' : 'مستبعد من الطباعة'}</span></span></label>;
-              })}</div>
-              {!availablePrintSizes.length ? <p role="status" className="text-sm text-muted-foreground">لا توجد مقاسات بأسعار ضمن الفئة والمستويات والمدد المختارة.</p> : !includedPrintSizeCount && <p role="status" className="text-sm text-destructive">اختر مقاسًا واحدًا على الأقل للطباعة.</p>}
-              <p className="text-xs text-muted-foreground">هذا الاختيار يخص الطباعة فقط؛ تصدير Excel يشمل جميع المقاسات.</p>
-            </section>
-            <details className="rounded-xl border border-border bg-background">
-              <summary className="p-4 font-semibold cursor-pointer hover:bg-muted/40 transition-colors">المظهر والشعار <span className="text-xs font-normal text-muted-foreground mr-2">اختياري</span></summary>
-              <div className="p-4 pt-0 space-y-4">
-                <fieldset className="space-y-2"><legend className="text-sm font-semibold mb-2">مظهر القائمة</legend><div className="flex gap-2"><Button variant={printTheme === 'light' ? 'default' : 'outline'} aria-pressed={printTheme === 'light'} onClick={() => setPrintTheme('light')}>فاتح · للطباعة</Button><Button variant={printTheme === 'dark' ? 'default' : 'outline'} aria-pressed={printTheme === 'dark'} onClick={() => setPrintTheme('dark')}>داكن · للشاشات</Button></div></fieldset>
-                <label className="block space-y-2"><span className="text-sm font-semibold">الشعار</span><select value={printLogo} onChange={e => setPrintLogo(e.target.value)} className="h-11 w-full rounded-md border border-border bg-background px-3 cursor-pointer">{AVAILABLE_LOGOS.map(logo => <option key={logo.src} value={logo.src}>{logo.label}</option>)}</select></label>
-                <label className="flex items-center gap-2 text-sm cursor-pointer"><input type="checkbox" className="accent-primary cursor-pointer" checked={showLevelColumn} onChange={e => setShowLevelColumn(e.target.checked)} />إظهار رمز المستوى بجانب المقاس</label>
+
+            {/* 4. المقاسات (للطباعة فقط) */}
+            <details className="rounded-xl border border-border">
+              <summary className="flex cursor-pointer items-center justify-between gap-2 p-3 text-sm font-bold hover:bg-muted/40">
+                <span className="flex items-center gap-2"><span className="flex h-6 w-6 items-center justify-center rounded-full bg-muted text-xs">4</span>المقاسات</span>
+                <span className="font-normal text-muted-foreground">{includedPrintSizeCount === availablePrintSizes.length ? `كل المقاسات (${availablePrintSizes.length})` : `${includedPrintSizeCount} من ${availablePrintSizes.length}`}</span>
+              </summary>
+              <div className="space-y-3 border-t p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-muted-foreground">يخص الطباعة فقط؛ ملف Excel يشمل كل المقاسات.</p>
+                  <div className="flex gap-1">
+                    <Button variant="ghost" size="sm" className="h-8" onClick={() => setExcludedPrintSizes(current => current.filter(size => !availablePrintSizes.includes(size)))}>الكل</Button>
+                    <Button variant="ghost" size="sm" className="h-8" onClick={() => setExcludedPrintSizes(current => [...new Set([...current, ...availablePrintSizes])])}>لا شيء</Button>
+                  </div>
+                </div>
+                <div className="flex max-h-56 flex-wrap gap-2 overflow-y-auto">
+                  {availablePrintSizes.map(size => {
+                    const included = !excludedPrintSizes.includes(size);
+                    return (
+                      <button key={size} type="button" aria-pressed={included}
+                        onClick={() => setExcludedPrintSizes(current => included ? [...new Set([...current, size])] : current.filter(item => item !== size))}
+                        className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-sm transition-colors ${included ? 'border-primary bg-primary/10 font-semibold' : 'border-border text-muted-foreground line-through'}`}>
+                        <bdi dir="ltr">{size}</bdi>
+                      </button>
+                    );
+                  })}
+                  {!availablePrintSizes.length && <p className="text-sm text-muted-foreground">لا توجد مقاسات بأسعار ضمن الاختيار الحالي.</p>}
+                </div>
               </div>
             </details>
-            <details className="rounded-xl border border-border bg-background">
-              <summary className="p-4 font-semibold cursor-pointer hover:bg-muted/40 transition-colors">خيارات الحفظ والتصدير <span className="text-xs font-normal text-muted-foreground mr-2">اختياري</span></summary>
-              <div className="p-4 pt-0 space-y-4">
-                <label className="block space-y-2 max-w-sm"><span className="text-sm font-semibold">زيادة أسعار تصدير Excel (%)</span><Input type="number" min={0} value={priceMarkupPercent} onChange={e => setPriceMarkupPercent(Math.max(0, Number(e.target.value) || 0))} /><span className="block text-xs text-muted-foreground">تخص ملف Excel فقط. لا تغيّر الأسعار المسجلة أو أسعار الطباعة.</span></label>
-                <label className="flex items-center gap-2 text-sm cursor-pointer"><input type="checkbox" className="accent-primary cursor-pointer" checked={autoSavePrintSettings} onChange={e => setAutoSavePrintSettings(e.target.checked)} />حفظ خياراتي تلقائيًا عند الطباعة أو التصدير</label>
-                <p className="text-xs text-muted-foreground">تُحفظ خيارات الطباعة في هذا المتصفح.</p>
-                <Button variant="ghost" onClick={resetPrintSettings}>استعادة الخيارات الافتراضية</Button>
+
+            {/* خيارات إضافية */}
+            <details className="rounded-xl border border-border">
+              <summary className="cursor-pointer p-3 text-sm font-bold hover:bg-muted/40">خيارات إضافية <span className="text-xs font-normal text-muted-foreground mr-1">التاريخ، المظهر، الشعار، زيادة Excel</span></summary>
+              <div className="grid gap-4 border-t p-3 sm:grid-cols-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1"><span className="block text-xs font-semibold">الشهر</span><select className="h-10 w-full rounded-md border border-border bg-background px-2" value={printMonth} onChange={e => setPrintMonth(e.target.value)}>{ARABIC_MONTH_NAMES.map(month => <option key={month}>{month}</option>)}</select></label>
+                  <label className="space-y-1"><span className="block text-xs font-semibold">السنة</span><Input type="number" min={2001} value={printYear} onChange={e => setPrintYear(Number(e.target.value) || new Date().getFullYear())} className="h-10" /></label>
+                </div>
+                <label className="space-y-1"><span className="block text-xs font-semibold">الشعار</span><select value={printLogo} onChange={e => setPrintLogo(e.target.value)} className="h-10 w-full rounded-md border border-border bg-background px-2">{AVAILABLE_LOGOS.map(logo => <option key={logo.src} value={logo.src}>{logo.label}</option>)}</select></label>
+                <div className="space-y-1">
+                  <span className="block text-xs font-semibold">المظهر</span>
+                  <div className="flex gap-1 rounded-lg bg-muted/50 p-1">
+                    <button type="button" aria-pressed={printTheme === 'light'} onClick={() => setPrintTheme('light')} className={`flex-1 rounded-md px-2 py-1.5 text-sm ${printTheme === 'light' ? 'bg-background font-bold shadow-sm' : 'text-muted-foreground'}`}><Sun className="inline h-3.5 w-3.5 ml-1" />فاتح للطباعة</button>
+                    <button type="button" aria-pressed={printTheme === 'dark'} onClick={() => setPrintTheme('dark')} className={`flex-1 rounded-md px-2 py-1.5 text-sm ${printTheme === 'dark' ? 'bg-background font-bold shadow-sm' : 'text-muted-foreground'}`}><Moon className="inline h-3.5 w-3.5 ml-1" />داكن للشاشات</button>
+                  </div>
+                </div>
+                <label className="space-y-1"><span className="block text-xs font-semibold">زيادة أسعار Excel (%)</span><Input type="number" min={0} value={priceMarkupPercent} onChange={e => setPriceMarkupPercent(Math.max(0, Number(e.target.value) || 0))} className="h-10" /><span className="block text-[11px] text-muted-foreground">لملف Excel فقط، لا تغيّر الأسعار المسجلة.</span></label>
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4 accent-primary" checked={showLevelColumn} onChange={e => setShowLevelColumn(e.target.checked)} />إظهار رمز المستوى بجانب المقاس</label>
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4 accent-primary" checked={autoSavePrintSettings} onChange={e => setAutoSavePrintSettings(e.target.checked)} />تذكّر اختياراتي في هذا المتصفح</label>
+                <div className="flex gap-2 sm:col-span-2">
+                  <Button variant="outline" size="sm" onClick={() => savePrintSettings(true)}><Save className="h-3.5 w-3.5 ml-1" />حفظ كافتراضي</Button>
+                  <Button variant="ghost" size="sm" onClick={resetPrintSettings}><RotateCcw className="h-3.5 w-3.5 ml-1" />استعادة الافتراضي</Button>
+                </div>
               </div>
             </details>
           </div>
 
-          {/* تذييل النافذة والإجراءات مع حفظ التفضيلات */}
-          <UIDialog.DialogFooter className="px-6 py-4 border-t border-border/70 bg-muted/15 flex flex-col-reverse sm:flex-row items-center justify-between gap-3 shrink-0">
-            <div className="flex items-center gap-2 w-full sm:w-auto">
-              <Button
-                variant="outline"
-                onClick={() => setPrintOpen(false)}
-                className="cursor-pointer w-full sm:w-auto"
-              >
-                إغلاق
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => savePrintSettings(true)}
-                className="cursor-pointer gap-1.5 border-border hover:border-primary text-xs font-semibold text-foreground w-full sm:w-auto"
-                title="حفظ الإعدادات الحالية لتكون الخيارات الافتراضية دائماً"
-              >
-                <Save className="h-3.5 w-3.5 text-primary" />
-                <span>حفظ الإعدادات</span>
-              </Button>
+          {/* الملخص والإجراءات */}
+          <div className="shrink-0 border-t border-border bg-muted/20 px-5 py-3 space-y-3">
+            {(() => {
+              const problem = printLevelMode === 'full' && !selectedPrintLevels.length ? 'اختر مستوى واحداً على الأقل.'
+                : !printMonthOptions.length ? 'اختر مدة واحدة على الأقل.'
+                : !includedPrintSizeCount ? 'لا توجد مقاسات للطباعة ضمن الاختيار الحالي.' : '';
+              return (
+                <p role="status" className={`text-sm ${problem ? 'text-destructive' : 'text-muted-foreground'}`}>
+                  {problem || <>فئة <strong className="text-foreground">{printCategory}</strong> · {printLevelMode === 'percent' ? <>أسعار المستوى {printReferenceLevel}{showLevelPercentages && selectedPrintLevels.some(level => level !== printReferenceLevel) ? ' + نسب باقي المستويات' : ''}</> : <>{selectedPrintLevels.length} مستوى{printPagePerLevel && selectedPrintLevels.length > 1 ? ` في ${selectedPrintLevels.length} صفحات` : ''}{showLevelPercentages ? ' مع النسب' : ''}</>} · {printMonthOptions.length} مدة · {includedPrintSizeCount} مقاس · {printMonth} {printYear}</>}
+                </p>
+              );
+            })()}
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <Button variant="ghost" onClick={() => setPrintOpen(false)}>إغلاق</Button>
+              <div className="flex gap-2">
+                <Button variant="outline" className="flex-1 sm:flex-initial"
+                  disabled={!selectedPrintLevels.length || !printMonthOptions.length}
+                  onClick={() => { if (autoSavePrintSettings) savePrintSettings(false); exportCategoryToExcel(printCategory, priceMarkupPercent); }}>
+                  <FileSpreadsheet className="h-4 w-4 ml-2 text-emerald-600 dark:text-emerald-400" />
+                  تصدير Excel{priceMarkupPercent > 0 && ` (+${priceMarkupPercent}%)`}
+                </Button>
+                <Button className="flex-1 sm:flex-initial font-bold"
+                  disabled={(printLevelMode === 'full' && !selectedPrintLevels.length) || !printMonthOptions.length || !includedPrintSizeCount}
+                  onClick={() => { if (autoSavePrintSettings) savePrintSettings(false); handlePrint(); }}>
+                  <Printer className="h-4 w-4 ml-2" />
+                  معاينة وطباعة <kbd className="mr-1 hidden rounded bg-primary-foreground/20 px-1 text-[10px] font-normal sm:inline">Ctrl+P</kbd>
+                </Button>
+              </div>
             </div>
-
-            <div className="flex items-center gap-2.5 w-full sm:w-auto">
-              <Button
-                variant="outline"
-                disabled={!selectedPrintLevels.length || !printMonthOptions.length}
-                onClick={() => {
-                  if (autoSavePrintSettings) savePrintSettings(false);
-                  exportCategoryToExcel(printCategory, priceMarkupPercent);
-                }}
-                className="cursor-pointer border-border hover:border-primary/50 flex-1 sm:flex-initial"
-              >
-                <FileSpreadsheet className="h-4 w-4 ml-2 text-emerald-600 dark:text-emerald-400" />
-                تصدير Excel {priceMarkupPercent > 0 && `(+${priceMarkupPercent}%)`}
-              </Button>
-              <Button
-                disabled={!selectedPrintLevels.length || !printMonthOptions.length || !includedPrintSizeCount}
-                onClick={() => {
-                  if (autoSavePrintSettings) savePrintSettings(false);
-                  handlePrint();
-                }}
-                className="bg-primary hover:bg-primary/90 text-primary-foreground font-bold px-5 shadow-md cursor-pointer flex-1 sm:flex-initial"
-              >
-                <Printer className="h-4 w-4 ml-2" />
-                معاينة وطباعة القائمة
-              </Button>
-            </div>
-          </UIDialog.DialogFooter>
+          </div>
         </UIDialog.DialogContent>
       </UIDialog.Dialog>
 

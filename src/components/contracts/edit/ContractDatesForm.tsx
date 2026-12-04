@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { usePricingDurations } from '@/hooks/usePricingDurations';
-import { durationEnd, durationName } from '@/utils/pricingDuration';
+import { contractDurationOptions, durationEnd, durationName } from '@/utils/pricingDuration';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Calendar } from '@/components/ui/calendar';
@@ -30,11 +30,8 @@ export function ContractDatesForm({
   durationDays, setDurationDays, use30DayMonth = true, setUse30DayMonth,
 }: ContractDatesFormProps) {
   const { data: durations } = usePricingDurations();
-  const monthOptions = Array.from(new Set([
-    ...durations.filter(d => d.is_active && d.months > 0).map(d => Number(d.months)),
-    ...(!durations.length ? [1, 2, 3, 6, 9, 12] : []),
-    durationMonths,
-  ])).filter(m => m > 0).sort((a, b) => a - b);
+  const monthOptions = useMemo(() => contractDurationOptions(durations, durationMonths), [durations, durationMonths]);
+  const selectedOption = monthOptions.find(o => Math.abs(o.months - Number(durationMonths)) < 0.001);
 
   const calculatedEndDate = useMemo(() => {
     if (!startDate) return null;
@@ -77,14 +74,26 @@ export function ContractDatesForm({
         </Field>
 
         {pricingMode === 'months' ? (
-          <Field label="المدة" icon={CalendarDays}>
-            <Select value={String(durationMonths)} onValueChange={v => setDurationMonths(Number(v))}>
-              <SelectTrigger className="h-10 font-medium"><SelectValue placeholder="الأشهر" /></SelectTrigger>
-              <SelectContent className="z-[10000]">
-                {monthOptions.map(m => (
-                  <SelectItem key={m} value={String(m)}>
-                    {durationName(m, durations)}
-                    {use30DayMonth && <span className="mr-2 text-muted-foreground">({durations.find(d => Number(d.months) === m)?.days ?? m * 30} يوم)</span>}
+          <Field label="المدة" icon={CalendarDays} hint={`${monthOptions.length} مدة متاحة من جدول المدد`}>
+            <Select value={selectedOption ? String(selectedOption.months) : String(durationMonths)} onValueChange={v => setDurationMonths(Number(v))}>
+              <SelectTrigger className="h-10 font-medium">
+                <SelectValue placeholder="اختر المدة">
+                  <span className="flex items-center gap-2">
+                    <span>{selectedOption?.name || durationName(durationMonths, durations)}</span>
+                    {selectedOption && <span className="rounded bg-primary/10 px-1.5 text-xs font-semibold tabular-nums text-primary">{selectedOption.days} يوم</span>}
+                  </span>
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent className="z-[10000] max-h-80">
+                {monthOptions.map(o => (
+                  <SelectItem key={o.months} value={String(o.months)} className="cursor-pointer py-2">
+                    <span className="flex w-full min-w-[200px] items-center justify-between gap-4">
+                      <span className="flex flex-col">
+                        <span className="font-semibold">{o.name}</span>
+                        {o.label && o.label !== o.name && <span className="text-xs text-muted-foreground">{o.label}</span>}
+                      </span>
+                      <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-semibold tabular-nums text-muted-foreground">{o.days} يوم</span>
+                    </span>
                   </SelectItem>
                 ))}
               </SelectContent>

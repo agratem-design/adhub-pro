@@ -60,6 +60,7 @@ const fetchLevels = async () => {
   const { data, error } = await supabase
     .from('billboard_levels')
     .select('*')
+    .order('sort_order', { ascending: true })
     .order('level_code', { ascending: true });
   if (error) throw error;
   return data || [];

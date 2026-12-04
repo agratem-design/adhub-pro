@@ -1,4 +1,5 @@
 import { supabase } from '@/integrations/supabase/client';
+import { runWithPauseEffects } from '@/services/contractPauseEffects';
 
 type RpcError = { message?: string; code?: string };
 type RpcResult = { data: unknown; error: RpcError | null };
@@ -38,11 +39,15 @@ export async function saveContractEditAtomic(contractNumber: string, updates: Re
 }
 
 export async function executePauseAtomic(contractNumber: number, billboardId: number, pauseDate: string, notes = '', refund: number | null = null, expectedRevision?: number): Promise<PauseAtomicResult> {
-  const { data, error } = await rpcClient.rpc('pause_contract_billboard_atomic', {
-    p_contract_number: contractNumber, p_billboard_id: billboardId,
-    p_pause_date: pauseDate, p_notes: notes, p_manual_refund: refund, p_expected_revision: expectedRevision ?? null,
+  // الإجراء يعدّل الإجمالي؛ الرسوم والدفعات ونهاية العقد تتبعه (contractPauseEffects)
+  const data = await runWithPauseEffects({ contractNumber, billboardId }, 'paused', async () => {
+    const { data, error } = await rpcClient.rpc('pause_contract_billboard_atomic', {
+      p_contract_number: contractNumber, p_billboard_id: billboardId,
+      p_pause_date: pauseDate, p_notes: notes, p_manual_refund: refund, p_expected_revision: expectedRevision ?? null,
+    });
+    if (error) throw error;
+    return data;
   });
-  if (error) throw error;
   window.dispatchEvent(new CustomEvent('paused-billboards-changed', { detail: { contractNumber, billboardId, action: 'paused' } }));
   return data as PauseAtomicResult;
 }

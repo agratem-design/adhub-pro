@@ -1,4 +1,4 @@
-import { fetchCustomerPricingCategory } from '@/utils/customerPricingCategory';
+import { CUSTOMER_CATEGORY_SOURCE_LABEL, fetchCustomerPricingCategoryDetailed } from '@/utils/customerPricingCategory';
 import { useDefaultPricingCategory } from '@/hooks/useDefaultPricingCategory';
 import { usePricingDurations } from '@/hooks/usePricingDurations';
 import { durationEnd, durationPrice } from '@/utils/pricingDuration';
@@ -127,21 +127,26 @@ export const useContractForm = (initialData?: Partial<ContractFormData>) => {
     userPickedCategoryRef.current = false;
   }, [formData.customerId, formData.customerName]);
 
-  // Fetch pricing category للعميل (id أولاً ثم الاسم) — لا نكتب فوق اختيار المستخدم
+  // مصدر الفئة المطبّقة تلقائياً (للعرض بجانب حقل الفئة)
+  const [pricingCategorySource, setPricingCategorySource] = useState<string | null>(null);
+  const categoryRequestRef = useRef(0);
+
+  // جلب فئة الزبون فور اختياره: آخر عقد ← بطاقة الزبون ← آخر عرض ← الفئة الافتراضية. لا نكتب فوق اختيار المستخدم
   useEffect(() => {
     const name = (formData.customerName || '').trim();
-    if (!formData.customerId && !name) return;
+    if (!formData.customerId && !name) { setPricingCategorySource(null); return; }
     if (userPickedCategoryRef.current) return;
+    const requestId = ++categoryRequestRef.current;
 
     (async () => {
       try {
-        // آخر فئة استُخدمت للزبون (عقد أو عرض)، ثم فئة بطاقة الزبون
-        const pricingCategory = await fetchCustomerPricingCategory(formData.customerId, name);
-
-        if (pricingCategory && !userPickedCategoryRef.current) {
-          setFormData(prev => (prev.pricingCategory === pricingCategory ? prev : { ...prev, pricingCategory }));
-          toast.info(`تم تطبيق آخر فئة سعرية للزبون: ${pricingCategory}`);
-        }
+        const result = await fetchCustomerPricingCategoryDetailed(formData.customerId, name, { prefer: 'contract' });
+        // تجاهل الرد إذا تغيّر الزبون أو اختار المستخدم فئة يدوياً أثناء الانتظار
+        if (requestId !== categoryRequestRef.current || userPickedCategoryRef.current) return;
+        const pricingCategory = result?.category || defaultPricingCategory;
+        setFormData(prev => (prev.pricingCategory === pricingCategory ? prev : { ...prev, pricingCategory }));
+        setPricingCategorySource(result ? CUSTOMER_CATEGORY_SOURCE_LABEL[result.source] : 'الفئة الافتراضية');
+        if (result) toast.info(`الفئة السعرية «${pricingCategory}» من ${CUSTOMER_CATEGORY_SOURCE_LABEL[result.source]}`);
       } catch (err) {
         console.warn('Failed to fetch customer pricing category:', err);
       }
@@ -263,6 +268,7 @@ export const useContractForm = (initialData?: Partial<ContractFormData>) => {
   const updateFormData = (updates: Partial<ContractFormData>) => {
     if (Object.prototype.hasOwnProperty.call(updates, 'pricingCategory')) {
       userPickedCategoryRef.current = true;
+      setPricingCategorySource('اختيار يدوي');
     }
     setFormData(prev => ({ ...prev, ...updates }));
   };
@@ -298,6 +304,7 @@ export const useContractForm = (initialData?: Partial<ContractFormData>) => {
     getDailyPriceFromDatabase,
     calculateDueDate,
     use30DayMonth,
-    setUse30DayMonth
+    setUse30DayMonth,
+    pricingCategorySource
   };
 };

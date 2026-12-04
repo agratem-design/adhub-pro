@@ -1,4 +1,5 @@
 import { BillboardSettingsPanels } from './forms/BillboardSettingsPanels';
+import { useBillboardLevelInfo, orderLevelCodes } from '@/hooks/useBillboardLevelNames';
 import { FaceDimensionsEditor } from './forms/FaceDimensionsEditor';
 import { validateFaceDimensions } from '@/lib/billboardFaces';
 import React, { useEffect, useState, useMemo } from 'react';
@@ -94,6 +95,7 @@ export const BillboardEditDialog: React.FC<BillboardEditDialogProps> = ({
   loadFaces,
   loadBillboardTypes
 }) => {
+  const { data: levelInfo } = useBillboardLevelInfo();
   // Sub-dialog states for quick add
   const [sizeQuickAddOpen, setSizeQuickAddOpen] = useState(false);
   const [imageViewerOpen, setImageViewerOpen] = useState(false);
@@ -903,9 +905,12 @@ export const BillboardEditDialog: React.FC<BillboardEditDialogProps> = ({
                     </SelectTrigger>
                     <SelectContent className="bg-popover border-border">
                       {levels && levels.filter(lv => lv && String(lv).trim()).length > 0 ? (
-                        levels.filter(lv => lv && String(lv).trim()).map((lv) => (
-                          <SelectItem key={lv} value={lv} className="text-popover-foreground hover:bg-accent hover:text-accent-foreground">
-                            {lv}
+                        orderLevelCodes(levels, levelInfo).map(({ code, name }) => (
+                          <SelectItem key={code} value={code} className="text-popover-foreground hover:bg-accent hover:text-accent-foreground">
+                            <span className="inline-flex items-center gap-2">
+                              <span dir="ltr" className="inline-flex h-5 min-w-5 items-center justify-center rounded bg-muted px-1 text-xs font-bold">{code}</span>
+                              {name && <span className="text-muted-foreground">{name}</span>}
+                            </span>
                           </SelectItem>
                         ))
                       ) : (

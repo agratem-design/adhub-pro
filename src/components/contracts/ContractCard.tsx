@@ -761,7 +761,7 @@ const ContractCardComponent: React.FC<ContractCardProps> = ({
     try { return typeof raw === 'string' ? JSON.parse(raw) : (Array.isArray(raw) ? raw : []); } catch { return []; }
   })();
   const partnershipOperatingFeeAmount = partnershipOperatingData.reduce((sum, p) => sum + (Number(p?.operating_fee_amount) || 0), 0);
-  const friendOpEnabled = (contract as any).friend_rental_operating_fee_enabled === true;
+  const friendOpEnabled = (contract as any).friend_rental_operating_fee_enabled !== false;
   const friendOpRate = Number((contract as any).friend_rental_operating_fee_rate ?? 0) || 0;
   const friendCostsTotal = (() => {
     const rawData = (contract as any).friend_rental_data;

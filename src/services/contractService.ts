@@ -330,7 +330,7 @@ export async function createContract(contractData: ContractData) {
  operating_fee_rate: operatingFeeRate, // حفظ نسبة التشغيل في عمودها الخاص
     friend_rental_data: parsedFriendRentalData,
     friend_rental_includes_installation: friend_rental_includes_installation || false,
-    friend_rental_operating_fee_enabled: friend_rental_operating_fee_enabled || false,
+    friend_rental_operating_fee_enabled: friend_rental_operating_fee_enabled !== false,
     friend_rental_operating_fee_rate: friend_rental_operating_fee_rate || 3,
  Total: finalTotal, // CORRECTED: الإجمالي النهائي الكامل
     'Print Status': null,
@@ -1005,7 +1005,7 @@ export async function updateContract(contractId: string, updates: any) {
       // ✅ رسوم تشغيل اللوحات الصديقة أولاً لمعرفة التكاليف وطرحها من وعاء النسبة العادية
       let friendOperatingFee = 0;
       let friendCostsTotal = 0;
-      const friendOpEnabled = merged.friend_rental_operating_fee_enabled === true || merged.friend_rental_operating_fee_enabled === 'true';
+      const friendOpEnabled = merged.friend_rental_operating_fee_enabled !== false && merged.friend_rental_operating_fee_enabled !== 'false';
       const friendOpRate = Number(merged.friend_rental_operating_fee_rate ?? 3) || 0;
       const rawFriendData = merged.friend_rental_data;
       if (rawFriendData) {

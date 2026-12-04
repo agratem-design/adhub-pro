@@ -1,6 +1,7 @@
 // @ts-nocheck
 import { supabase } from '@/integrations/supabase/client';
 import { isRetainedPause } from '@/utils/pausedReplacementAccounting';
+import { pauseTargetOf, runWithPauseEffects } from '@/services/contractPauseEffects';
 
 /**
  * Paused billboards service.
@@ -472,8 +473,11 @@ export async function addPausedBillboard(payload: Omit<PausedBillboard, 'id' | '
 }
 
 export async function deletePausedBillboard(id: string) {
-  const { data, error } = await (supabase as any).rpc('edit_paused_billboard_atomic', { p_pause_id: id, p_patch: {}, p_delete: true });
-  if (error) throw error;
+  const data = await runWithPauseEffects(await pauseTargetOf(id), 'edited', async () => {
+    const { data, error } = await (supabase as any).rpc('edit_paused_billboard_atomic', { p_pause_id: id, p_patch: {}, p_delete: true });
+    if (error) throw error;
+    return data;
+  });
   window.dispatchEvent(new CustomEvent('paused-billboards-changed', { detail: { ...data, action: 'removed' } }));
 }
 
@@ -491,8 +495,11 @@ export interface UpdatePausedPatch {
 }
 
 export async function updatePausedBillboard(id: string, patch: UpdatePausedPatch) {
-  const { data, error } = await (supabase as any).rpc('edit_paused_billboard_atomic', { p_pause_id: id, p_patch: patch, p_delete: false });
-  if (error) throw error;
+  const data = await runWithPauseEffects(await pauseTargetOf(id), 'edited', async () => {
+    const { data, error } = await (supabase as any).rpc('edit_paused_billboard_atomic', { p_pause_id: id, p_patch: patch, p_delete: false });
+    if (error) throw error;
+    return data;
+  });
   window.dispatchEvent(new CustomEvent('paused-billboards-changed', { detail: { ...data, action: 'updated' } }));
   return data;
 }
@@ -517,10 +524,14 @@ export async function listRemovedBillboardsHistory(contractNumber: number) {
  * contract, restores its rental status, and removes the paused row.
  */
 export async function resumePausedBillboard(id: string, resumeDate: string, cancel = false): Promise<{ contractNumber: number; billboardId: number }> {
-  const { data, error } = await (supabase as any).rpc('resume_contract_billboard_atomic', {
-    p_pause_id: id, p_resume_date: resumeDate, p_cancel: cancel,
+  // الاستئناف يعيد المبلغ للإجمالي؛ الرسوم والدفعات تتبعه، ونهاية العقد الأصلية تُعاد
+  const data = await runWithPauseEffects(await pauseTargetOf(id), 'resumed', async () => {
+    const { data, error } = await (supabase as any).rpc('resume_contract_billboard_atomic', {
+      p_pause_id: id, p_resume_date: resumeDate, p_cancel: cancel,
+    });
+    if (error) throw error;
+    return data;
   });
-  if (error) throw error;
   window.dispatchEvent(new CustomEvent('paused-billboards-changed', { detail: { ...data, action: cancel ? 'cancelled' : 'resumed' } }));
   return data;
 }

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -10,6 +10,10 @@ import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import { useNavigate } from 'react-router-dom';
 import { Loader2, FileText } from 'lucide-react';
+import { usePricingDurations } from '@/hooks/usePricingDurations';
+import { useDefaultPricingCategory } from '@/hooks/useDefaultPricingCategory';
+import { contractDurationOptions, durationEnd, durationName } from '@/utils/pricingDuration';
+import { CUSTOMER_CATEGORY_SOURCE_LABEL, fetchCustomerPricingCategoryDetailed } from '@/utils/customerPricingCategory';
 
 interface QuickContractDialogProps {
   open: boolean;
@@ -38,14 +42,47 @@ export function QuickContractDialog({ open, onOpenChange }: QuickContractDialogP
     const today = new Date();
     return today.toISOString().split('T')[0];
   });
+  const { data: durations } = usePricingDurations();
+  const durationOptions = contractDurationOptions(durations, durationMonths);
+  const { category: defaultPricingCategory } = useDefaultPricingCategory();
+  const [pricingCategories, setPricingCategories] = useState<string[]>([]);
+  const [pricingCategory, setPricingCategory] = useState('');
+  const [categorySource, setCategorySource] = useState<string | null>(null);
+  const categoryRequestRef = useRef(0);
+  const userPickedCategoryRef = useRef(false);
 
   // Load customers and next contract number
   useEffect(() => {
     if (open) {
       loadCustomers();
       loadNextContractNumber();
+      supabase.from('pricing_categories').select('name').order('name', { ascending: true })
+        .then(({ data }) => setPricingCategories((data || []).map((c: any) => c.name).filter(Boolean)));
     }
   }, [open]);
+
+  // الفئة الافتراضية قبل اختيار الزبون
+  useEffect(() => {
+    if (!customerId && !customerName.trim() && !userPickedCategoryRef.current) setPricingCategory(defaultPricingCategory);
+  }, [defaultPricingCategory, customerId, customerName]);
+
+  // عند اختيار الزبون: جلب الفئة السعرية المستعملة في آخر عقد له
+  useEffect(() => {
+    userPickedCategoryRef.current = false;
+    const name = customerName.trim();
+    if (!customerId && !name) { setCategorySource(null); return; }
+    const requestId = ++categoryRequestRef.current;
+    (async () => {
+      try {
+        const result = await fetchCustomerPricingCategoryDetailed(customerId, name, { prefer: 'contract' });
+        if (requestId !== categoryRequestRef.current || userPickedCategoryRef.current) return;
+        setPricingCategory(result?.category || defaultPricingCategory);
+        setCategorySource(result ? CUSTOMER_CATEGORY_SOURCE_LABEL[result.source] : 'الفئة الافتراضية');
+      } catch (err) {
+        console.warn('Failed to fetch customer pricing category:', err);
+      }
+    })();
+  }, [customerId, customerName]);
 
   const loadCustomers = async () => {
     setLoadingCustomers(true);
@@ -108,9 +145,8 @@ export function QuickContractDialog({ open, onOpenChange }: QuickContractDialogP
   };
 
   const calculateEndDate = (start: string, months: number): string => {
-    const d = new Date(start);
-    d.setMonth(d.getMonth() + months);
-    return d.toISOString().split('T')[0];
+    const d = durationEnd(start, months, false, durations);
+    return Number.isNaN(d.getTime()) ? '' : d.toISOString().split('T')[0];
   };
 
   const handleSubmit = async () => {
@@ -142,6 +178,12 @@ export function QuickContractDialog({ open, onOpenChange }: QuickContractDialogP
         'Ad Type': adType,
         'Contract Date': startDate,
         'End Date': endDate,
+        start_date: startDate,
+        end_date: endDate,
+        Duration: durationName(durationMonths, durations),
+        duration_months: durationMonths,
+        pricing_mode: 'months',
+        customer_category: pricingCategory || defaultPricingCategory,
         Total: 0,
         'Total Rent': 0,
         Discount: 0,
@@ -172,7 +214,9 @@ export function QuickContractDialog({ open, onOpenChange }: QuickContractDialogP
       setCustomerQuery('');
       setAdType('');
       setDurationMonths(3);
-      
+      setCategorySource(null);
+      userPickedCategoryRef.current = false;
+
       // Navigate to edit page with contract number
       navigate(`/admin/contracts/edit?contract=${contract.Contract_Number}`);
       
@@ -261,6 +305,31 @@ export function QuickContractDialog({ open, onOpenChange }: QuickContractDialogP
             </Popover>
           </div>
 
+          {/* Pricing Category */}
+          <div className="space-y-2">
+            <Label>الفئة السعرية</Label>
+            <Select
+              value={pricingCategory}
+              onValueChange={(value) => {
+                userPickedCategoryRef.current = true;
+                setPricingCategory(value);
+                setCategorySource('اختيار يدوي');
+              }}
+            >
+              <SelectTrigger>
+                <SelectValue placeholder="اختر الفئة السعرية" />
+              </SelectTrigger>
+              <SelectContent>
+                {Array.from(new Set([...(pricingCategory ? [pricingCategory] : []), ...pricingCategories])).map((c) => (
+                  <SelectItem key={c} value={c}>{c}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {categorySource && (
+              <p className="text-xs text-muted-foreground">المصدر: {categorySource} · يمكن تغييرها يدوياً</p>
+            )}
+          </div>
+
           {/* Ad Type */}
           <div className="space-y-2">
             <Label htmlFor="adType">نوع الإعلان *</Label>
@@ -294,11 +363,11 @@ export function QuickContractDialog({ open, onOpenChange }: QuickContractDialogP
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="1">شهر واحد</SelectItem>
-                <SelectItem value="2">شهرين</SelectItem>
-                <SelectItem value="3">3 أشهر</SelectItem>
-                <SelectItem value="6">6 أشهر</SelectItem>
-                <SelectItem value="12">سنة</SelectItem>
+                {durationOptions.map((o) => (
+                  <SelectItem key={o.months} value={String(o.months)}>
+                    {o.name} <span className="text-xs text-muted-foreground">({o.days} يوم)</span>
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
             <p className="text-sm text-muted-foreground">

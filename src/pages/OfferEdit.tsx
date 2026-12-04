@@ -51,6 +51,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 
 export default function OfferEdit() {
   const navigate = useNavigate();
+  const location = useLocation();
   // ✅ نفس تخطيط صفحة تعديل العقد
   const [workspaceSection, setWorkspaceSection] = useState<'basics' | 'boards' | 'catalog' | 'pricing' | 'payments'>('boards');
   const [paymentsNavTick, setPaymentsNavTick] = useState(0);
@@ -254,6 +255,42 @@ export default function OfferEdit() {
       }
     })();
   }, []);
+
+  // ✅ عرض جديد من عقد أو أكثر (من صفحة العروض): دمج اللوحات بلا تكرار وحفظ أرقام العقود
+  const [sourceContractNumbers, setSourceContractNumbers] = useState<number[]>([]);
+  const prefilledFromContractsRef = useRef(false);
+  useEffect(() => {
+    if (isEditing || prefilledFromContractsRef.current) return;
+    const picked: any[] = (location.state as any)?.fromContracts || [];
+    if (!Array.isArray(picked) || picked.length === 0) return;
+    prefilledFromContractsRef.current = true;
+    const first = picked[0];
+    const ids = Array.from(new Set(picked.flatMap((c) =>
+      String(c.billboard_ids || '').split(',').map((id: string) => id.trim()).filter(Boolean)
+    )));
+    const starts = picked.map((c) => c['Contract Date']).filter(Boolean).sort();
+    const ends = picked.map((c) => c['End Date']).filter(Boolean).sort();
+    setCustomerName(first['Customer Name'] || '');
+    setCustomerId(first.customer_id || null);
+    setAdType(first['Ad Type'] || '');
+    if (first.customer_category) { userPickedCategoryRef.current = true; setPricingCategory(first.customer_category); }
+    setSelected(ids);
+    const s = starts[0];
+    const e = ends[ends.length - 1];
+    if (s) {
+      setStartDate(s);
+      if (e) {
+        const diffDays = Math.ceil(Math.abs(new Date(e).getTime() - new Date(s).getTime()) / 86400000);
+        const diffMonths = Math.round(diffDays / 30);
+        if (diffMonths >= 1) { setPricingMode('months'); setDurationMonths(diffMonths); }
+        else if (diffDays > 0) { setPricingMode('days'); setDurationDays(diffDays); }
+      }
+    }
+    setSourceContractNumbers(picked.map((c) => Number(c.Contract_Number)).filter((n) => Number.isFinite(n)));
+    const customersCount = new Set(picked.map((c) => c.customer_id || c['Customer Name'] || '')).size;
+    if (customersCount > 1) toast.warning('العقود المختارة لزبائن مختلفين، تم أخذ الزبون من أول عقد');
+    toast.success(picked.length > 1 ? `تم دمج ${ids.length} لوحة من ${picked.length} عقود` : 'تم تحميل بيانات العقد');
+  }, [isEditing, location.state]);
 
   // Load offer data when editing
   useEffect(() => {
@@ -1539,6 +1576,7 @@ export default function OfferEdit() {
       });
 
       const offerData: any = {
+        ...(!isEditing && sourceContractNumbers.length > 1 ? { source_contract_numbers: sourceContractNumbers } : {}),
         customer_name: customerName,
         customer_id: customerId || null,
         start_date: startDate,
@@ -1724,7 +1762,7 @@ export default function OfferEdit() {
     <>
     <EditWorkspaceShell
       title={isEditing ? `عرض سعر #${currentOffer?.offer_number || ''}` : 'عرض سعر جديد'}
-      subtitle={`${customerName || 'بدون زبون'}${adType ? ` · ${adType}` : ''} · العرض لا يحجز اللوحات`}
+      subtitle={`${customerName || 'بدون زبون'}${adType ? ` · ${adType}` : ''}${sourceContractNumbers.length > 0 ? ` · من العقود ${sourceContractNumbers.map((n) => `#${n}`).join('، ')}` : ''} · العرض لا يحجز اللوحات`}
       status={ofStatus}
       onBack={() => navigate('/admin/offers')}
       onPrint={handlePrintOffer}

@@ -2,7 +2,7 @@ import { RentalCompensationAlert, withCompensation, type CompensationChoices } f
 import { usePricingDurations } from '@/hooks/usePricingDurations';
 import { durationName } from '@/utils/pricingDuration';
 // @ts-nocheck
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -20,16 +20,26 @@ import { useContractForm } from '@/hooks/useContractForm';
 import { useContractCalculations } from '@/hooks/useContractCalculations';
 import { useContractInstallments } from '@/hooks/useContractInstallments';
 import { useContractPricing } from '@/hooks/useContractPricing';
-import { ContractFormSidebar } from '@/components/contracts/ContractFormSidebar';
 import { FriendBillboardsBulkRental } from '@/components/contracts/edit/FriendBillboardsBulkRental';
 import { ContractExpensesManager } from '@/components/contracts/ContractExpensesManager';
-import { BillboardSelector } from '@/components/contracts/BillboardSelector';
 import { BillboardFilters } from '@/components/contracts/edit/BillboardFilters';
+import { EditWorkspaceShell, EditSummaryPanel, EditMobileSummary } from '@/components/contracts/edit/EditWorkspaceShell';
+import { EditGroup, EditGroupNav, Field } from '@/components/contracts/edit/ui';
+import { CustomerInfoForm } from '@/components/contracts/edit/CustomerInfoForm';
+import { ContractDatesForm } from '@/components/contracts/edit/ContractDatesForm';
+import { SelectedBillboardsCard } from '@/components/contracts/edit/SelectedBillboardsCard';
+import { ContractBoardsImportDialog } from '@/components/contracts/ContractBoardsImportDialog';
+import { AvailableBillboardsGrid } from '@/components/contracts/edit/AvailableBillboardsGrid';
+import { PricingSettingsCard } from '@/components/contracts/edit/PricingSettingsCard';
+import { ServiceCostCard } from '@/components/contracts/edit/ServiceCostCard';
+import { OperatingFeesCard } from '@/components/contracts/edit/OperatingFeesCard';
+import { CostSummaryCard } from '@/components/contracts/edit/CostSummaryCard';
+import { InstallmentsManager } from '@/components/contracts/edit/InstallmentsManager';
+import { Input } from '@/components/ui/input';
+import { createPortal } from 'react-dom';
 import SelectableGoogleHomeMap from '@/components/Map/SelectableGoogleHomeMap';
-import { InstallationCostSummary } from '@/components/contracts/InstallationCostSummary';
 import { DesignManager, type BillboardDesign } from '@/components/contracts/DesignManager';
-import { DollarSign, Settings, PaintBucket, List, Map as MapIcon, Hash, Sparkles, RotateCcw } from 'lucide-react';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { List, Map as MapIcon, Hash, Sparkles, RotateCcw, Info, LayoutGrid, PlusCircle, Calculator, Wallet, Building2, Palette, Wrench, FileText, Plus } from 'lucide-react';
 
 // ✅ NEW: Currency options
 const CURRENCIES = [
@@ -46,6 +56,22 @@ export default function ContractCreate() {
   const { data: durations } = usePricingDurations();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  // نفس هيكل صفحة التعديل: أقسام بتنقل بالتمرير، واختيار اللوحات طبقة كاملة
+  const [workspaceSection, setWorkspaceSection] = useState<'basics' | 'boards' | 'catalog' | 'pricing' | 'payments' | 'friends' | 'designs'>('basics');
+  const [sectionNavTick, setSectionNavTick] = useState(0);
+  const sectionNavMounted = useRef(false);
+  useEffect(() => {
+    if (!sectionNavMounted.current) { sectionNavMounted.current = true; return; }
+    if (workspaceSection === 'catalog') return;
+    const anchors: Record<string, string> = {
+      basics: 'contract-basics-head', boards: 'contract-boards-list', pricing: 'contract-pricing', payments: 'contract-payments',
+      friends: 'contract-friends', designs: 'contract-designs',
+    };
+    document.getElementById(anchors[workspaceSection])?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [workspaceSection, sectionNavTick]);
+  const [customers, setCustomers] = useState<Array<{ id: string; name: string; company?: string; phone?: string }>>([]);
+  const [customerOpen, setCustomerOpen] = useState(false);
+  const [customerQuery, setCustomerQuery] = useState('');
   const [billboards, setBillboards] = useState<Billboard[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -87,7 +113,7 @@ export default function ContractCreate() {
     friendRentalCost: number;
   }>>([]);
   const [friendRentalIncludesInstallation, setFriendRentalIncludesInstallation] = useState<boolean>(true);
-  const [friendRentalOperatingFeeEnabled, setFriendRentalOperatingFeeEnabled] = useState<boolean>(false);
+  const [friendRentalOperatingFeeEnabled, setFriendRentalOperatingFeeEnabled] = useState<boolean>(true); // نسبة تشغيل لوحات الصديق مفعلة افتراضياً ويمكن إلغاؤها
   const [friendRentalOperatingFeeRate, setFriendRentalOperatingFeeRate] = useState<number>(3);
   const [customerLinkedFriendCompanyId, setCustomerLinkedFriendCompanyId] = useState<string | null>(null);
 
@@ -185,8 +211,42 @@ export default function ContractCreate() {
     installationDetails,
     calculateDueDate,
     use30DayMonth,
-    setUse30DayMonth
+    setUse30DayMonth,
+    pricingCategorySource
   } = useContractForm();
+
+  // الزبائن (نفس مكوّن صفحة التعديل)
+  useEffect(() => {
+    (async () => {
+      const { data, error } = await supabase.from('customers').select('id,name,company,phone').order('name', { ascending: true });
+      if (!error && Array.isArray(data)) setCustomers(data as any);
+    })();
+  }, []);
+  const selectedCustomer = customers.find((c) => c.id === formData.customerId) || null;
+  const handleSelectCustomer = (customer: { id: string; name: string }) => {
+    // الفئة السعرية تُجلب تلقائياً في useContractForm من آخر عقد للزبون
+    updateFormData({ customerName: customer.name, customerId: customer.id });
+    setCustomerOpen(false);
+    setCustomerQuery('');
+  };
+  const handleAddCustomer = async (name: string) => {
+    if (!name) return;
+    try {
+      const { data: newC, error } = await supabase.from('customers').insert({ name, is_customer: true, is_supplier: false }).select().single();
+      if (!error && newC) {
+        updateFormData({ customerName: name, customerId: newC.id });
+        setCustomers((prev) => [{ id: newC.id, name }, ...prev]);
+        toast.success('تمت إضافة الزبون');
+      } else {
+        toast.error('فشل في إضافة الزبون');
+      }
+    } catch (e) {
+      console.warn(e);
+      toast.error('حدث خطأ أثناء إضافة الزبون');
+    }
+    setCustomerOpen(false);
+    setCustomerQuery('');
+  };
 
   // ✅ NEW: Get current currency info
   const getCurrentCurrency = () => {
@@ -543,6 +603,8 @@ export default function ContractCreate() {
             "Image_URL",
             "Faces_Count",
             "GPS_Coordinates",
+            "Municipality",
+            "District",
             "size_id"
           `)
           .or(`"Rent_End_Date".is.null,"Rent_End_Date".lt.${today}`)
@@ -666,6 +728,17 @@ export default function ContractCreate() {
 
   // Remove selected billboard
   const removeSelected = (id: string) => setSelected((prev) => prev.filter((x) => x !== id));
+
+  // جلب لوحات من عدة عقود: المؤجرة لنفس الزبون ليست في كتالوج المتاح، فنضيف بياناتها لتُسعَّر وتُعرض
+  const [importBoardsOpen, setImportBoardsOpen] = useState(false);
+  const addImportedBoards = (rows: any[]) => {
+    const knownIds = new Set(billboards.map(b => String(b.ID)));
+    const missing = rows.filter(b => !knownIds.has(String(b.ID)));
+    if (missing.length) setBillboards(prev => [...prev, ...missing]);
+    const ids = rows.map(b => String(b.ID));
+    setSelected(prev => Array.from(new Set([...prev, ...ids])));
+    toast.success(`أُضيفت ${ids.length} لوحة من العقود المختارة`);
+  };
 
   // ✅ UNIFIED: Submit contract with better error handling
   const submit = async () => {
@@ -806,108 +879,405 @@ export default function ContractCreate() {
   };
 
   const currentCurrency = getCurrentCurrency();
+  const fmtMoney = (n: number) => Number(n || 0).toLocaleString('ar-LY', { maximumFractionDigits: 2 });
+  const selectedBoards = billboards.filter((b) => selected.includes(String(b.ID)));
+  const friendBoards = selectedBoards.filter((b) => (b as any).friend_company_id);
+  const installmentsSum = installments.reduce((sum, row) => sum + Number(row.amount || 0), 0);
+  const installmentsGap = Math.round((installmentsSum - calculations.finalTotal) * 100) / 100;
+  const durationLabel = formData.pricingMode === 'days' ? `${formData.durationDays} يوم` : durationName(formData.durationMonths, durations);
+  const regularFeeBase = Math.max(0, (!installationEnabled ? calculations.finalTotal - printCostTotal : rentalCostOnly) - totalFriendCosts);
+
+  // تجميع التركيب والطباعة حسب المقاس (نفس عرض صفحة التعديل)
+  const installationRows = Array.from(
+    installationDetails.reduce((map, d) => {
+      const row = map.get(d.size) || { label: d.size, count: 0, value: 0 };
+      row.count += 1; row.value += Number(d.installationPrice || 0);
+      return map.set(d.size, row);
+    }, new Map<string, { label: string; count: number; value: number }>()).values()
+  ).map((r) => ({ label: r.label, sub: `${r.count} لوحة`, value: convertPrice(r.value) }));
+  const printRows = Array.from(
+    selectedBoards.reduce((map, b) => {
+      const size = String(b.Size || (b as any).size || 'غير محدد');
+      const row = map.get(size) || { label: size, count: 0, faces: Number(b.Faces_Count || 1), value: 0 };
+      row.count += 1; row.value += calculatePrintCost(b);
+      return map.set(size, row);
+    }, new Map<string, { label: string; count: number; faces: number; value: number }>()).values()
+  ).map((r) => ({ label: r.label, sub: `${r.count} لوحة × ${r.faces} وجه`, value: r.value }));
+
+  const sections = [
+    { key: 'basics', label: 'بيانات العقد', hint: 'الزبون والتواريخ', icon: Info },
+    { key: 'boards', label: 'لوحات العقد', hint: `${selected.length} لوحة`, icon: LayoutGrid },
+    { key: 'catalog', label: 'إضافة لوحات', hint: 'بحث وخريطة', icon: PlusCircle },
+    { key: 'pricing', label: 'الأسعار والخصومات', hint: `${fmtMoney(calculations.finalTotal)} ${currentCurrency.symbol}`, icon: Calculator },
+    { key: 'payments', label: 'توزيع الدفعات', hint: `${installments.length} دفعات`, icon: Wallet },
+    { key: 'friends', label: 'إيجارات الشركات', hint: 'لوحات صديقة', icon: Building2 },
+    { key: 'designs', label: 'التصاميم', hint: 'تصاميم اللوحات', icon: Palette },
+  ] as const;
 
   return (
-    <div className="container mx-auto px-4 py-6 space-y-6" dir="rtl">
-      <RentalCompensationAlert billboards={billboards.filter(b => selected.includes(String(b.ID)))} startDate={formData.startDate} endDate={formData.endDate} choices={compensationChoices} onChange={setCompensationChoices} />
+    <>
+    <EditWorkspaceShell
+      title={`عقد جديد${nextContractNumber ? ` #${nextContractNumber}` : ''}`}
+      subtitle={`${formData.customerName || 'اختر الزبون'}${formData.adType ? ` · ${formData.adType}` : ''}${formData.startDate ? ` · ${formData.startDate} ← ${formData.endDate || '—'}` : ''}`}
+      status={{ label: 'مسودة — لم يُحفظ بعد', tone: 'info' }}
+      badges={customContractNumber ? (
+        <Badge className="gap-1 bg-amber-500 text-xs font-bold text-black"><Sparkles className="h-3 w-3" />رقم ناقص (#{customContractNumber})</Badge>
+      ) : undefined}
+      onBack={() => navigate('/admin/contracts')}
+      hidePrint
+      onSave={submit}
+      saveLabel="إنشاء العقد"
+      saving={saving}
+      extraActions={
+        <Button type="button" variant="outline" size="sm" className="h-9 gap-1.5 border-amber-500/40 text-amber-600 hover:bg-amber-500/10 dark:text-amber-400" onClick={() => setMissingNumbersDialogOpen(true)}>
+          <Hash className="h-4 w-4" />عقد لرقم ناقص
+        </Button>
+      }
+      sections={sections}
+      active={workspaceSection}
+      onSectionChange={(k) => { setWorkspaceSection(k as typeof workspaceSection); setSectionNavTick((t) => t + 1); }}
+      navLabel="أقسام إنشاء العقد"
+      mobileSummary={
+        <EditMobileSummary items={[
+          { label: 'اللوحات', value: String(selected.length) },
+          { label: 'الإجمالي', value: fmtMoney(calculations.finalTotal), tone: 'primary' },
+          { label: 'فرق الدفعات', value: Math.abs(installmentsGap) > 0.5 ? fmtMoney(installmentsGap) : 'مطابقة', tone: Math.abs(installmentsGap) > 0.5 ? 'bad' : 'good' },
+        ]} />
+      }
+      summary={
+        <EditSummaryPanel
+          currency={currentCurrency.symbol}
+          totalLabel="إجمالي العقد"
+          finalTotal={calculations.finalTotal}
+          discount={Number(calculations.discountAmount || 0)}
+          installmentsSum={installmentsSum}
+          boardsCount={selected.length}
+          durationLabel={durationLabel}
+          startDate={formData.startDate}
+          endDate={formData.endDate}
+          includeInstallation={installationEnabled}
+          includePrint={printCostEnabled}
+          onReviewPayments={() => { setWorkspaceSection('payments'); setSectionNavTick((t) => t + 1); }}
+          quickActions={[
+            { label: 'إضافة لوحات', icon: PlusCircle, onClick: () => setWorkspaceSection('catalog') },
+            { label: 'عقد لرقم ناقص', icon: Hash, onClick: () => setMissingNumbersDialogOpen(true), tone: 'warning' },
+          ]}
+          note="العقد لا يُحفظ قبل الضغط على «إنشاء العقد». الإيقاف والتبديل والملاحق متاحة بعد الإنشاء من صفحة التعديل."
+        />
+      }
+    >
+      <RentalCompensationAlert billboards={selectedBoards} startDate={formData.startDate} endDate={formData.endDate} choices={compensationChoices} onChange={setCompensationChoices} />
 
-      {/* ── حوار تحذير التأجير المزدوج ── */}
-      <BillboardConflictDialog
-        open={conflictDialogOpen}
-        conflicts={conflictList}
-        singleBillboardName={
-          pendingConflictBillboard
-            ? ((pendingConflictBillboard as any).Billboard_Name || (pendingConflictBillboard as any).name)
-            : undefined
-        }
-        onConfirm={() => {
-          // المستخدم أكّد الإضافة رغم التحذير
-          if (pendingConflictBillboard) {
-            const id = String((pendingConflictBillboard as any).ID);
-            setSelected((prev) => [...prev, id]);
-          }
-          setConflictDialogOpen(false);
-          setPendingConflictBillboard(null);
-          setConflictList([]);
-        }}
-        onCancel={() => {
-          setConflictDialogOpen(false);
-          setPendingConflictBillboard(null);
-          setConflictList([]);
-        }}
-      />
-
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-3">
-            <h1 className="section-header">إنشاء عقد جديد {nextContractNumber && `#${nextContractNumber}`}</h1>
-            {customContractNumber && (
-              <Badge className="bg-amber-500 text-black font-bold text-xs gap-1">
-                <Sparkles className="w-3 h-3" />
-                رقم ناقص (#{customContractNumber})
-              </Badge>
-            )}
-          </div>
-          <p className="page-subtitle">إنشاء عقد إيجار جديد مع نظام دفعات ديناميكي وتكلفة طباعة وعملات متعددة</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => setMissingNumbersDialogOpen(true)}
-            className="gap-1.5 rounded-xl border-amber-500/40 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 font-bold shadow-sm"
-          >
-            <Hash className="h-4 w-4 text-amber-500" />
-            <span>إضافة عقد لرقم ناقص</span>
-          </Button>
-          <Button variant="outline" onClick={() => navigate('/admin/contracts')}>
-            عودة
-          </Button>
-          <Button onClick={submit} className="btn-primary">
-            إنشاء العقد
-          </Button>
-        </div>
-      </div>
-
-      {/* Custom Gap Contract Number Banner */}
+      {/* رقم عقد ناقص */}
       {customContractNumber && (
-        <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-3 px-4 flex flex-wrap items-center justify-between gap-3 shadow-sm animate-in fade-in slide-in-from-top-2">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold text-sm">
-              #{nextContractNumber}
-            </div>
-            <div>
-              <div className="text-sm font-bold text-foreground">
-                يتم إنشاء هذا العقد بالرقم المتروك: #{nextContractNumber} {selectedGapYear ? `(سنة ${selectedGapYear})` : ''}
-              </div>
-              <div className="text-xs text-muted-foreground">
-                سيتم ملء هذه الفجوة في التسلسل بدلاً من توليد رقم تسلسلي جديد (#{autoContractNumber}).
-              </div>
-            </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3">
+          <div className="min-w-0">
+            <p className="text-sm font-bold">يُنشأ العقد بالرقم المتروك #{nextContractNumber} {selectedGapYear ? `(سنة ${selectedGapYear})` : ''}</p>
+            <p className="text-xs text-muted-foreground">تُملأ هذه الفجوة بدلاً من الرقم التسلسلي التالي (#{autoContractNumber}).</p>
           </div>
-
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={resetToAutoContractNumber}
-            className="h-8 gap-1.5 text-xs text-muted-foreground hover:text-foreground hover:bg-amber-500/10 rounded-xl"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span>استعادة الرقم التلقائي (#{autoContractNumber})</span>
+          <Button type="button" variant="ghost" size="sm" onClick={resetToAutoContractNumber} className="h-8 gap-1.5 text-xs">
+            <RotateCcw className="h-3.5 w-3.5" />استعادة الرقم التلقائي (#{autoContractNumber})
           </Button>
         </div>
       )}
-      
-      <div className="flex flex-col lg:flex-row gap-6">
-        {/* Main Content */}
-        <div className="flex-1 space-y-6">
-          {/* Billboard Selection - Tabs for List and Map View */}
-          <div className="expenses-preview-item flex flex-col h-[calc(100vh-160px)] min-h-[950px] border border-amber-500/20 shadow-[0_20px_50px_rgba(0,0,0,0.15)] bg-slate-950/40 backdrop-blur-xl rounded-3xl p-4">
 
-            <h3 className="expenses-preview-label mb-2 shrink-0 text-amber-500 font-extrabold">اختيار اللوحات</h3>
-            
-            <div className="shrink-0 mb-2">
+      <div id="contract-basics-head" className="scroll-mt-28 border-b border-border pb-2"><h2 className="text-base font-bold">بيانات العقد</h2><p className="text-xs text-muted-foreground">الزبون والإعلان والفترة</p></div>
+      <section id="contract-basics" className="grid scroll-mt-28 items-start gap-4 lg:grid-cols-2" aria-label="بيانات العقد">
+        <CustomerInfoForm
+          customerName={formData.customerName}
+          setCustomerName={(name) => updateFormData({ customerName: name })}
+          adType={formData.adType}
+          setAdType={(adType) => updateFormData({ adType })}
+          pricingCategory={formData.pricingCategory}
+          setPricingCategory={(category) => updateFormData({ pricingCategory: category })}
+          pricingCategories={pricingCategories}
+          pricingCategorySource={pricingCategorySource}
+          customers={customers}
+          customerOpen={customerOpen}
+          setCustomerOpen={setCustomerOpen}
+          customerQuery={customerQuery}
+          setCustomerQuery={setCustomerQuery}
+          onAddCustomer={handleAddCustomer}
+          onSelectCustomer={handleSelectCustomer}
+          customerCompany={selectedCustomer?.company}
+          customerPhone={selectedCustomer?.phone}
+        />
+        <ContractDatesForm
+          startDate={formData.startDate}
+          setStartDate={(startDate) => updateFormData({ startDate })}
+          endDate={formData.endDate}
+          pricingMode={formData.pricingMode}
+          setPricingMode={(pricingMode) => updateFormData({ pricingMode })}
+          durationMonths={formData.durationMonths}
+          setDurationMonths={(durationMonths) => updateFormData({ durationMonths })}
+          durationDays={formData.durationDays}
+          setDurationDays={(durationDays) => updateFormData({ durationDays })}
+          use30DayMonth={use30DayMonth}
+          setUse30DayMonth={setUse30DayMonth}
+        />
+      </section>
+
+      <div className="flex flex-col gap-8">
+        {/* لوحات العقد */}
+        <div id="contract-boards-list" className="scroll-mt-28 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-base font-bold">لوحات العقد</h2>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="outline" onClick={() => setImportBoardsOpen(true)} className="min-h-10 cursor-pointer gap-2">
+                <FileText className="h-4 w-4" />جلب من عقود
+              </Button>
+              <Button type="button" variant="outline" onClick={() => setWorkspaceSection('catalog')} className="min-h-10 cursor-pointer gap-2">
+                <Plus className="h-4 w-4" />اختيار لوحات
+              </Button>
+            </div>
+          </div>
+          <ContractBoardsImportDialog
+            open={importBoardsOpen}
+            onOpenChange={setImportBoardsOpen}
+            customerId={formData.customerId}
+            customerName={formData.customerName}
+            startDate={formData.startDate}
+            selectedIds={selected}
+            onAdd={addImportedBoards}
+          />
+          {selected.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-border bg-card p-8 text-center">
+              <LayoutGrid className="mx-auto mb-2 h-8 w-8 text-muted-foreground" />
+              <p className="font-semibold">لم تُضف لوحات بعد</p>
+              <p className="mb-4 text-sm text-muted-foreground">اختر اللوحات من القائمة أو الخريطة؛ الأسعار تُحسب حسب الفئة والمدة.</p>
+              <Button type="button" onClick={() => setWorkspaceSection('catalog')} className="gap-1.5"><Plus className="h-4 w-4" />اختيار لوحات</Button>
+            </div>
+          ) : (
+            <SelectedBillboardsCard
+              selected={selected}
+              billboards={billboards}
+              onRemoveSelected={removeSelected}
+              onBulkRemove={(ids) => setSelected((prev) => prev.filter((x) => !ids.includes(x)))}
+              calculateBillboardPrice={calculateBillboardPrice}
+              installationDetails={installationDetails}
+              pricingMode={formData.pricingMode}
+              durationMonths={formData.durationMonths}
+              durationDays={formData.durationDays}
+              currencySymbol={currentCurrency.symbol}
+              totalDiscount={calculations.discountAmount}
+              customerCategory={formData.pricingCategory}
+              printCostEnabled={printCostEnabled}
+              installationEnabled={installationEnabled}
+              startDate={formData.startDate}
+              endDate={formData.endDate}
+              customerName={formData.customerName}
+              adType={formData.adType}
+            />
+          )}
+        </div>
+
+        {/* الأسعار والخصومات */}
+        <div id="contract-pricing" className="min-w-0 scroll-mt-28 space-y-6">
+          <div className="border-b border-border pb-2"><h2 className="text-base font-bold">الأسعار والخصومات</h2></div>
+          <EditGroupNav items={[
+            { id: 'pricing-settings', label: 'الإعدادات والخدمات' },
+            { id: 'contract-summary', label: 'الخصم والإجمالي' },
+            { id: 'contract-payments', label: 'الدفعات' },
+          ]} />
+          <EditGroup id="pricing-settings" title="الإعدادات والخدمات" description="العملة، ثم تكاليف التركيب والطباعة ورسوم التشغيل">
+            <div className="grid items-start gap-4 lg:grid-cols-2">
+              <PricingSettingsCard
+                currency={contractCurrency}
+                setCurrency={setContractCurrency}
+                exchangeRate={exchangeRate}
+                setExchangeRate={setExchangeRate}
+                currencies={CURRENCIES}
+                currencySymbol={currentCurrency.symbol}
+              />
+              <div className="space-y-4">
+                <ServiceCostCard
+                  icon={Wrench}
+                  title="التركيب"
+                  description="تكلفة تركيب اللوحات حسب المقاس"
+                  enabled={installationEnabled}
+                  onToggle={setInstallationEnabled}
+                  rows={installationRows}
+                  total={convertPrice(installationCost)}
+                  currencySymbol={currentCurrency.symbol}
+                  emptyText="لا توجد لوحات مختارة"
+                  disabledText="العقد بدون تكلفة تركيب؛ رسوم التشغيل تُحسب من الإجمالي"
+                />
+                <ServiceCostCard
+                  icon={FileText}
+                  title="الطباعة"
+                  description="المساحة × الأوجه × سعر المتر؛ تُضاف إلى سعر كل لوحة"
+                  enabled={printCostEnabled}
+                  onToggle={setPrintCostEnabled}
+                  extra={
+                    <Field label={`سعر المتر المربع (${currentCurrency.symbol})`} hint="يُطبّق على مساحة كل الأوجه المطبوعة">
+                      <Input type="number" min="0" step="0.01" value={printPricePerMeter}
+                        onChange={(e) => setPrintPricePerMeter(Number(e.target.value) || 0)} className="h-10 text-center tabular-nums" />
+                    </Field>
+                  }
+                  rows={printPricePerMeter > 0 ? printRows : []}
+                  total={printCostTotal}
+                  currencySymbol={currentCurrency.symbol}
+                  emptyText={selected.length === 0 ? 'لا توجد لوحات مختارة' : 'أدخل سعر المتر لحساب التكلفة'}
+                  disabledText="العقد غير شامل تكاليف الطباعة"
+                />
+              </div>
+            </div>
+            <OperatingFeesCard
+              showRegular={selected.length > 0}
+              regularBase={regularFeeBase}
+              regularRate={operatingFeeRate}
+              setRegularRate={setOperatingFeeRate}
+              regularFee={operatingFee - friendOperatingFeeAmount}
+              showPartnership={false}
+              partnershipBase={0}
+              partnershipRate={0}
+              setPartnershipRate={() => {}}
+              partnershipFee={0}
+              friendFee={friendOperatingFeeAmount}
+              friendRate={friendRentalOperatingFeeRate}
+              currencySymbol={currentCurrency.symbol}
+            />
+          </EditGroup>
+
+          <EditGroup id="contract-summary" title="الخصم والإجمالي" description="تعديل الإجمالي، خصم العقد، وصافي الإيجار">
+            <CostSummaryCard
+              estimatedTotal={estimatedTotalWithPrint}
+              rentCost={calculations.baseTotal}
+              setRentCost={(cost) => updateFormData({ rentCost: cost })}
+              setUserEditedRentCost={setUserEditedRentCost}
+              discountType={formData.discountType}
+              setDiscountType={(discountType) => updateFormData({ discountType })}
+              discountValue={formData.discountValue}
+              setDiscountValue={(discountValue) => updateFormData({ discountValue })}
+              baseTotal={calculations.baseTotal}
+              discountAmount={calculations.discountAmount}
+              finalTotal={calculations.finalTotal}
+              installationCost={installationEnabled ? convertPrice(installationCost) : 0}
+              rentalCostOnly={rentalCostOnly}
+              operatingFee={operatingFee}
+              operatingFeeRate={operatingFeeRate}
+              currentContract={null}
+              originalTotal={0}
+              onSave={submit}
+              onCancel={() => navigate('/admin/contracts')}
+              saving={saving}
+              totalFriendCosts={totalFriendCosts}
+              printCost={printCostTotal}
+              printCostEnabled={printCostEnabled}
+              installationEnabled={installationEnabled}
+              currencySymbol={currentCurrency.symbol}
+              friendRentalOperatingFeeEnabled={friendRentalOperatingFeeEnabled}
+              setFriendRentalOperatingFeeEnabled={setFriendRentalOperatingFeeEnabled}
+              friendRentalOperatingFeeRate={friendRentalOperatingFeeRate}
+              setFriendRentalOperatingFeeRate={setFriendRentalOperatingFeeRate}
+              friendOperatingFeeAmount={friendOperatingFeeAmount}
+            />
+          </EditGroup>
+
+          <EditGroup id="contract-payments" title="الدفعات" description="جدول السداد يجب أن يطابق إجمالي العقد">
+            <InstallmentsManager
+              installments={installments}
+              finalTotal={calculations.finalTotal}
+              startDate={formData.startDate}
+              endDate={formData.endDate}
+              onDistributeEvenly={installmentManager.distributeEvenly}
+              onDistributeWithInterval={installmentManager.distributeWithInterval}
+              onDistributeByDurationPeriods={installmentManager.distributeByDurationPeriods}
+              onCreateManualInstallments={installmentManager.createManualInstallments}
+              onApplyUnequalDistribution={(payments) => {
+                setInstallments(payments.map((p) => ({ amount: p.amount, paymentType: p.paymentType, description: p.description, dueDate: p.dueDate })));
+              }}
+              onAddInstallment={installmentManager.addInstallment}
+              onRemoveInstallment={installmentManager.removeInstallment}
+              onUpdateInstallment={updateInstallment}
+              onClearAll={installmentManager.clearAllInstallments}
+              installmentSummary={installmentManager.getInstallmentSummary()}
+              savedDistributionType={installmentDistributionType}
+              savedFirstPaymentAmount={installmentFirstPaymentAmount}
+              savedFirstPaymentType={installmentFirstPaymentType}
+              savedInterval={installmentInterval}
+              savedCount={installmentCount}
+              savedHasDifferentFirstPayment={hasDifferentFirstPayment}
+              savedFirstAtSigning={installmentFirstAtSigning}
+              onDistributionTypeChange={setInstallmentDistributionType}
+              onFirstPaymentAmountChange={setInstallmentFirstPaymentAmount}
+              onFirstPaymentTypeChange={setInstallmentFirstPaymentType}
+              onIntervalChange={setInstallmentInterval}
+              onCountChange={setInstallmentCount}
+              onHasDifferentFirstPaymentChange={setHasDifferentFirstPayment}
+              onFirstAtSigningChange={setInstallmentFirstAtSigning}
+            />
+          </EditGroup>
+        </div>
+
+        {/* إيجارات الشركات الصديقة */}
+        <div id="contract-friends" className="scroll-mt-28 space-y-3">
+          <div className="border-b border-border pb-2"><h2 className="text-base font-bold">إيجارات الشركات الصديقة</h2></div>
+          {friendBoards.length === 0 ? (
+            <p className="rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground">لا توجد لوحات مستأجرة من شركات صديقة ضمن هذا العقد.</p>
+          ) : (
+            <FriendBillboardsBulkRental
+              friendBillboards={friendBoards.map((b) => ({
+                id: String((b as any).ID),
+                size: (b as any).Size || (b as any).size || 'غير محدد',
+                friendCompanyId: (b as any).friend_company_id,
+                friendCompanyName: (b as any).friend_companies?.name || 'شركة صديقة',
+              }))}
+              friendBillboardCosts={friendBillboardCosts}
+              onUpdateFriendCost={updateFriendBillboardCost}
+              includesInstallation={friendRentalIncludesInstallation}
+              onIncludesInstallationChange={setFriendRentalIncludesInstallation}
+              currencySymbol={currentCurrency.symbol}
+              operatingFeeEnabled={friendRentalOperatingFeeEnabled}
+              operatingFeeRate={friendRentalOperatingFeeRate}
+              onOperatingFeeEnabledChange={setFriendRentalOperatingFeeEnabled}
+              onOperatingFeeRateChange={setFriendRentalOperatingFeeRate}
+              operatingFeeAmount={friendOperatingFeeAmount}
+            />
+          )}
+        </div>
+
+        {/* التصاميم */}
+        <div id="contract-designs" className="scroll-mt-28 space-y-3">
+          <div className="border-b border-border pb-2"><h2 className="text-base font-bold">التصاميم</h2></div>
+          {selected.length === 0 ? (
+            <p className="rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground">أضف لوحات أولاً لإرفاق تصاميمها.</p>
+          ) : (
+            <DesignManager
+              selectedBillboards={selectedBoards.map((b) => ({
+                id: String(b.ID),
+                name: b.Billboard_Name || '',
+                Image_URL: (b as any).Image_URL,
+                image: (b as any).image,
+                Nearest_Landmark: (b as any).Nearest_Landmark,
+                nearest_landmark: (b as any).nearest_landmark,
+              }))}
+              designs={designs}
+              onChange={setDesigns}
+              contractId={nextContractNumber}
+            />
+          )}
+        </div>
+      </div>
+
+      {/* اختيار اللوحات: طبقة كاملة فوق الصفحة (نفس صفحة التعديل) */}
+      {createPortal(
+        <div className={workspaceSection === 'catalog' ? 'fixed inset-0 z-[9990] space-y-3 overflow-y-auto bg-background p-3 md:p-6' : 'hidden'} role="region" aria-label="اختيار لوحات للعقد" dir="rtl">
+          <Tabs value={viewMode} onValueChange={(val) => setViewMode(val as 'list' | 'map')} className="flex w-full flex-col">
+            <div className="relative z-10 -mx-3 -mt-3 space-y-3 border-b border-border bg-background/95 px-3 py-3 backdrop-blur md:sticky md:top-0 md:-mx-6 md:-mt-6 md:px-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold">اختيار لوحات العقد الجديد</h2>
+                  <p className="text-xs text-muted-foreground">{filteredBillboards.length} لوحة معروضة · {selected.length} في العقد · الفئة {formData.pricingCategory} · {durationLabel}</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <TabsList className="h-9 bg-muted/50 p-1">
+                    <TabsTrigger value="list" className="h-7 cursor-pointer gap-1.5 px-3 text-xs data-[state=active]:bg-card data-[state=active]:shadow-sm"><List className="h-3.5 w-3.5" />قائمة</TabsTrigger>
+                    <TabsTrigger value="map" className="h-7 cursor-pointer gap-1.5 px-3 text-xs data-[state=active]:bg-card data-[state=active]:shadow-sm"><MapIcon className="h-3.5 w-3.5" />خريطة</TabsTrigger>
+                  </TabsList>
+                  <Button type="button" onClick={() => { setWorkspaceSection('boards'); setSectionNavTick((t) => t + 1); }} className="h-9 gap-1.5">تم — العودة إلى العقد ({selected.length})</Button>
+                </div>
+              </div>
               <BillboardFilters
                 searchQuery={searchQuery}
                 setSearchQuery={setSearchQuery}
@@ -931,471 +1301,107 @@ export default function ContractCreate() {
                 setCityFilters={setCityFilters}
                 municipalityFilters={municipalityFilters}
                 setMunicipalityFilters={setMunicipalityFilters}
-                totalCount={billboards.length}
+                totalCount={filteredBillboards.length}
                 selectedCount={selected.length}
               />
             </div>
 
-            <Tabs value={viewMode} onValueChange={(val) => setViewMode(val as 'list' | 'map')} className="w-full flex-1 flex flex-col min-h-0">
-              <TabsList className="grid w-full grid-cols-2 mb-4 bg-muted/40 h-10 p-1 rounded-xl shrink-0">
-                <TabsTrigger value="list" className="flex items-center justify-center gap-2 rounded-lg text-xs font-bold transition-all data-[state=active]:bg-gradient-to-r data-[state=active]:from-amber-500 data-[state=active]:to-amber-600 data-[state=active]:text-white data-[state=active]:shadow-md cursor-pointer">
-                  <List className="h-4 w-4" />
-                  عرض القائمة
-                </TabsTrigger>
-                <TabsTrigger value="map" className="flex items-center justify-center gap-2 rounded-lg text-xs font-bold transition-all data-[state=active]:bg-gradient-to-r data-[state=active]:from-amber-500 data-[state=active]:to-amber-600 data-[state=active]:text-white data-[state=active]:shadow-md cursor-pointer">
-                  <MapIcon className="h-4 w-4" />
-                  عرض الخريطة
-                </TabsTrigger>
-              </TabsList>
-              
-              <TabsContent value="list" className="flex-1 overflow-y-auto min-h-0 mt-0">
-                <BillboardSelector
-                  billboards={billboards}
+            <TabsContent value="list" className="m-0">
+              <div className="pt-1">
+                <AvailableBillboardsGrid
+                  billboards={filteredBillboards}
                   selected={selected}
                   onToggleSelect={toggleSelect}
-                  onRemoveSelected={removeSelected}
                   loading={loading}
-                  searchQuery={searchQuery}
-                  setSearchQuery={setSearchQuery}
-                  cityFilter={cityFilter}
-                  setCityFilter={setCityFilter}
-                  sizeFilter={sizeFilter}
-                  setSizeFilter={setSizeFilter}
-                  statusFilter={statusFilter}
-                  setStatusFilter={setStatusFilter}
-                  pricingCategory={formData.pricingCategory}
-                  setPricingCategory={(category) => updateFormData({ pricingCategory: category })}
-                  pricingCategories={pricingCategories}
                   calculateBillboardPrice={calculateBillboardPrice}
-                  installationDetails={installationDetails}
                   pricingMode={formData.pricingMode}
                   durationMonths={formData.durationMonths}
                   durationDays={formData.durationDays}
-                  currencySymbol={currentCurrency.symbol}
-                  hideFilters={true}
-                />
-              </TabsContent>
-              
-              <TabsContent value="map" className="flex-1 min-h-0 mt-0">
-                <div className="relative w-full h-[700px] lg:h-[800px]">
-                  <SelectableGoogleHomeMap
-                    className="w-full h-full"
-                    hideInternalFilters
-                    billboards={filteredBillboards.map(b => ({
-                      ...b,
-                      id: String(b.ID || ''),
-                      name: b.Billboard_Name || '',
-                      location: b.Nearest_Landmark || '',
-                      size: b.Size || '',
-                      status: (b.Status === 'متاح' || b.Status === 'available') ? 'available' : 'rented',
-                      coordinates: (b as any).GPS_Coordinates || '',
-                      imageUrl: b.Image_URL || '',
-                      expiryDate: (b as any).Rent_End_Date || null,
-                      area: (b as any).District || '',
-                      municipality: b.Municipality || '',
-                      Customer_Name: (b as any).Customer_Name || '',
-                      Ad_Type: (b as any).Ad_Type || '',
-                      size_id: (b as any).size_id || null,
-                    })) as Billboard[]}
-                    selectedBillboards={selectedBillboardsSet}
-                    onToggleSelection={(id) => {
-                      const billboard = billboards.find((b: any) => String(b.ID) === id);
-                      if (billboard) toggleSelect(billboard);
-                    }}
-                    onSelectMultiple={(billboardIds) => {
-                      billboardIds.forEach(id => {
-                        const billboard = billboards.find((b: any) => String(b.ID) === id);
-                        if (billboard && !selected.includes(String(billboard.ID))) {
-                          toggleSelect(billboard);
-                        }
-                      });
-                    }}
-                    onSelectAll={() => {
-                      const availableIds = billboards
-                        .filter(b => b.Status === 'متاح')
-                        .map(b => String(b.ID));
-                      setSelected(availableIds);
-                      toast.success(`تم تحديد ${availableIds.length} لوحة`);
-                    }}
-                    onClearAll={() => {
-                      setSelected([]);
-                      toast.info('تم إلغاء تحديد جميع اللوحات');
-                    }}
-                    pricingMode={formData.pricingMode}
-                    durationMonths={formData.durationMonths}
-                    durationDays={formData.durationDays}
-                    pricingCategory={formData.pricingCategory}
-                    calculateBillboardPrice={calculateBillboardPrice}
-                  />
-                </div>
-              </TabsContent>
-            </Tabs>
-          </div>
-
-          {/* Currency Selection */}
-          <div className="expenses-preview-item">
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="expenses-preview-label flex items-center gap-2">
-                <DollarSign className="h-5 w-5" />
-                إعدادات العملة
-              </h3>
-            </div>
-            
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div>
-                <label className="expenses-form-label block mb-2">عملة العقد</label>
-                <Select value={contractCurrency} onValueChange={setContractCurrency}>
-                  <SelectTrigger className="w-full">
-                    <SelectValue placeholder="اختر العملة" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {CURRENCIES.map((currency) => (
-                      <SelectItem key={currency.code} value={currency.code}>
-                        {currency.symbol} - {currency.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              
-              <div>
-                <label className="expenses-form-label block mb-2">سعر الصرف (1 د.ل = ؟ {contractCurrency})</label>
-                <input
-                  type="number"
-                  value={exchangeRate}
-                  onChange={(e) => setExchangeRate(Number(e.target.value) || 1)}
-                  className="w-full px-4 py-3 rounded bg-input border border-border text-card-foreground font-medium"
-                  placeholder="1"
-                  min="0"
-                  step="0.01"
+                  pricingCategory={formData.pricingCategory}
+                  onSelectCityFilter={(c) => setCityFilter(c)}
+                  onSelectMunicipalityFilter={(m) => setMunicipalityFilter(m)}
+                  onSelectSizeFilter={(s) => setSizeFilter(s)}
                 />
               </div>
-              
-              <div>
-                <label className="expenses-form-label block mb-2">العملة المعروضة</label>
-                <div className="px-4 py-3 rounded bg-muted text-card-foreground font-bold flex items-center gap-2">
-                  <span className="text-2xl">{currentCurrency.symbol}</span>
-                  <span>{currentCurrency.name}</span>
-                </div>
-              </div>
-            </div>
-            
-            <div className="text-sm text-muted-foreground bg-muted/50 p-3 rounded mt-4">
-              <div className="font-medium mb-1">مثال على التحويل:</div>
-              <div>1,000 د.ل × {exchangeRate} = {convertPrice(1000).toLocaleString()} {currentCurrency.symbol}</div>
-            </div>
-          </div>
+            </TabsContent>
 
-          {/* Print Cost */}
-          <div className="expenses-preview-item">
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="expenses-preview-label">تكلفة الطباعة</h3>
-              <div className="flex items-center gap-2">
-                <label className="text-sm font-medium">تفعيل تكلفة الطباعة</label>
-                <button
-                  type="button"
-                  onClick={() => setPrintCostEnabled(!printCostEnabled)}
-                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                    printCostEnabled ? 'bg-primary' : 'bg-gray-200'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                      printCostEnabled ? 'translate-x-6' : 'translate-x-1'
-                    }`}
-                  />
-                </button>
-              </div>
-            </div>
-            
-            <div className={`text-sm p-2 rounded mb-3 ${
-              printCostEnabled 
-                ? 'text-green-700 bg-green-50 border border-green-200' 
-                : 'text-gray-600 bg-gray-50 border border-gray-200'
-            }`}>
- <strong>الحالة الحالية:</strong> تكلفة الطباعة {printCostEnabled ? 'مفعلة ' : 'غير مفعلة '}
-            </div>
-            
-            {printCostEnabled && (
-              <div className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div>
-                    <label className="expenses-form-label block mb-2">سعر المتر للطباعة ({currentCurrency.symbol})</label>
-                    <input
-                      type="number"
-                      value={printPricePerMeter}
-                      onChange={(e) => setPrintPricePerMeter(Number(e.target.value) || 0)}
-                      className="w-full px-4 py-3 rounded bg-input border border-border text-card-foreground font-medium"
-                      placeholder="0"
-                      min="0"
-                      step="0.01"
-                    />
-                  </div>
-                  <div>
-                    <label className="expenses-form-label block mb-2">إجمالي تكلفة الطباعة</label>
-                    <div className="px-4 py-3 rounded bg-muted text-card-foreground font-bold">
-                      {printCostTotal.toLocaleString('en-US')} {currentCurrency.symbol}
-                    </div>
-                  </div>
-                </div>
-                
-                {printPricePerMeter > 0 && selected.length > 0 && (
-                  <div className="text-sm text-muted-foreground bg-muted/50 p-3 rounded">
-                    <div className="font-medium mb-2">تفاصيل تكلفة الطباعة للوحات المختارة:</div>
-                    <div className="space-y-1">
-                      {billboards
-                        .filter(b => selected.includes(String(b.ID)))
-                        .map(b => {
-                          const printCost = calculatePrintCost(b);
-                          const size = (b.Size || '') as string;
-                          const faces = Number(b.Faces_Count || 1);
-                          const sizeMatch = size.match(/(\d+(?:[.,]\d+)?)\s*[xX×\-]\s*(\d+(?:[.,]\d+)?)/);
-                          const area = sizeMatch ? parseFloat(sizeMatch[1]) * parseFloat(sizeMatch[2]) : 0;
-                          
-                          return (
-                            <div key={b.ID} className="text-xs">
-                              <strong>{b.Billboard_Name}:</strong> {area}م² × {faces} وجه × {printPricePerMeter} = {printCost.toLocaleString()} {currentCurrency.symbol}
-                            </div>
-                          );
-                        })
-                      }
-                    </div>
-                  </div>
-                )}
-                
-                <div className="text-sm text-blue-600 bg-blue-50 p-2 rounded">
- عند تفعيل تكلفة الطباعة، سيتم إضافة التكلفة تلقائياً إلى سعر كل لوحة وستظهر في العقد المطبوع كـ "شاملة تكاليف الطباعة"
-                </div>
-              </div>
-            )}
-            
-            {!printCostEnabled && (
-              <div className="text-sm text-gray-600 bg-gray-50 p-2 rounded">
-                تكلفة الطباعة غير مفعلة. العقد سيظهر كـ "غير شاملة تكاليف الطباعة"
-              </div>
-            )}
-          </div>
+            <TabsContent value="map" className="relative m-0 mt-1 h-[calc(100vh-220px)] min-h-[520px] overflow-hidden rounded-xl border border-border p-0">
+              <SelectableGoogleHomeMap
+                className="h-full min-h-[650px] w-full"
+                hideInternalFilters
+                billboards={filteredBillboards.map(b => ({
+                  ...b,
+                  id: String(b.ID || ''),
+                  name: b.Billboard_Name || '',
+                  location: b.Nearest_Landmark || '',
+                  size: b.Size || '',
+                  status: (b.Status === 'متاح' || b.Status === 'available') ? 'available' : 'rented',
+                  coordinates: (b as any).GPS_Coordinates || '',
+                  imageUrl: b.Image_URL || '',
+                  expiryDate: (b as any).Rent_End_Date || null,
+                  area: (b as any).District || '',
+                  municipality: b.Municipality || '',
+                  Customer_Name: (b as any).Customer_Name || '',
+                  Ad_Type: (b as any).Ad_Type || '',
+                  size_id: (b as any).size_id || null,
+                })) as Billboard[]}
+                selectedBillboards={selectedBillboardsSet}
+                onToggleSelection={(id) => {
+                  const billboard = billboards.find((b: any) => String(b.ID) === id);
+                  if (billboard) toggleSelect(billboard);
+                }}
+                onSelectMultiple={(billboardIds) => {
+                  billboardIds.forEach(id => {
+                    const billboard = billboards.find((b: any) => String(b.ID) === id);
+                    if (billboard && !selected.includes(String(billboard.ID))) toggleSelect(billboard);
+                  });
+                }}
+                onSelectAll={() => {
+                  const availableIds = filteredBillboards.map(b => String(b.ID));
+                  setSelected(availableIds);
+                  toast.success(`تم تحديد ${availableIds.length} لوحة`);
+                }}
+                onClearAll={() => {
+                  setSelected([]);
+                  toast.info('تم إلغاء تحديد جميع اللوحات');
+                }}
+                pricingMode={formData.pricingMode}
+                durationMonths={formData.durationMonths}
+                durationDays={formData.durationDays}
+                pricingCategory={formData.pricingCategory}
+                calculateBillboardPrice={calculateBillboardPrice}
+              />
+            </TabsContent>
+          </Tabs>
+        </div>,
+        document.body,
+      )}
+    </EditWorkspaceShell>
 
-          {/* Design Manager - إدارة تصاميم اللوحات */}
-          <DesignManager
-            selectedBillboards={billboards
-              .filter((b) => selected.includes(String(b.ID)))
-              .map((b) => ({
-                id: String(b.ID),
-                name: b.Billboard_Name || '',
-                Image_URL: (b as any).Image_URL,
-                image: (b as any).image,
-                Nearest_Landmark: (b as any).Nearest_Landmark,
-                nearest_landmark: (b as any).nearest_landmark
-              }))
-            }
-            designs={designs}
-            onChange={setDesigns}
-            contractId={nextContractNumber}
-          />
-
-          {/* Operating Fee Settings */}
-          <div className="expenses-preview-item">
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="expenses-preview-label flex items-center gap-2">
-                <Settings className="h-5 w-5" />
-                إعدادات رسوم التشغيل
-              </h3>
-            </div>
-            
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div>
-                <label className="expenses-form-label block mb-2">نسبة التشغيل (%)</label>
-                <input
-                  type="number"
-                  value={operatingFeeRate}
-                  onChange={(e) => setOperatingFeeRate(Number(e.target.value) || 3)}
-                  className="w-full px-4 py-3 rounded bg-input border border-border text-card-foreground font-medium"
-                  placeholder="3"
-                  min="0"
-                  max="100"
-                  step="0.1"
-                />
-              </div>
-              
-              <div>
-                <label className="expenses-form-label block mb-2">صافي الإيجار (أساس الحساب)</label>
-                <div className="px-4 py-3 rounded bg-muted text-card-foreground font-bold">
-                  {rentalCostOnly.toLocaleString('en-US')} {currentCurrency.symbol}
-                </div>
-              </div>
-              
-              <div>
-                <label className="expenses-form-label block mb-2">رسوم التشغيل المحسوبة</label>
-                <div className="px-4 py-3 rounded bg-primary/10 text-primary font-bold">
-                  {operatingFee.toLocaleString('en-US')} {currentCurrency.symbol}
-                </div>
-              </div>
-            </div>
-            
-            <div className="text-sm text-muted-foreground bg-muted/50 p-3 rounded mt-4">
-              <div className="font-medium mb-1">طريقة الحساب:</div>
-              <div>رسوم التشغيل = صافي الإيجار × {operatingFeeRate}% = {rentalCostOnly.toLocaleString()} × {operatingFeeRate}% = {operatingFee.toLocaleString()} {currentCurrency.symbol}</div>
-              <div className="text-xs mt-2 text-blue-600">
- صافي الإيجار = الإجمالي النهائي - تكلفة التركيب - تكلفة الطباعة - الخصم
-              </div>
-            </div>
-          </div>
-
-          
-          {/* Installation Cost Summary */}
-          <div className="expenses-preview-item">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="expenses-preview-label">ملخص تكلفة التركيب</h3>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={installationEnabled}
-                  onChange={(e) => setInstallationEnabled(e.target.checked)}
-                  className="w-5 h-5 rounded border-border"
-                />
-                <span className="text-sm font-medium">تفعيل التركيب</span>
-              </label>
-            </div>
-            
-            {installationEnabled && installationCost > 0 && (
-              <>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-                  <div>
-                    <label className="expenses-form-label block mb-2">إجمالي تكلفة التركيب</label>
-                    <div className="px-4 py-3 rounded bg-orange/10 text-orange font-bold">
-                      {convertPrice(installationCost).toLocaleString('en-US')} {currentCurrency.symbol}
-                    </div>
-                  </div>
-                  
-                  <div>
-                    <label className="expenses-form-label block mb-2">عدد اللوحات</label>
-                    <div className="px-4 py-3 rounded bg-muted text-card-foreground font-bold">
-                      {selected.length} لوحة
-                    </div>
-                  </div>
-                </div>
-
-                {installationDetails.length > 0 && (
-                  <div className="text-sm text-muted-foreground bg-muted/50 p-3 rounded">
-                    <div className="font-medium mb-2">تفاصيل تكلفة التركيب حسب المقاس:</div>
-                    <div className="space-y-1">
-                      {Array.from(new Map(installationDetails.map(detail => [detail.size, detail])).values())
-                        .map((detail, index) => {
-                          const sizeCount = installationDetails.filter(d => d.size === detail.size).length;
-                          const totalForSize = detail.installationPrice * sizeCount;
-                          const convertedPrice = convertPrice(totalForSize);
-                          
-                          return (
-                            <div key={index} className="text-xs flex justify-between">
-                              <span><strong>مقاس {detail.size}:</strong> {detail.installationPrice.toLocaleString()} د.ل × {sizeCount} لوحة</span>
-                              <span className="font-bold">{convertedPrice.toLocaleString()} {currentCurrency.symbol}</span>
-                            </div>
-                          );
-                        })
-                      }
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-            
-            {!installationEnabled && (
-              <div className="text-sm text-muted-foreground bg-muted/50 p-3 rounded">
- <div className="font-medium">️ التركيب غير مفعل</div>
-                <div className="text-xs mt-2">
-                  عند إلغاء التركيب، سيتم حساب نسبة التشغيل من الإجمالي الكلي (صافي الإيجار = الإجمالي الكلي)
-                </div>
-              </div>
-            )}
-          </div>
-
- {/* NEW: إيجارات اللوحات الصديقة بالجملة */}
-          {selected.length > 0 && billboards.filter(b => 
-            selected.includes(String((b as any).ID)) && (b as any).friend_company_id
-          ).length > 0 && (
-            <FriendBillboardsBulkRental
-              friendBillboards={billboards
-                .filter(b => selected.includes(String((b as any).ID)) && (b as any).friend_company_id)
-                .map(b => ({
-                  id: String((b as any).ID),
-                  size: (b as any).Size || (b as any).size || 'غير محدد',
-                  friendCompanyId: (b as any).friend_company_id,
-                  friendCompanyName: (b as any).friend_companies?.name || 'شركة صديقة'
-                }))
-              }
-              friendBillboardCosts={friendBillboardCosts}
-              onUpdateFriendCost={updateFriendBillboardCost}
-              includesInstallation={friendRentalIncludesInstallation}
-              onIncludesInstallationChange={setFriendRentalIncludesInstallation}
-              currencySymbol={getCurrentCurrency().symbol}
-              operatingFeeEnabled={friendRentalOperatingFeeEnabled}
-              operatingFeeRate={friendRentalOperatingFeeRate}
-              onOperatingFeeEnabledChange={setFriendRentalOperatingFeeEnabled}
-              onOperatingFeeRateChange={setFriendRentalOperatingFeeRate}
-              operatingFeeAmount={friendOperatingFeeAmount}
-            />
-          )}
-        </div>
-
-        {/* Sidebar */}
-        <ContractFormSidebar
-          formData={formData}
-          updateFormData={updateFormData}
-          pricingCategories={pricingCategories}
-          installments={installments}
-          setInstallments={setInstallments}
-          updateInstallment={updateInstallment}
-          estimatedTotal={estimatedTotalWithPrint}
-          baseTotal={calculations.baseTotal}
-          discountAmount={calculations.discountAmount}
-          totalAfterDiscount={calculations.totalAfterDiscount}
-          rentalCostOnly={rentalCostOnly}
-          finalTotal={calculations.finalTotal}
-          operatingFee={operatingFee}
-          installationCost={convertPrice(installationCost)}
-          userEditedRentCost={userEditedRentCost}
-          setUserEditedRentCost={setUserEditedRentCost}
-          onSubmit={submit}
-          onCancel={() => navigate('/admin/contracts')}
-          saving={saving}
-          submitLabel="إنشاء العقد"
-          distributeEvenly={installmentManager.distributeEvenly}
-          onDistributeWithInterval={installmentManager.distributeWithInterval}
-          onDistributeByDurationPeriods={installmentManager.distributeByDurationPeriods}
-          onCreateManualInstallments={installmentManager.createManualInstallments}
-          onApplyUnequalDistribution={(payments) => {
-            setInstallments(payments.map(p => ({
-              amount: p.amount,
-              paymentType: p.paymentType,
-              description: p.description,
-              dueDate: p.dueDate
-            })));
-          }}
-          addInstallment={installmentManager.addInstallment}
-          removeInstallment={installmentManager.removeInstallment}
-          clearAllInstallments={installmentManager.clearAllInstallments}
-          calculateDueDate={calculateDueDate}
-          installmentSummary={installmentManager.getInstallmentSummary()}
-          savedDistributionType={installmentDistributionType}
-          savedFirstPaymentAmount={installmentFirstPaymentAmount}
-          savedFirstPaymentType={installmentFirstPaymentType}
-          savedInterval={installmentInterval}
-          savedCount={installmentCount}
-          savedHasDifferentFirstPayment={hasDifferentFirstPayment}
-          savedFirstAtSigning={installmentFirstAtSigning}
-          onDistributionTypeChange={setInstallmentDistributionType}
-          onFirstPaymentAmountChange={setInstallmentFirstPaymentAmount}
-          onFirstPaymentTypeChange={setInstallmentFirstPaymentType}
-          onIntervalChange={setInstallmentInterval}
-          onCountChange={setInstallmentCount}
-          onHasDifferentFirstPaymentChange={setHasDifferentFirstPayment}
-          onFirstAtSigningChange={setInstallmentFirstAtSigning}
-          use30DayMonth={use30DayMonth}
-          setUse30DayMonth={setUse30DayMonth}
-          currencySymbol={currentCurrency.symbol}
-        />
-      </div>
+      {/* ── حوار تحذير التأجير المزدوج ── */}
+      <BillboardConflictDialog
+        open={conflictDialogOpen}
+        conflicts={conflictList}
+        singleBillboardName={
+          pendingConflictBillboard
+            ? ((pendingConflictBillboard as any).Billboard_Name || (pendingConflictBillboard as any).name)
+            : undefined
+        }
+        onConfirm={() => {
+          if (pendingConflictBillboard) {
+            const id = String((pendingConflictBillboard as any).ID);
+            setSelected((prev) => [...prev, id]);
+          }
+          setConflictDialogOpen(false);
+          setPendingConflictBillboard(null);
+          setConflictList([]);
+        }}
+        onCancel={() => {
+          setConflictDialogOpen(false);
+          setPendingConflictBillboard(null);
+          setConflictList([]);
+        }}
+      />
 
       {/* Missing Contract Numbers Finder Dialog */}
       <MissingContractNumbersDialog
@@ -1411,6 +1417,6 @@ export default function ContractCreate() {
           }
         }}
       />
-    </div>
+    </>
   );
 }
