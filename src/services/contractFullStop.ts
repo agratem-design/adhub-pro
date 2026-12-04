@@ -24,7 +24,10 @@ export interface StopBoardRow {
   pauseDate: string;
   fullPrice: number;
   servicesCost: number;
+  /** تُعامل كمركّبة في الحساب (الخدمات لا تُسترد) */
   installed: boolean;
+  /** حالة التركيب الفعلية من مهام التركيب */
+  actualInstalled: boolean;
   totalDays: number;
   elapsedDays: number;
   remainingDays: number;
@@ -113,6 +116,8 @@ export function previewContractStop(
   stopDate: string,
   ctx: { boards: Map<number, any>; installed: Map<string, boolean> },
   durationLabel = '',
+  /** افتراضياً كل اللوحات تُعامل كمركّبة (التركيب/الطباعة لا تُسترد)، إلا إذا فُعّل اعتبار حالة التركيب الفعلية */
+  refundUninstalledServices = false,
 ): StopContractPreview {
   const contractNumber = Number(contract.Contract_Number);
   const prices = parsePriceSnapshot(contract.billboard_prices);
@@ -132,7 +137,7 @@ export function previewContractStop(
       billboardId: id, name: String(board.Billboard_Name || `#${id}`),
       location: [board.Nearest_Landmark, board.District, board.Municipality].map(v => String(v || '').trim()).filter(Boolean).join(' · '),
       size: String(board.Size || ''), start, end,
-      pauseDate: stopDate, fullPrice: 0, servicesCost: 0, installed: true, totalDays: 0, elapsedDays: 0, remainingDays: 0, refund: 0, consumed: 0,
+      pauseDate: stopDate, fullPrice: 0, servicesCost: 0, installed: true, actualInstalled: true, totalDays: 0, elapsedDays: 0, remainingDays: 0, refund: 0, consumed: 0,
     };
     if (!price) return { ...base, blocked: 'سعر اللوحة غير محفوظ في العقد' };
     // نفس شرط الإجراء الذري: اللوحة يجب أن تكون مسجّلة على هذا العقد
@@ -142,11 +147,12 @@ export function previewContractStop(
     const installCost = installEnabled ? num(price.installationCost) : 0;
     if (stopDate > end) return { ...base, fullPrice, consumed: fullPrice, blocked: 'انتهت فترة اللوحة قبل تاريخ الإيقاف' };
     const pauseDate = stopDate < start ? start : stopDate;
-    const installed = ctx.installed.get(`${contractNumber}:${id}`) ?? true;
+    const actualInstalled = ctx.installed.get(`${contractNumber}:${id}`) ?? true;
+    const installed = refundUninstalledServices ? actualInstalled : true;
     const calc = calculateRemainingBillboardValue({ startDate: start, endDate: end, effectiveDate: pauseDate, contractedPrice: fullPrice, printCost, installCost, totalDaysOverride: termDays });
     const servicesCost = Math.min(fullPrice, printCost + installCost);
     const refund = roundPauseRefundUp(Math.max(0, fullPrice - servicesCost), calc.remainingDays, calc.totalDays, installed ? 0 : servicesCost);
-    return { ...base, pauseDate, fullPrice, servicesCost, installed, totalDays: calc.totalDays, elapsedDays: calc.elapsedDays, remainingDays: calc.remainingDays, refund, consumed: Math.max(0, fullPrice - refund) };
+    return { ...base, pauseDate, fullPrice, servicesCost, installed, actualInstalled, totalDays: calc.totalDays, elapsedDays: calc.elapsedDays, remainingDays: calc.remainingDays, refund, consumed: Math.max(0, fullPrice - refund) };
   });
 
   const total = num(contract.Total);
@@ -233,6 +239,8 @@ export async function executeContractStop(preview: StopContractPreview, notes: s
       billboardId: row.billboardId,
       pauseDate: row.pauseDate,
       expectedRevision: data ? Number((data as any).edit_revision || 0) : undefined,
+      // الإجراء يسترد خدمات اللوحة غير المركّبة تلقائياً؛ إن عوملت كمركّبة نمرر مبلغ المعاينة نفسه حتى يطابق التنفيذ ما عُرض
+      refund: row.installed && !row.actualInstalled ? row.refund : null,
       notes: `[FULL_CONTRACT_STOP] إيقاف كلي للعقد بتاريخ ${row.pauseDate}${notes.trim() ? ` — ${notes.trim()}` : ''}`,
     });
     if (res.success) { result.stopped += 1; result.refund += Number(res.pauseRefund || 0); }

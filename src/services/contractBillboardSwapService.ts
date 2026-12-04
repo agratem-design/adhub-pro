@@ -404,6 +404,8 @@ export async function executeQuickPause(params: {
   expectedRevision?: number;
   notes?: string;
   userId?: string;
+  /** مبلغ الخصم المحدد مسبقاً؛ null = يحسبه الإجراء */
+  refund?: number | null;
 }): Promise<{
   success: boolean;
   error?: string;
@@ -411,7 +413,7 @@ export async function executeQuickPause(params: {
   newBillboardIds: string[];
 }> {
   try {
-    return await executePauseAtomic(params.contractNumber, params.billboardId, params.pauseDate, params.notes, null, params.expectedRevision);
+    return await executePauseAtomic(params.contractNumber, params.billboardId, params.pauseDate, params.notes, params.refund ?? null, params.expectedRevision);
   } catch (error: any) {
     return { success: false, error: error.message || 'تعذر إيقاف اللوحة', pauseRefund: 0, newBillboardIds: [] };
   }

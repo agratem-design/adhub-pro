@@ -43,6 +43,9 @@ const addMonthsYm = (n: number) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 };
 const fmt = (n: number) => Number(n || 0).toLocaleString('ar-LY', { maximumFractionDigits: 2 });
+/** أيام اللوحة بصيغة مفهومة: المستهلك والمتبقي من مدة اللوحة */
+const daysText = (b: { elapsedDays: number; remainingDays: number; totalDays: number }) =>
+  `${b.elapsedDays} يوم مستهلك · ${b.remainingDays} متبقٍ (من ${b.totalDays})`;
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 
 const ERRORS: Record<string, string> = {
@@ -78,6 +81,8 @@ export default function ContractFullStop() {
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [hideEnded, setHideEnded] = useState(false);
   const [printDetails, setPrintDetails] = useState(true);
+  // افتراضياً كل اللوحات مركّبة (التركيب/الطباعة لا تُسترد)؛ التفعيل يسترد خدمات اللوحات غير المركّبة فعلياً
+  const [refundUninstalled, setRefundUninstalled] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [confirmChecked, setConfirmChecked] = useState(false);
   const [notes, setNotes] = useState('');
@@ -122,7 +127,7 @@ export default function ContractFullStop() {
   }, [customer?.id, customer?.name, reloadKey]);
 
   const previews = useMemo(() => !ctx ? [] : contracts.map(c =>
-    previewContractStop(c, stopDate, ctx, getContractDurationName(c, durations))), [contracts, ctx, stopDate, durations]);
+    previewContractStop(c, stopDate, ctx, getContractDurationName(c, durations), refundUninstalled)), [contracts, ctx, stopDate, durations, refundUninstalled]);
   const visible = previews.filter(p => !hideEnded || (p.status !== 'ended' && p.status !== 'no_boards'));
   const chosen = previews.filter(p => selected.has(p.contractNumber));
   const executable = chosen.filter(p => stoppableBoards(p).length > 0);
@@ -165,9 +170,10 @@ export default function ContractFullStop() {
           <td>${fmt(p.total)}</td><td class="neg">${fmt(p.refundSum)}</td><td><b>${fmt(p.newTotal)}</b></td>
           <td>${fmt(p.paid)}</td><td>${p.credit > 0 ? `<span class="pos">رصيد ${fmt(p.credit)}</span>` : fmt(p.newRemaining)}</td>
         </tr>
-        ${printDetails ? `<tr><td></td><td colspan="10"><table class="det"><thead><tr><th>الموقع (أقرب نقطة دالة · المنطقة · البلدية)</th><th>المقاس</th><th>الفترة</th><th>السعر</th><th>أيام مستهلكة / الفترة</th><th>المخصوم</th><th>يبقى</th></tr></thead><tbody>
+        ${printDetails ? `<tr><td></td><td colspan="10"><table class="det"><thead><tr><th>الموقع (أقرب نقطة دالة · المنطقة · البلدية)</th><th>المقاس</th><th>الفترة</th><th>سعر اللوحة</th><th>تركيب/طباعة (لا تُسترد)</th><th>المدة: مستهلك / متبقٍ</th><th>المخصوم</th><th>يبقى</th></tr></thead><tbody>
           ${p.boards.map(b => `<tr><td>${esc(b.location || b.name)}</td><td>${esc(b.size)}</td><td>${dt(b.start)} ← ${dt(b.end)}</td><td>${fmt(b.fullPrice)}</td>
-            <td>${b.blocked ? esc(b.blocked) : `${b.elapsedDays} / ${b.totalDays}`}</td><td>${b.blocked ? '—' : fmt(b.refund)}</td><td>${fmt(b.blocked ? b.fullPrice : b.consumed)}</td></tr>`).join('')}
+            <td>${b.blocked || !b.servicesCost ? '—' : b.installed ? fmt(b.servicesCost) : 'تُسترد'}</td>
+            <td>${b.blocked ? esc(b.blocked) : esc(daysText(b))}</td><td>${b.blocked ? '—' : fmt(b.refund)}</td><td>${fmt(b.blocked ? b.fullPrice : b.consumed)}</td></tr>`).join('')}
         </tbody></table></td></tr>` : ''}`).join('');
       const html = `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>${esc(title)}</title>
         <style>
@@ -289,6 +295,9 @@ export default function ContractFullStop() {
               <div className="flex flex-wrap items-center gap-3 text-sm">
                 <label className="flex cursor-pointer items-center gap-2"><Checkbox checked={hideEnded} onCheckedChange={v => setHideEnded(!!v)} />إخفاء المنتهية والموقوفة</label>
                 <label className="flex cursor-pointer items-center gap-2"><Checkbox checked={printDetails} onCheckedChange={v => setPrintDetails(!!v)} />تفصيل اللوحات في الطباعة</label>
+                <label className="flex cursor-pointer items-center gap-2" title="افتراضياً تُعامل كل اللوحات كمركّبة ولا يُسترد التركيب/الطباعة">
+                  <Checkbox checked={refundUninstalled} onCheckedChange={v => setRefundUninstalled(!!v)} />استرداد التركيب/الطباعة للوحات غير المركّبة
+                </label>
               </div>
             </div>
 
@@ -365,7 +374,8 @@ export default function ContractFullStop() {
                               <table className="w-full text-xs">
                                 <thead className="text-muted-foreground"><tr>
                                   <th className="py-1 text-right font-medium">اللوحة</th><th className="py-1 text-right font-medium">الفترة</th>
-                                  <th className="py-1 text-left font-medium">السعر</th><th className="py-1 text-right font-medium">الأيام المستهلكة</th>
+                                  <th className="py-1 text-left font-medium">سعر اللوحة</th><th className="py-1 text-left font-medium">تركيب/طباعة (لا تُسترد)</th>
+                                  <th className="py-1 text-right font-medium">المدة: مستهلك / متبقٍ</th>
                                   <th className="py-1 text-left font-medium">يُخصم</th><th className="py-1 text-left font-medium">يبقى</th>
                                 </tr></thead>
                                 <tbody className="divide-y divide-border/60">
@@ -374,8 +384,9 @@ export default function ContractFullStop() {
                                       <td className="py-1.5">{b.name} <span className="text-muted-foreground">{b.size}</span></td>
                                       <td className="py-1.5 tabular-nums">{b.start} ← {b.end}</td>
                                       <td className="py-1.5 text-left tabular-nums">{fmt(b.fullPrice)}</td>
+                                      <td className="py-1.5 text-left tabular-nums text-muted-foreground">{b.blocked || !b.servicesCost ? '—' : b.installed ? fmt(b.servicesCost) : <span className="text-sky-600">تُسترد (غير مركّبة)</span>}</td>
                                       <td className="py-1.5">{b.blocked ? <span className="flex items-center gap-1 text-amber-600"><AlertTriangle className="h-3.5 w-3.5" />{b.blocked}</span>
-                                        : <span className="tabular-nums">{b.elapsedDays} / {b.totalDays} يوم{!b.installed && <span className="mr-1 text-sky-600">· غير مركّبة (تُسترد الخدمات)</span>}</span>}</td>
+                                        : <span className="tabular-nums">{daysText(b)}</span>}</td>
                                       <td className="py-1.5 text-left tabular-nums text-rose-600">{b.blocked ? '—' : fmt(b.refund)}</td>
                                       <td className="py-1.5 text-left tabular-nums">{fmt(b.blocked ? b.fullPrice : b.consumed)}</td>
                                     </tr>

@@ -27,6 +27,26 @@ export function calculateDaysBetween(startDateStr?: string | null, endDateStr?: 
   return Math.max(1, Math.round(diffMs / (1000 * 60 * 60 * 24)) + 1);
 }
 
+/** يضيف أشهراً لتاريخ UTC مع تثبيت اليوم على آخر الشهر عند الحاجة (31 يناير + شهر = 28/29 فبراير) */
+function addMonthsUtc(utc: number, months: number): number {
+  const d = new Date(utc);
+  const day = d.getUTCDate();
+  const first = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + months, 1);
+  const f = new Date(first);
+  const lastDay = new Date(Date.UTC(f.getUTCFullYear(), f.getUTCMonth() + 1, 0)).getUTCDate();
+  return Date.UTC(f.getUTCFullYear(), f.getUTCMonth(), Math.min(day, lastDay));
+}
+
+/** الأيام المنقضية بأساس 30 يوماً للشهر: الأشهر الكاملة × 30 + أيام الشهر الجاري (بحد أقصى 30) */
+export function elapsedDaysOn30DayMonths(startUtc: number, effUtc: number): number {
+  if (effUtc <= startUtc) return 0;
+  const s = new Date(startUtc), e = new Date(effUtc);
+  let months = (e.getUTCFullYear() - s.getUTCFullYear()) * 12 + (e.getUTCMonth() - s.getUTCMonth());
+  while (months > 0 && addMonthsUtc(startUtc, months) > effUtc) months--;
+  const extra = Math.round((effUtc - addMonthsUtc(startUtc, months)) / 86400000);
+  return months * 30 + Math.min(30, Math.max(0, extra));
+}
+
 /**
  * حساب القيمة المستهلكة والمتبقية للوحة داخل العقد
  * القاعدة: يوم الاستبدال/الإيقاف هو أول يوم في الفترة الجديدة للوحة البديلة أو الإيقاف
@@ -57,7 +77,11 @@ export function calculateRemainingBillboardValue(
       const startUtc = Date.UTC(start.getFullYear(), start.getMonth(), start.getDate());
       const effUtc = Date.UTC(eff.getFullYear(), eff.getMonth(), eff.getDate());
       const diffMs = effUtc - startUtc;
-      const rawDays = Math.round(diffMs / (1000 * 60 * 60 * 24));
+      // أساس 30 يوماً للشهر (totalDaysOverride = الأشهر × 30): المنقضي يُحسب بنفس الأساس، كل شهر كامل = 30 يوماً
+      // (من 1 سبتمبر إلى 1 يناير = 4 أشهر = 120 يوماً لا 122)، حتى يتطابق البسط مع المقام
+      const rawDays = totalDaysOverride && totalDaysOverride > 0
+        ? elapsedDaysOn30DayMonths(startUtc, effUtc)
+        : Math.round(diffMs / (1000 * 60 * 60 * 24));
       elapsedDays = Math.max(0, Math.min(totalDays, rawDays));
     }
   }
