@@ -6,6 +6,7 @@ import { Copy, ImageIcon, Trash2 } from 'lucide-react';
 import { ImageUploadZone } from '@/components/ui/image-upload-zone';
 import { formatAmount } from '@/lib/formatUtils';
 import { toast } from 'sonner';
+import { normalizeItemKey, type PreviousItemInfo } from '@/hooks/useInvoiceSuggestions';
 
 export type DimensionField = 'width' | 'height' | 'depth';
 
@@ -96,7 +97,6 @@ export function DimensionsRow({ width, height, depth, onChange }: DimensionsRowP
     .map((v) => Number(v) / 100);
 
   const dimFactor = activeDimsInMeters.reduce((acc, v) => acc * v, 1);
-  const unitSuffix = activeDimsInMeters.length === 1 ? 'م' : activeDimsInMeters.length === 2 ? 'م²' : 'م³';
 
   return (
     <div>
@@ -107,7 +107,7 @@ export function DimensionsRow({ width, height, depth, onChange }: DimensionsRowP
         <div className="flex items-center gap-2">
           {activeDimsInMeters.length > 0 && (
             <span className="text-xs font-medium text-primary bg-primary/10 px-2 py-0.5 rounded">
-              المعامل: {dimFactor.toFixed(2)} {unitSuffix}
+              × {Number(dimFactor.toFixed(4))}
             </span>
           )}
           <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5 text-xs" role="group" aria-label="وحدة الأبعاد">
@@ -214,6 +214,10 @@ interface InvoiceItemCardProps {
   index: number;
   totalItems: number;
   unitSuggestions: string[];
+  /** أسماء الأصناف المُدخلة سابقاً */
+  itemSuggestions?: string[];
+  /** آخر وحدة/سعر لكل صنف سابق — تُملأ تلقائياً عند اختيار الصنف */
+  itemInfo?: Record<string, PreviousItemInfo>;
   imagePrefix: string;
   onUpdate: (index: number, field: keyof InvoiceItemData, value: any) => void;
   onRemove: (index: number) => void;
@@ -225,12 +229,27 @@ export function InvoiceItemCard({
   index,
   totalItems,
   unitSuggestions,
+  itemSuggestions = [],
+  itemInfo,
   imagePrefix,
   onUpdate,
   onRemove,
   onDuplicate,
 }: InvoiceItemCardProps) {
   const [showImage, setShowImage] = useState(Boolean(item.image_url));
+
+  // معامل الضرب من الأبعاد (بالمتر) يُعرض تحت الوحدة
+  const activeDims = [item.width, item.height, item.depth].filter((d) => d != null && Number(d) > 0).map((d) => Number(d) / 100);
+  const factor = activeDims.reduce((a, v) => a * v, 1);
+
+  const handleNameChange = (value: string) => {
+    onUpdate(index, 'item_name', value);
+    const info = itemInfo?.[normalizeItemKey(value)];
+    if (!info) return;
+    // اختيار صنف سابق: املأ الوحدة دائماً، والسعر فقط إن كان فارغاً
+    if (info.unit) onUpdate(index, 'unit', info.unit);
+    if (info.unit_price && !(Number(item.unit_price) > 0)) onUpdate(index, 'unit_price', info.unit_price);
+  };
 
   useEffect(() => {
     if (item.image_url) {
@@ -285,11 +304,17 @@ export function InvoiceItemCard({
             اسم الصنف <span className="text-destructive">*</span>
           </label>
           <Input
+            list={`${imagePrefix}-item-suggestions-${index}`}
             value={item.item_name}
-            onChange={(e) => onUpdate(index, 'item_name', e.target.value)}
+            onChange={(e) => handleNameChange(e.target.value)}
             placeholder="مثال: بنر كوتد، طباعة، تركيب..."
             className="bg-input border-border text-card-foreground h-10"
           />
+          <datalist id={`${imagePrefix}-item-suggestions-${index}`}>
+            {itemSuggestions.map((n) => (
+              <option key={n} value={n} />
+            ))}
+          </datalist>
         </div>
 
         <div className="col-span-4 md:col-span-2">
@@ -306,6 +331,11 @@ export function InvoiceItemCard({
               <option key={u} value={u} />
             ))}
           </datalist>
+          {activeDims.length > 0 && (
+            <div className="mt-1 text-[11px] font-medium text-primary" dir="rtl">
+              {Number(factor.toFixed(4))} {item.unit}
+            </div>
+          )}
         </div>
 
         <div className="col-span-4 md:col-span-2">

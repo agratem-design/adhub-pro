@@ -5,9 +5,11 @@ import type { ResolvedPrintStyles } from './unifiedInvoiceBase';
  * يستخدم نفس القاعدة الموحدة كفاتورة العقد
  */
 
-import { resolveInvoiceStyles, formatNum, formatDateForPrint, wrapInDocument, generateCustomerHTML } from './unifiedInvoiceBase';
+import { resolveInvoiceStyles, formatDateForPrint, wrapInDocument, generateCustomerHTML } from './unifiedInvoiceBase';
 import { numberToArabicWords } from '@/lib/printUtils';
 import { fetchInvoiceExtras, generateBankAndStampHTML } from '@/utils/invoiceExtras';
+import { fetchInvoiceParty } from '@/lib/invoiceParty';
+import { itemLineTotal, fmtAmount, fmtQty, unitCellHtml, printDateHtml, SALES_PURCHASE_INVOICE_CSS } from '@/lib/invoiceItemPrint';
 
 export interface SalesInvoiceData {
   invoiceNumber: string;
@@ -42,9 +44,14 @@ export async function generateSalesInvoiceHTML(data: SalesInvoiceData, previewSt
     }),
     previewStyles ? Promise.resolve({ bankAccounts: [], stampImageUrl: '' }) : fetchInvoiceExtras(),
   ]);
+  const party = previewStyles ? null : await fetchInvoiceParty(data.customerId);
+  const partyCompany = data.customerCompany || party?.company || '';
 
-  const subtotal = data.items.reduce((sum, item) => sum + item.total, 0);
-  const discount = data.discount || 0;
+  // إجمالي كل بند = الكمية × سعر الوحدة × المعامل (الأبعاد)، والإجمالي = مجموع البنود − الخصم
+  const lineTotals = data.items.map(itemLineTotal);
+  const subtotal = Math.round(lineTotals.reduce((sum, v) => sum + v, 0) * 100) / 100;
+  const discount = Number(data.discount) || 0;
+  const grandTotal = Math.max(0, Math.round((subtotal - discount) * 100) / 100);
 
   // Items table
   const hasAnyImage = data.items.some(item => item.image_url);
@@ -60,9 +67,10 @@ export async function generateSalesInvoiceHTML(data: SalesInvoiceData, previewSt
     <tr class="${idx % 2 === 0 ? 'even-row' : 'odd-row'}">
       <td style="text-align:right;font-weight:600;direction:rtl;">${item.description}${dimHtml}</td>
       ${hasAnyImage ? `<td style="text-align:center;">${imgUrl ? `<img src="${imgUrl}" alt="" style="width:70px;height:50px;object-fit:cover;border-radius:6px;border:1px solid #ddd;" />` : ''}</td>` : ''}
-      <td style="direction:rtl;"><span class="num">${item.quantity}</span> ${item.unit || ''}</td>
-      <td style="direction:rtl;"><span class="num">${formatNum(item.unitPrice)}</span> د.ل</td>
-      <td style="color:${t.primaryColor};font-weight:bold;direction:rtl;"><span class="num">${formatNum(item.total)}</span> د.ل</td>
+      <td style="direction:rtl;"><span class="num">${fmtQty(item.quantity)}</span></td>
+      <td style="direction:rtl;">${unitCellHtml(item)}</td>
+      <td style="direction:rtl;"><span class="num">${fmtAmount(item.unitPrice)}</span> د.ل</td>
+      <td style="color:${t.primaryColor};font-weight:bold;direction:rtl;"><span class="num">${fmtAmount(lineTotals[idx])}</span> د.ل</td>
     </tr>
   `;
   }).join('');
@@ -72,11 +80,12 @@ export async function generateSalesInvoiceHTML(data: SalesInvoiceData, previewSt
     <table class="items-table">
       <thead>
         <tr>
-          <th style="${hasAnyImage ? 'width:40%' : 'width:48%'}">البيان</th>
+          <th>البيان</th>
           ${hasAnyImage ? '<th style="width:10%">الصورة</th>' : ''}
-          <th style="width:13%">الكمية</th>
-          <th style="width:18%">سعر الوحدة</th>
-          <th style="width:19%">الإجمالي</th>
+          <th style="width:9%">الكمية</th>
+          <th style="width:13%">الوحدة</th>
+          <th style="width:14%">سعر الوحدة</th>
+          <th style="width:16%">الإجمالي</th>
         </tr>
       </thead>
       <tbody>
@@ -84,8 +93,8 @@ export async function generateSalesInvoiceHTML(data: SalesInvoiceData, previewSt
       </tbody>
     </table>
 
-    ${invoiceSummaryHtml(discount > 0 ? [{ label: 'المجموع الفرعي', value: `${formatNum(subtotal)} د.ل` }, { label: 'الخصم', value: `− ${formatNum(discount)} د.ل` }] : [], `${formatNum(data.totalAmount)} د.ل`)}
-    ${invoiceNotesHtml(`${numberToArabicWords(data.totalAmount)} دينار ليبي فقط لا غير`, data.notes)}
+    ${invoiceSummaryHtml(discount > 0 ? [{ label: 'المجموع الفرعي', value: `${fmtAmount(subtotal)} د.ل` }, { label: 'الخصم', value: `− ${fmtAmount(discount)} د.ل` }] : [], `${fmtAmount(grandTotal)} د.ل`)}
+    ${invoiceNotesHtml(`${numberToArabicWords(grandTotal)} دينار ليبي فقط لا غير`, data.notes)}
 
     ${generateBankAndStampHTML(extras, t.primaryColor)}
   `;
@@ -94,24 +103,22 @@ export async function generateSalesInvoiceHTML(data: SalesInvoiceData, previewSt
     brandLayout: true,
     label: 'العميل',
     name: data.customerName,
-    company: data.customerCompany,
-    phone: data.customerPhone,
-    extraInfo: data.invoiceName ? `<div style="margin-top:6px;font-size:14px;color:${t.customerText};opacity:0.85;">${data.invoiceName}</div>` : '',
-    statsCards: `
-      <div class="stat-card">
-        <div class="stat-value">${data.items.length}</div>
-        <div class="stat-label">صنف</div>
-      </div>
-    `,
+    company: partyCompany,
+    // الهاتف لا يُطبع في فواتير المبيعات/المشتريات
+    companyFirst: true,
   });
 
-  return wrapInDocument(t, {
+  // عنوان الفاتورة بجانب نوعها: «فاتورة مبيعات | براويز»
+  const invName = data.invoiceName?.trim() || '';
+  const showName = invName && !['فاتورة مبيعات', 'فاتورة مشتريات', t.invoiceTitleAr].includes(invName);
+  const tDoc = showName ? { ...t, invoiceTitleAr: `${t.invoiceTitleAr}<span class="inv-title-name">${invName}</span>` } : t;
+
+  return wrapInDocument(tDoc, {
     brandLayout: true,
     title: `فاتورة مبيعات - ${data.customerName}`,
-    headerMetaHtml: `
-      رقم الفاتورة: <span class="num">${data.invoiceNumber}</span><br/>
-      التاريخ: <span class="num">${formatDateForPrint(data.invoiceDate, t.showHijriDate)}</span>
-    `,
+    metaInHeader: true,
+    extraCSS: SALES_PURCHASE_INVOICE_CSS,
+    headerMetaHtml: `رقم الفاتورة: <span class="num">${data.invoiceNumber}</span><br/>التاريخ: ${t.showHijriDate ? `<bdi dir="rtl">${formatDateForPrint(data.invoiceDate, true)}</bdi>` : printDateHtml(data.invoiceDate)}`,
     customerHtml,
     bodyContent,
     autoPrint: data.autoPrint,

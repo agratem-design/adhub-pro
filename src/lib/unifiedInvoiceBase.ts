@@ -559,6 +559,8 @@ export function generateCustomerHTML(t: ResolvedPrintStyles, opts: {
   extraInfo?: string;
   statsCards?: string;
   brandLayout?: boolean;
+  /** اسم الشركة أولاً وتحته اسم العميل (فواتير المبيعات/المشتريات) */
+  companyFirst?: boolean;
 }): string {
   if (!t.showCustomerSection) return '';
   const company = opts.company?.trim() || '';
@@ -567,8 +569,8 @@ export function generateCustomerHTML(t: ResolvedPrintStyles, opts: {
   const secondaryDisplay = company && name && company !== name ? name : '';
 
   if (opts.brandLayout) {
-    const brandPrimary = name || company;
-    const brandSecondary = company && name && company !== name ? company : '';
+    const brandPrimary = opts.companyFirst ? (company || name) : (name || company);
+    const brandSecondary = company && name && company !== name ? (opts.companyFirst ? name : company) : '';
     return `<div class="customer-section"><div class="invoice-customer-heading"><span class="customer-label">${opts.label === 'المورد' ? 'المورد' : 'بيانات العميل'}:</span><strong class="customer-name-text">${brandPrimary}</strong></div><div class="invoice-customer-details">${brandSecondary ? `<span>${brandSecondary}</span>` : ''}${opts.phone ? `<span>هاتف: <bdi dir="ltr">${opts.phone}</bdi></span>` : ''}${opts.extraInfo || ''}${opts.statsCards ? `<div class="stats-cards">${opts.statsCards}</div>` : ''}</div></div>`;
   }
 
@@ -626,6 +628,8 @@ export function wrapInDocument(t: ResolvedPrintStyles, opts: {
   autoPrint?: boolean;
   showSignature?: boolean;
   brandLayout?: boolean;
+  /** في التصميم المعتمد: رقم الفاتورة والتاريخ تحت العنوان بدل الصندوق المنفصل */
+  metaInHeader?: boolean;
 }): string {
   return `<!DOCTYPE html>
 <html dir="rtl" lang="ar">
@@ -644,7 +648,7 @@ export function wrapInDocument(t: ResolvedPrintStyles, opts: {
     ${t.bgImageUrl ? '<div class="bg-layer"></div>' : ''}
     <div class="content">
       <div class="main-content">
-        ${opts.brandLayout ? `${generateHeaderHTML({ ...t, headerSwap: false, headerStyle: 'classic', headerAlignment: 'split' }, '')}<div class="u-invoice-details invoice-meta">${opts.headerMetaHtml.split(/<br\s*\/?\s*>/i).filter(line => line.trim()).map(line => `<div>${line}</div>`).join('')}</div>` : generateHeaderHTML(t, opts.headerMetaHtml)}
+        ${opts.brandLayout && opts.metaInHeader ? generateHeaderHTML({ ...t, headerSwap: false, headerStyle: 'classic', headerAlignment: 'split' }, opts.headerMetaHtml) : opts.brandLayout ? `${generateHeaderHTML({ ...t, headerSwap: false, headerStyle: 'classic', headerAlignment: 'split' }, '')}<div class="u-invoice-details invoice-meta">${opts.headerMetaHtml.split(/<br\s*\/?\s*>/i).filter(line => line.trim()).map(line => `<div>${line}</div>`).join('')}</div>` : generateHeaderHTML(t, opts.headerMetaHtml)}
         ${opts.customerHtml}
         ${opts.bodyContent}
         ${generateSignatureHTML(opts.showSignature === true)}

@@ -160,6 +160,7 @@ export function PurchaseInvoicesSection({ customerId, customerName, invoices, on
         invoiceNumber: invoice.invoice_number,
         invoiceDate: invoice.invoice_date,
         customerName: invoice.customer_name,
+        customerId: invoice.customer_id || customerId || undefined,
         invoiceName: invoice.invoice_name || 'فاتورة مشتريات',
         items: (items || []).map((item: any) => ({
           description: item.item_name,
@@ -289,13 +290,17 @@ export function PurchaseInvoicesSection({ customerId, customerName, invoices, on
                             <ArrowRightLeft className="h-3.5 w-3.5" />كدفعة
                           </Button>
                         )}
+                        <Button size="sm" variant="ghost" className="h-8 w-8 p-0" title="طباعة" aria-label="طباعة الفاتورة" onClick={() => handlePrint(inv)}>
+                          <Printer className="h-4 w-4" />
+                        </Button>
+                        <Button size="sm" variant="ghost" className="h-8 w-8 p-0" title="تعديل" aria-label="تعديل الفاتورة" onClick={() => setEditInvoice(inv)}>
+                          <Edit className="h-4 w-4" />
+                        </Button>
                         <DropdownMenu>
                           <DropdownMenuTrigger className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'h-8 w-8 p-0')} aria-label="إجراءات الفاتورة">
                             <MoreHorizontal className="h-4 w-4" />
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end" className="w-48 text-right">
-                            <DropdownMenuItem onClick={() => handlePrint(inv)}><Printer className="ml-2 h-4 w-4" />طباعة</DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => setEditInvoice(inv)}><Edit className="ml-2 h-4 w-4" />تعديل</DropdownMenuItem>
                             {!inv.locked && remaining > 0 && (
                               <DropdownMenuItem onClick={() => handleAddPayment(inv)}><DollarSign className="ml-2 h-4 w-4" />تسجيل سداد</DropdownMenuItem>
                             )}

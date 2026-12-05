@@ -33,13 +33,15 @@ describe('printed invoice stationery', () => {
     expect(doc.querySelectorAll('.items-table tbody tr:not(.invoice-blank-row)')).toHaveLength(items.length);
     expect(doc.querySelector('.customer-section')?.textContent).toContain('شركة النور');
     expect(doc.querySelector('.grand-total-row')?.textContent).toContain((items.length * 2500 - 500).toLocaleString('en-US') + '.0');
-    expect(doc.querySelector('.invoice-meta')?.textContent).toContain('INV-2026-0142');
+    expect(doc.querySelector('.u-header .u-invoice-details')?.textContent).toContain('INV-2026-0142'); // رقم الفاتورة تحت العنوان
     expect(doc.querySelector('.notes-section')?.textContent).toContain('التنفيذ وفق المقاسات');
     expect(doc.querySelector('script')).toBeNull();
-    expect(doc.querySelectorAll('.items-table thead th')).toHaveLength(4);
+    expect(doc.querySelectorAll('.items-table thead th')).toHaveLength(5); // البيان، الكمية، الوحدة، سعر الوحدة، الإجمالي
     expect(doc.querySelector('.items-table .grand-total-row')).toBeNull();
     expect(doc.querySelector('body')?.hasAttribute('data-keep-print-colors')).toBe(true);
-    expect(doc.querySelector('.invoice-customer-heading')?.textContent).toContain('شركة النور');
+    // اسم الشركة في العنوان، واسم العميل تحته
+    expect(doc.querySelector('.invoice-customer-heading')?.textContent).toContain('الحملة الإعلانية');
+    expect(doc.querySelector('.invoice-customer-details')?.textContent).toContain('شركة النور');
     if (process.env.INVOICE_DESIGN_PREVIEW) writeFileSync(process.env.INVOICE_DESIGN_PREVIEW, html.replaceAll('http://localhost:3000', ''));
   });
 

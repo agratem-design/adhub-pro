@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
 import { Plus, Trash2, Printer } from 'lucide-react';
 import { formatAmount } from '@/lib/formatUtils';
+import { useInvoiceSuggestions } from '@/hooks/useInvoiceSuggestions';
 import { supabase } from '@/integrations/supabase/client';
 import { generatePurchaseInvoiceHTML } from '@/components/billing/InvoiceTemplates';
 import { ImageUploadZone } from '@/components/ui/image-upload-zone';
@@ -60,6 +61,7 @@ export function PurchaseInvoiceEditDialog({
   const [discount, setDiscount] = useState(0);
   const [invoiceImageUrl, setInvoiceImageUrl] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const suggestions = useInvoiceSuggestions(open);
   const lastLoadedInvoiceIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -183,7 +185,8 @@ export function PurchaseInvoiceEditDialog({
   };
 
   const updateItem = (index: number, field: keyof PurchaseItem, value: any) => {
-    const newItems = [...items];
+    setItems((prev) => {
+    const newItems = [...prev];
     newItems[index] = { ...newItems[index], [field]: value };
 
     if (
@@ -196,7 +199,8 @@ export function PurchaseInvoiceEditDialog({
       newItems[index].total_price = calculateItemTotalPrice(newItems[index]);
     }
 
-    setItems(newItems);
+    return newItems;
+    });
   };
 
   const subtotal = items.reduce((sum, item) => sum + (Number(item.total_price) || 0), 0);
@@ -322,6 +326,7 @@ export function PurchaseInvoiceEditDialog({
       invoiceNumber: invoiceData.invoice_number,
       invoiceDate: invoiceData.invoice_date,
       customerName: invoiceData.customer_name,
+      customerId: invoiceData.customer_id || undefined,
       invoiceName: invoiceData.invoice_name || invoiceName,
       items: items.map(item => ({
         description: item.item_name,
@@ -361,11 +366,15 @@ export function PurchaseInvoiceEditDialog({
             <div className="expenses-preview-item">
               <h3 className="expenses-preview-label">عنوان الفاتورة</h3>
               <Input
+                list="PurchaseInvoiceEditDialog-invoice-names"
                 value={invoiceName}
                 onChange={(e) => setInvoiceName(e.target.value)}
                 placeholder="مثال: فاتورة قطع، فاتورة مواد..."
                 className="bg-input border-border text-card-foreground"
               />
+              <datalist id="PurchaseInvoiceEditDialog-invoice-names">
+                {suggestions.invoiceNames.map((n) => <option key={n} value={n} />)}
+              </datalist>
             </div>
             <div className="expenses-preview-item">
               <h3 className="expenses-preview-label">تاريخ الفاتورة</h3>
@@ -399,7 +408,9 @@ export function PurchaseInvoiceEditDialog({
                   item={item}
                   index={index}
                   totalItems={items.length}
-                  unitSuggestions={['قطعة', 'متر', 'كيلو', 'لفة', 'علبة', 'كرتون', 'لتر', 'طن', 'حبة', 'عدد', 'رول']}
+                  unitSuggestions={suggestions.units}
+                  itemSuggestions={suggestions.itemNames}
+                  itemInfo={suggestions.itemInfo}
                   imagePrefix="purchase-edit"
                   onUpdate={updateItem}
                   onRemove={removeItem}

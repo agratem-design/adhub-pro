@@ -95,6 +95,7 @@ export function SalesSection({ customerId, invoices, onRefresh, embedded = false
       invoiceDate: invoice.invoice_date,
       invoiceName: invoice.invoice_name || undefined,
       customerName: invoice.customer_name,
+      customerId: invoice.customer_id || undefined,
       items: items.map((item: any) => ({
         description: item.item_name,
         quantity: item.quantity,
@@ -102,6 +103,9 @@ export function SalesSection({ customerId, invoices, onRefresh, embedded = false
         unitPrice: item.unit_price,
         total: item.total_price,
         image_url: item.image_url || undefined,
+        width: item.width ?? null,
+        height: item.height ?? null,
+        depth: item.depth ?? null,
       })),
       discount: invoice.discount || 0,
       totalAmount: invoice.total_amount,
@@ -178,14 +182,17 @@ export function SalesSection({ customerId, invoices, onRefresh, embedded = false
                                 <DollarSign className="h-3.5 w-3.5" />سداد
                               </Button>
                             )}
+                            <Button size="sm" variant="ghost" className="h-8 w-8 p-0" title="طباعة" aria-label="طباعة الفاتورة" onClick={() => handlePrint(inv)}>
+                              <Printer className="h-4 w-4" />
+                            </Button>
+                            <Button size="sm" variant="ghost" className="h-8 w-8 p-0" title="تعديل" aria-label="تعديل الفاتورة" onClick={() => setEditInvoice(inv)}>
+                              <Edit className="h-4 w-4" />
+                            </Button>
                             <DropdownMenu>
                               <DropdownMenuTrigger className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'h-8 w-8 p-0')} aria-label="إجراءات الفاتورة">
                                 <MoreHorizontal className="h-4 w-4" />
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end" className="w-40 text-right">
-                                <DropdownMenuItem onClick={() => handlePrint(inv)}><Printer className="ml-2 h-4 w-4" />طباعة</DropdownMenuItem>
-                                <DropdownMenuItem onClick={() => setEditInvoice(inv)}><Edit className="ml-2 h-4 w-4" />تعديل</DropdownMenuItem>
-                                <DropdownMenuSeparator />
                                 <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => handleDelete(inv)}><Trash2 className="ml-2 h-4 w-4" />حذف</DropdownMenuItem>
                               </DropdownMenuContent>
                             </DropdownMenu>

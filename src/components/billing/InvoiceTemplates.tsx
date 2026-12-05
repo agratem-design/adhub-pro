@@ -133,6 +133,9 @@ export interface PurchaseInvoiceData {
   invoiceNumber: string;
   invoiceDate: string;
   customerName: string;
+  /** لجلب اسم الشركة والهاتف من بطاقة الزبون */
+  customerId?: string;
+  customerCompany?: string;
   invoiceName?: string;
   items: Array<{
     description: string;
@@ -160,6 +163,8 @@ export const generatePurchaseInvoiceHTML = async (data: PurchaseInvoiceData): Pr
     invoiceDate: data.invoiceDate,
     invoiceName: data.invoiceName,
     supplierName: data.customerName,
+    supplierId: data.customerId,
+    supplierCompany: data.customerCompany,
     items: data.items,
     discount: data.discount,
     totalAmount: data.totalAmount,
@@ -178,6 +183,8 @@ export const generateSalesInvoiceHTML = async (data: PurchaseInvoiceData): Promi
     invoiceDate: data.invoiceDate,
     invoiceName: data.invoiceName || 'فاتورة مبيعات',
     customerName: data.customerName,
+    customerId: data.customerId,
+    customerCompany: data.customerCompany,
     items: data.items,
     discount: data.discount,
     totalAmount: data.totalAmount,

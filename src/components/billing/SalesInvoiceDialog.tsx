@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
 import { Plus, Trash2, Printer } from 'lucide-react';
 import { formatAmount } from '@/lib/formatUtils';
+import { useInvoiceSuggestions } from '@/hooks/useInvoiceSuggestions';
 import { supabase } from '@/integrations/supabase/client';
 import { generateSalesInvoiceHTML } from '@/components/billing/InvoiceTemplates';
 import { ImageUploadZone } from '@/components/ui/image-upload-zone';
@@ -41,30 +42,14 @@ export function SalesInvoiceDialog({
   const [items, setItems] = useState<SalesItem[]>([
     { id: 'item-init', item_name: '', quantity: 1, unit: 'قطعة', unit_price: 0, total_price: 0, image_url: '' }
   ]);
-  const [unitSuggestions, setUnitSuggestions] = useState<string[]>([]);
-  const defaultUnits = ['قطعة', 'متر', 'كيلو', 'لفة', 'علبة', 'كرتون', 'لتر', 'طن', 'حبة', 'عدد'];
   const [invoiceName, setInvoiceName] = useState('');
   const [invoiceDate, setInvoiceDate] = useState(new Date().toISOString().split('T')[0]);
   const [discount, setDiscount] = useState(0);
   const [notes, setNotes] = useState('');
   const [invoiceImageUrl, setInvoiceImageUrl] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const suggestions = useInvoiceSuggestions(open);
 
-  useEffect(() => {
-    if (open) {
-      supabase
-        .from('purchase_invoice_items')
-        .select('unit')
-        .not('unit', 'is', null)
-        .then(({ data }) => {
-          if (data) {
-            const unique = [...new Set(data.map(d => d.unit).filter(Boolean) as string[])];
-            const merged = [...new Set([...defaultUnits, ...unique])];
-            setUnitSuggestions(merged);
-          }
-        });
-    }
-  }, [open]);
 
   const addItem = () => {
     setItems([
@@ -122,7 +107,8 @@ export function SalesInvoiceDialog({
   };
 
   const updateItem = (index: number, field: keyof SalesItem, value: any) => {
-    const newItems = [...items];
+    setItems((prev) => {
+    const newItems = [...prev];
     newItems[index] = { ...newItems[index], [field]: value };
     
     if (
@@ -135,7 +121,8 @@ export function SalesInvoiceDialog({
       newItems[index].total_price = calculateItemTotalPrice(newItems[index]);
     }
     
-    setItems(newItems);
+    return newItems;
+    });
   };
 
   const subtotal = items.reduce((sum, item) => sum + (Number(item.total_price) || 0), 0);
@@ -232,6 +219,7 @@ export function SalesInvoiceDialog({
       invoiceNumber: invoice.invoice_number,
       invoiceDate: invoice.invoice_date,
       customerName: invoice.customer_name,
+      customerId: invoice.customer_id || undefined,
       invoiceName: invoice.invoice_name || undefined,
       items: (rawItems || []).map((item: any) => ({
         description: item.item_name || item.description || '',
@@ -268,11 +256,15 @@ export function SalesInvoiceDialog({
           <div className="expenses-preview-item">
             <h3 className="expenses-preview-label">اسم الفاتورة (اختياري)</h3>
             <Input
+              list="SalesInvoiceDialog-invoice-names"
               value={invoiceName}
               onChange={(e) => setInvoiceName(e.target.value)}
               className="bg-input border-border text-card-foreground"
               placeholder="مثال: فاتورة مبيعات لوحات إعلانية"
             />
+            <datalist id="SalesInvoiceDialog-invoice-names">
+              {suggestions.invoiceNames.map((n) => <option key={n} value={n} />)}
+            </datalist>
           </div>
 
           {/* Invoice Date */}
@@ -303,7 +295,9 @@ export function SalesInvoiceDialog({
                   item={item}
                   index={index}
                   totalItems={items.length}
-                  unitSuggestions={unitSuggestions}
+                  unitSuggestions={suggestions.units}
+                  itemSuggestions={suggestions.itemNames}
+                  itemInfo={suggestions.itemInfo}
                   imagePrefix="sales"
                   onUpdate={updateItem}
                   onRemove={removeItem}

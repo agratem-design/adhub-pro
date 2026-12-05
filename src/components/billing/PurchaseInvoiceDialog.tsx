@@ -10,6 +10,7 @@ import { generatePurchaseInvoiceHTML } from '@/components/billing/InvoiceTemplat
 import { ImageUploadZone } from '@/components/ui/image-upload-zone';
 import { InvoiceItemCard, calculateItemTotalPrice } from '@/components/billing/InvoiceItemExtras';
 import { formatAmount } from '@/lib/formatUtils';
+import { useInvoiceSuggestions } from '@/hooks/useInvoiceSuggestions';
 
 interface PurchaseItem {
   id?: string;
@@ -47,25 +48,9 @@ export function PurchaseInvoiceDialog({
   const [discount, setDiscount] = useState(0);
   const [invoiceImageUrl, setInvoiceImageUrl] = useState('');
   const [isSaving, setIsSaving] = useState(false);
-  const [unitSuggestions, setUnitSuggestions] = useState<string[]>([]);
+  const suggestions = useInvoiceSuggestions(open);
 
-  const defaultUnits = ['قطعة', 'متر', 'كيلو', 'لفة', 'علبة', 'كرتون', 'لتر', 'طن', 'حبة', 'عدد'];
 
-  useEffect(() => {
-    if (open) {
-      supabase
-        .from('purchase_invoice_items')
-        .select('unit')
-        .not('unit', 'is', null)
-        .then(({ data }) => {
-          if (data) {
-            const unique = [...new Set(data.map(d => d.unit).filter(Boolean) as string[])];
-            const merged = [...new Set([...defaultUnits, ...unique])];
-            setUnitSuggestions(merged);
-          }
-        });
-    }
-  }, [open]);
 
   const addItem = () => {
     setItems([
@@ -124,7 +109,8 @@ export function PurchaseInvoiceDialog({
   };
 
   const updateItem = (index: number, field: keyof PurchaseItem, value: any) => {
-    const newItems = [...items];
+    setItems((prev) => {
+    const newItems = [...prev];
     newItems[index] = { ...newItems[index], [field]: value };
     
     // حساب الإجمالي تلقائياً
@@ -138,7 +124,8 @@ export function PurchaseInvoiceDialog({
       newItems[index].total_price = calculateItemTotalPrice(newItems[index]);
     }
     
-    setItems(newItems);
+    return newItems;
+    });
   };
 
   const subtotal = items.reduce((sum, item) => sum + (Number(item.total_price) || 0), 0);
@@ -261,6 +248,7 @@ export function PurchaseInvoiceDialog({
       invoiceNumber: invoice.invoice_number,
       invoiceDate: invoice.invoice_date,
       customerName: invoice.customer_name,
+      customerId: invoice.customer_id || undefined,
       invoiceName: invoice.invoice_name || invoiceName,
       items: items.map(item => ({
         description: item.item_name,
@@ -305,11 +293,15 @@ export function PurchaseInvoiceDialog({
           <div className="expenses-preview-item">
             <h3 className="expenses-preview-label">عنوان الفاتورة</h3>
             <Input
+              list="PurchaseInvoiceDialog-invoice-names"
               value={invoiceName}
               onChange={(e) => setInvoiceName(e.target.value)}
               placeholder="مثال: فاتورة قطع، فاتورة مواد..."
               className="bg-input border-border text-card-foreground"
             />
+            <datalist id="PurchaseInvoiceDialog-invoice-names">
+              {suggestions.invoiceNames.map((n) => <option key={n} value={n} />)}
+            </datalist>
           </div>
           {/* العناصر */}
           <div className="expenses-preview-item">
@@ -333,7 +325,9 @@ export function PurchaseInvoiceDialog({
                   item={item}
                   index={index}
                   totalItems={items.length}
-                  unitSuggestions={unitSuggestions}
+                  unitSuggestions={suggestions.units}
+                  itemSuggestions={suggestions.itemNames}
+                  itemInfo={suggestions.itemInfo}
                   imagePrefix="purchase"
                   onUpdate={updateItem}
                   onRemove={removeItem}

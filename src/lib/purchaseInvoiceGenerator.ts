@@ -8,6 +8,8 @@ import type { ResolvedPrintStyles } from './unifiedInvoiceBase';
 import { resolveInvoiceStyles, formatNum, formatDateForPrint, wrapInDocument, generateCustomerHTML } from './unifiedInvoiceBase';
 import { numberToArabicWords } from '@/lib/printUtils';
 import { fetchInvoiceExtras, generateBankAndStampHTML } from '@/utils/invoiceExtras';
+import { fetchInvoiceParty } from '@/lib/invoiceParty';
+import { itemLineTotal, fmtAmount, fmtQty, unitCellHtml, printDateHtml, SALES_PURCHASE_INVOICE_CSS } from '@/lib/invoiceItemPrint';
 
 export interface PurchaseInvoiceData {
   invoiceNumber: string;
@@ -61,6 +63,8 @@ export async function generatePurchaseInvoiceHTML(data: PurchaseInvoiceData, pre
     }),
     previewStyles ? Promise.resolve({ bankAccounts: [], stampImageUrl: '' }) : fetchInvoiceExtras(),
   ]);
+  const party = previewStyles ? null : await fetchInvoiceParty(data.supplierId);
+  const partyCompany = data.supplierCompany || party?.company || '';
 
   const subtotal = data.items.reduce((sum, item) => sum + item.total, 0);
   const discount = data.discount || 0;
@@ -143,7 +147,11 @@ export async function generatePurchaseInvoiceHTML(data: PurchaseInvoiceData, pre
     `;
   } else {
     // Original layout for non-friend rentals
+    // إجمالي كل بند = الكمية × سعر الوحدة × المعامل (الأبعاد)، والإجمالي = مجموع البنود − الخصم
     const hasDuration = data.items.some(item => item.durationMonths != null);
+    const lineTotals = data.items.map(itemLineTotal);
+    const itemsSubtotal = Math.round(lineTotals.reduce((sum, v) => sum + v, 0) * 100) / 100;
+    const grandTotal = Math.max(0, Math.round((itemsSubtotal - discount) * 100) / 100);
 
     const rowsHtml = data.items.map((item, idx) => {
       const imgUrl = item.image_url || ((data.items.length === 1 && data.billboardImage) ? data.billboardImage : null);
@@ -162,25 +170,26 @@ export async function generatePurchaseInvoiceHTML(data: PurchaseInvoiceData, pre
           </div>
         </td>
         ${hasDuration ? `<td><span class="num">${item.durationMonths || 0}</span> شهر</td>` : ''}
-        <td><span class="num">${item.quantity || 0}</span> ${item.unit || ''}</td>
-        <td><span class="num">${formatNum(item.unitPrice)}</span> د.ل</td>
-        <td style="color:${t.primaryColor};font-weight:bold;"><span class="num">${formatNum(item.total)}</span> د.ل</td>
+        <td><span class="num">${fmtQty(item.quantity || 0)}</span></td>
+        <td>${unitCellHtml(item)}</td>
+        <td><span class="num">${fmtAmount(item.unitPrice)}</span> د.ل</td>
+        <td style="color:${t.primaryColor};font-weight:bold;"><span class="num">${fmtAmount(lineTotals[idx])}</span> د.ل</td>
       </tr>
     `;
     }).join('');
 
-    const colCount = hasDuration ? 6 : 5;
 
     bodyContent = `
       <table class="items-table">
         <thead>
           <tr>
-            <th style="width:6%">#</th>
-            <th style="width:${hasDuration ? '34%' : '40%'}">الوصف</th>
-            ${hasDuration ? '<th style="width:12%">المدة (أشهر)</th>' : ''}
-            <th style="width:12%">الكمية</th>
-            <th style="width:17%">سعر الوحدة</th>
-            <th style="width:19%">الإجمالي</th>
+            <th style="width:5%">#</th>
+            <th>الوصف</th>
+            ${hasDuration ? '<th style="width:10%">المدة (أشهر)</th>' : ''}
+            <th style="width:9%">الكمية</th>
+            <th style="width:13%">الوحدة</th>
+            <th style="width:14%">سعر الوحدة</th>
+            <th style="width:16%">الإجمالي</th>
           </tr>
         </thead>
         <tbody>
@@ -188,8 +197,8 @@ export async function generatePurchaseInvoiceHTML(data: PurchaseInvoiceData, pre
         </tbody>
       </table>
 
-      ${invoiceSummaryHtml(discount > 0 ? [{ label: 'المجموع الفرعي', value: `${formatNum(subtotal)} د.ل` }, { label: 'الخصم', value: `− ${formatNum(discount)} د.ل` }] : [], `${formatNum(data.totalAmount)} د.ل`)}
-      ${invoiceNotesHtml(`${numberToArabicWords(data.totalAmount)} دينار ليبي فقط لا غير`, data.notes)}
+      ${invoiceSummaryHtml(discount > 0 ? [{ label: 'المجموع الفرعي', value: `${fmtAmount(itemsSubtotal)} د.ل` }, { label: 'الخصم', value: `− ${fmtAmount(discount)} د.ل` }] : [], `${fmtAmount(grandTotal)} د.ل`)}
+      ${invoiceNotesHtml(`${numberToArabicWords(grandTotal)} دينار ليبي فقط لا غير`, data.notes)}
 
       ${generateBankAndStampHTML(extras, t.primaryColor)}
     `;
@@ -199,24 +208,22 @@ export async function generatePurchaseInvoiceHTML(data: PurchaseInvoiceData, pre
     brandLayout: true,
     label: 'المورد',
     name: data.supplierName || 'غير محدد',
-    company: data.supplierCompany,
-    phone: data.supplierPhone,
-    extraInfo: data.invoiceName ? `<div style="margin-top:6px;font-size:14px;color:${t.customerText};opacity:0.85;">${data.invoiceName}</div>` : '',
-    statsCards: `
-      <div class="stat-card">
-        <div class="stat-value">${data.items.length}</div>
-        <div class="stat-label">صنف</div>
-      </div>
-    `,
+    company: partyCompany,
+    // الهاتف لا يُطبع في فواتير المبيعات/المشتريات
+    companyFirst: true,
   });
 
-  return wrapInDocument(t, {
+  // عنوان الفاتورة بجانب نوعها: «فاتورة مبيعات | براويز»
+  const invName = data.invoiceName?.trim() || '';
+  const showName = invName && !['فاتورة مبيعات', 'فاتورة مشتريات', t.invoiceTitleAr].includes(invName);
+  const tDoc = showName ? { ...t, invoiceTitleAr: `${t.invoiceTitleAr}<span class="inv-title-name">${invName}</span>` } : t;
+
+  return wrapInDocument(tDoc, {
     brandLayout: true,
     title: `فاتورة مشتريات - ${data.supplierName}`,
-    headerMetaHtml: `
-      رقم الفاتورة: <span class="num">${data.invoiceNumber}</span><br/>
-      التاريخ: <span class="num">${formatDateForPrint(data.invoiceDate, t.showHijriDate)}</span>
-    `,
+    metaInHeader: true,
+    extraCSS: SALES_PURCHASE_INVOICE_CSS,
+    headerMetaHtml: `رقم الفاتورة: <span class="num">${data.invoiceNumber}</span><br/>التاريخ: ${t.showHijriDate ? `<bdi dir="rtl">${formatDateForPrint(data.invoiceDate, true)}</bdi>` : printDateHtml(data.invoiceDate)}`,
     customerHtml,
     bodyContent,
     autoPrint: data.autoPrint,
