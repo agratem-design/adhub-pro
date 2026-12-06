@@ -49,7 +49,7 @@ import { isBillboardAvailable, getDaysUntilExpiry, checkBillboardConflicts, type
 import { BillboardConflictDialog } from '@/components/contracts/BillboardConflictDialog';
 import { calculateAllBillboardPrices } from '@/utils/contractBillboardPricing';
 import { saveContractEditAtomic } from '@/services/contractEditService';
-import { allocateMoney, money, parsePriceSnapshot, priceId, storedRental, validateContractInstallments } from '@/utils/contractEditMoney';
+import { allocateMoney, money, parsePriceSnapshot, priceId, storedRental, uniformPrintCosts, validateContractInstallments } from '@/utils/contractEditMoney';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 
 // Import modular components
@@ -98,29 +98,6 @@ const CURRENCIES = [
 
 const CONTRACT_EDIT_BILLBOARDS_QUERY_KEY = ['contract-edit', 'billboards'] as const;
 const CONTRACT_EDIT_BILLBOARDS_STALE_TIME = 5 * 60 * 1000;
-
-const PRINT_ROUND_STEP = 100;
-const roundPrintTotal = (v: number) => Math.round(Number(v || 0) / PRINT_ROUND_STEP) * PRINT_ROUND_STEP;
-
-/**
- * توزيع الطباعة على اللوحات بأرقام مغلقة (مضاعفات 100) بحيث يساوي مجموعها
- * الإجمالي المقرّب لأقرب 100 (طريقة أكبر باقٍ).
- */
-const distributeRoundedPrint = (values: number[]): number[] => {
-  const raw = values.map((v) => Math.max(0, Number(v || 0)));
-  const target = roundPrintTotal(raw.reduce((s, v) => s + v, 0));
-  const floors = raw.map((v) => Math.floor(v / PRINT_ROUND_STEP) * PRINT_ROUND_STEP);
-  let remaining = Math.round((target - floors.reduce((s, v) => s + v, 0)) / PRINT_ROUND_STEP);
-  const order = raw
-    .map((v, i) => ({ i, rem: v - floors[i] }))
-    .filter((x) => raw[x.i] > 0)
-    .sort((a, b) => b.rem - a.rem);
-  const out = [...floors];
-  for (let k = 0; remaining > 0 && order.length > 0; k++, remaining--) {
-    out[order[k % order.length].i] += PRINT_ROUND_STEP;
-  }
-  return out;
-};
 
 export default function ContractEdit() {
   const { category: defaultPricingCategory } = useDefaultPricingCategory();
@@ -1771,8 +1748,8 @@ export default function ContractEdit() {
     if (!printCostEnabled || !printPricePerMeter || printPricePerMeter <= 0 || selected.length === 0) return null;
 
     const selectedBillboards = billboards.filter(b => selected.includes(String((b as any).ID)));
-    // ✅ أرقام مغلقة: تكلفة كل لوحة من مضاعفات 100 ومجموعها = الإجمالي المقرّب
-    const roundedCosts = distributeRoundedPrint(selectedBillboards.map((b) => {
+    // تكلفة الطباعة لكل لوحة موحّدة حسب المقاس والأوجه دون ترحيل فروق تقريب بين اللوحات المتماثلة
+    const roundedCosts = uniformPrintCosts(selectedBillboards.map((b) => {
       const dims = getBillboardDimensions(b, sizeDimensions);
       const f = Number((b as any).faces || (b as any).Faces || (b as any).faces_count || (b as any).Faces_Count || 1);
       return dims.area > 0 ? dims.area * f * printPricePerMeter : 0;
@@ -2070,8 +2047,8 @@ export default function ContractEdit() {
       })
       .filter(Boolean) as any[];
 
-    // ✅ الطباعة بأرقام مغلقة: الإجمالي لأقرب 100 ويُوزَّع على اللوحات بمضاعفات 100
-    const roundedPrint = distributeRoundedPrint(rows.map((r) => Number(r.printCost || 0)));
+    // تكلفة الطباعة لكل لوحة موحّدة حسب المقاس والأوجه دون تفاوت بين اللوحات المتماثلة
+    const roundedPrint = uniformPrintCosts(rows.map((r) => Number(r.printCost || 0)));
     return rows.map((r, i) => ({ ...r, printCost: roundedPrint[i] }));
 
   }, [selected, billboards, installationDetails, mergedPrintCostDetails, calculateBillboardPrice,

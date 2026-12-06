@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { allocateMoney, parsePriceSnapshot, storedRental, validateContractInstallments } from '@/utils/contractEditMoney';
+import { allocateMoney, parsePriceSnapshot, storedRental, uniformPrintCosts, validateContractInstallments } from '@/utils/contractEditMoney';
 import { calculateRemainingBillboardValue } from '@/utils/contractBillboardCalculations';
 import { calculateAllBillboardPrices } from '@/utils/contractBillboardPricing';
 
@@ -137,4 +137,16 @@ it('clean distribution protects all service floors and conserves the total acros
     expect(rows.reduce((sum,row)=>sum+Math.round(row.discountPerBillboard*100),0)).toBe(Math.round(totalDiscount*100));
     rows.forEach(row=>{expect(row.totalForBoard).toBeGreaterThanOrEqual(75);expect(row.discountPerBillboard).toBeGreaterThanOrEqual(0);});
   }
+});
+
+it('keeps identical print cost across same-size billboards without uneven 100-step rounding', () => {
+  const societCosts = Array(25).fill(138.6);
+  const fourByThreeCosts = [720, 720, 720, 360];
+  const result = uniformPrintCosts([...societCosts, ...fourByThreeCosts]);
+
+  const societResult = result.slice(0, 25);
+  expect(new Set(societResult).size).toBe(1);
+  expect(societResult[0]).toBe(138.6);
+  expect(result.slice(25, 28)).toEqual([720, 720, 720]);
+  expect(result[28]).toBe(360);
 });

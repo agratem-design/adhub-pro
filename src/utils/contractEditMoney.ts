@@ -1,6 +1,11 @@
 /** All values here are in the contract currency, never catalog currency. */
 export const money = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
 
+/** Round each board's print cost uniformly without shifting +100/-100 between identical sizes. */
+export function uniformPrintCosts(values: number[]): number[] {
+  return values.map(v => money(Math.max(0, Number(v || 0))));
+}
+
 export type ContractPriceSnapshot = Record<string, unknown>;
 
 export function parsePriceSnapshot(raw: unknown): ContractPriceSnapshot[] {
