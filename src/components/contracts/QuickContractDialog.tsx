@@ -178,8 +178,6 @@ export function QuickContractDialog({ open, onOpenChange }: QuickContractDialogP
         'Ad Type': adType,
         'Contract Date': startDate,
         'End Date': endDate,
-        start_date: startDate,
-        end_date: endDate,
         Duration: durationName(durationMonths, durations),
         duration_months: durationMonths,
         pricing_mode: 'months',
