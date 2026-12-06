@@ -177,6 +177,17 @@ export default function GoogleHomeMap({
   useEffect(() => {
     onBillboardClickRef.current = onBillboardClick;
   }, [onBillboardClick]);
+
+  const [localShowSociet, setLocalShowSociet] = useState(false);
+  const effectiveShowSociet = externalShowSociet !== undefined ? externalShowSociet : localShowSociet;
+  const handleToggleSociet = useCallback(() => {
+    const next = !effectiveShowSociet;
+    if (onShowSocietChange) {
+      onShowSocietChange(next);
+    } else {
+      setLocalShowSociet(next);
+    }
+  }, [effectiveShowSociet, onShowSocietChange]);
   
   // Search pin refs
   const googleSearchPinRef = useRef<google.maps.Marker | null>(null);
@@ -953,11 +964,12 @@ export default function GoogleHomeMap({
         return false;
       }
       
-      const sizeVal = (b as any).Size || '';
+      const sizeVal = String((b as any).Size || (b as any).size || '').trim();
+      const societExplicitlyFiltered = (externalSizeFilter || []).some(s => String(s).trim() === 'سوسيت');
 
-      if (externalShowSociet) {
+      if (effectiveShowSociet) {
         if (sizeVal !== 'سوسيت') return false;
-      } else {
+      } else if (!societExplicitlyFiltered) {
         if (sizeVal === 'سوسيت') return false;
       }
       
@@ -1019,7 +1031,7 @@ export default function GoogleHomeMap({
 
       return true;
     });
-  }, [billboards, searchQuery, externalSearchQuery, externalStatusFilter, externalCityFilter, externalSizeFilter, externalMunicipalityFilter, externalShowSociet, localStatusFilter]);
+  }, [billboards, searchQuery, externalSearchQuery, externalStatusFilter, externalCityFilter, externalSizeFilter, externalMunicipalityFilter, effectiveShowSociet, localStatusFilter]);
 
   // Toggle fullscreen
   const toggleFullscreen = useCallback(() => {
@@ -3142,6 +3154,17 @@ export default function GoogleHomeMap({
                         style={{ fontFamily: 'Tajawal, sans-serif' }}
                       >إلغاء</button>
                     )}
+                    <button
+                      type="button"
+                      onClick={handleToggleSociet}
+                      aria-pressed={effectiveShowSociet}
+                      className={`px-3 py-1 rounded-full text-[10px] font-bold border transition-all shrink-0 ${
+                        effectiveShowSociet
+                          ? 'bg-amber-600 border-amber-500 text-white shadow-md'
+                          : 'bg-slate-900/70 border-white/15 text-slate-300 hover:bg-white/10'
+                      }`}
+                      style={{ fontFamily: 'Tajawal, sans-serif' }}
+                    >سوسيت</button>
                   </div>
                 </>
               )}
@@ -3237,6 +3260,17 @@ export default function GoogleHomeMap({
                         style={{ fontFamily: 'Tajawal, sans-serif' }}
                       >إلغاء</button>
                     )}
+                    <button
+                      type="button"
+                      onClick={handleToggleSociet}
+                      aria-pressed={effectiveShowSociet}
+                      className={`px-3 py-1 rounded-full text-[10px] font-bold border transition-all shrink-0 cursor-pointer ${
+                        effectiveShowSociet
+                          ? 'bg-amber-600 border-amber-500 text-white shadow-md'
+                          : 'bg-slate-900/70 border-white/15 text-slate-300 hover:bg-white/10 hover:text-white'
+                      }`}
+                      style={{ fontFamily: 'Tajawal, sans-serif' }}
+                    >سوسيت</button>
                   </div>
                 </div>
               )}
@@ -3647,24 +3681,21 @@ export default function GoogleHomeMap({
           )}
           
           {/* Societ toggle */}
-          {onShowSocietChange && (
-            <>
-              <div className="border-t border-white/5 my-2" />
-              <button
-                onClick={() => onShowSocietChange(!externalShowSociet)}
-                className={`w-full flex items-center justify-between rounded-xl font-bold transition-all ${
-                  isMobile ? 'px-2 py-1.5 text-[9px]' : 'px-3.5 py-2.5 text-xs'
-                } ${
-                  externalShowSociet
-                    ? 'bg-amber-600 text-white'
-                    : 'bg-white/5 text-slate-300 hover:bg-white/10'
-                }`}
-              >
- <span>{externalShowSociet ? ' معروض' : 'مخفي'}</span>
-                <span>لوحات سوسيت</span>
-              </button>
-            </>
-          )}
+          <div className="border-t border-white/5 my-2" />
+          <button
+            type="button"
+            onClick={handleToggleSociet}
+            className={`w-full flex items-center justify-between rounded-xl font-bold transition-all cursor-pointer ${
+              isMobile ? 'px-2 py-1.5 text-[9px]' : 'px-3.5 py-2.5 text-xs'
+            } ${
+              effectiveShowSociet
+                ? 'bg-amber-600 text-white'
+                : 'bg-white/5 text-slate-300 hover:bg-white/10'
+            }`}
+          >
+            <span>{effectiveShowSociet ? 'معروض' : 'مخفي'}</span>
+            <span>لوحات سوسيت</span>
+          </button>
 
           {/* Field Photos toggle */}
           <div className="border-t border-white/5 my-2" />
