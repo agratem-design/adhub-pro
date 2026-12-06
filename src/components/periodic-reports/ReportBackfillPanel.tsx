@@ -20,8 +20,20 @@ export function ReportBackfillPanel({ company, reports, allLetters, sections, do
   company: LetterheadCompany; reports: Letter[]; allLetters: Letter[]; sections: ReportSections; docOpts?: Pick<RenderOptions, 'hideReference' | 'hideSign' | 'hideRecipient' | 'hideGreeting' | 'hideClosing'>;
   onSaved: () => void; onClose: () => void;
 }) {
-  const [lastEnd, setLastEnd] = useState(todayIso());
-  const [from, setFrom] = useState(addDays(todayIso(), -364));
+  // التقارير الأسبوعية المحفوظة لهذه الشركة (تاريخ النهاية بصيغة yyyy-mm-dd)
+  const weekly = useMemo(() => reports
+    .filter(r => !r.archived_at && r.company_id === company.id && (r.report_period || 'week') === 'week')
+    .map(r => ({ r, end: String(r.period_end || r.letter_date || '').slice(0, 10) }))
+    .filter(x => x.end), [reports, company.id]);
+  // يبدأ بنفس يوم نهاية آخر تقرير محفوظ (+7 أيام حتى اليوم) لتتطابق الأسابيع مع التقارير الموجودة
+  const [lastEnd, setLastEnd] = useState(() => {
+    const today = todayIso();
+    const last = weekly.reduce((m, x) => (x.end > m && x.end <= today ? x.end : m), '');
+    if (!last) return today;
+    let e = last; while (addDays(e, 7) <= today) e = addDays(e, 7);
+    return e;
+  });
+  const [from, setFrom] = useState(() => addDays(lastEnd, -364));
   const [created, setCreated] = useState<Map<string, Letter>>(new Map());
   const [selected, setSelected] = useState<Set<string> | null>(null);
   const [running, setRunning] = useState<{ done: number; total: number; label: string } | null>(null);
@@ -33,11 +45,12 @@ export function ReportBackfillPanel({ company, reports, allLetters, sections, do
     const out: Week[] = [];
     for (let to = lastEnd, guard = 0; addDays(to, -6) >= from && guard < 260; to = addDays(to, -7), guard++) {
       const f = addDays(to, -6);
-      const existing = created.get(to) || reports.find(r => !r.archived_at && r.company_id === company.id && (r.report_period || 'week') === 'week' && r.period_end === to && r.period_start === f);
+      // يُعدّ الأسبوع مغطى إذا وُجد تقرير أسبوعي ينتهي داخله (حتى لو اختلف يوم البداية/النهاية)
+      const existing = created.get(to) || weekly.find(x => x.end >= f && x.end <= to)?.r;
       out.push({ from: f, to, existing });
     }
     return out.reverse(); // الأقدم أولاً
-  }, [lastEnd, from, reports, created, company.id]);
+  }, [lastEnd, from, weekly, created]);
   const missing = weeks.filter(w => !w.existing);
   const sel = selected ?? new Set(missing.map(w => w.to));
   const toggle = (k: string, on: boolean) => setSelected(() => { const n = new Set(sel); on ? n.add(k) : n.delete(k); return n; });

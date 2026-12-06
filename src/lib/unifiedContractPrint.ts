@@ -720,6 +720,7 @@ function buildTablePageHTML(
   qrDataUrls: Map<string, string>,
   renderTarget: 'preview' | 'pdf' = 'preview',
   stationeryHeading = '',
+  firstRowIndex = 0,
 ): string {
   const tblSettings = settings.tableSettings;
   const tableTerm = settings.tableTerm;
@@ -805,7 +806,7 @@ function buildTablePageHTML(
   // المعاينة تستخدم: idx % 2 === 1 ? alternateRowColor : white
   // أي الصف الأول (idx=0) أبيض، الصف الثاني (idx=1) متناوب...
   const dataRows = billboards.map((row, rowIndex) => {
-    const globalIndex = pageIndex * (tblSettings.maxRows || 12) + rowIndex;
+    const globalIndex = firstRowIndex + rowIndex;
     const rowBgColor = rowIndex % 2 === 1 ? tblSettings.alternateRowColor : 'white';
     
     const cells = visibleColumns.map(col => {
@@ -1056,7 +1057,7 @@ function buildTablePageHTML(
       " onerror="console.warn('Failed to load table background')" />` : ''}
       ${stationeryHeading}
       
-      <div style="
+      <div class="contract-table-content" style="
         position: absolute;
         top: ${topPositionPx}px;
         left: ${tableLeftMargin}%;
@@ -1191,22 +1192,46 @@ export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Pr
     </div>
   `;
   
-  // Split billboards into pages - only create pages if there are billboards
-  const billboardPages: BillboardPrintData[][] = [];
-  if (billboards.length > 0) {
-    for (let i = 0; i < billboards.length; i += rowsPerPage) {
-      billboardPages.push(billboards.slice(i, i + rowsPerPage));
-    }
-  }
-  
-  // Build table pages - filter out empty pages
-  const tablePages = billboardPages
-    .filter(pageBillboards => pageBillboards.length > 0)
-    .map((pageBillboards, pageIndex) => 
-      buildTablePageHTML(pageBillboards, settings, embeddedTableBgUrl, pageIndex, qrDataUrls, renderTarget, stationeryHeading)
-    );
-  
   const signingTop = 3038;
+  const tablePages: string[] = [];
+  const probe = typeof document !== 'undefined' && billboards.length ? document.createElement('div') : null;
+  if (probe) {
+    probe.style.cssText = 'position:fixed;left:-100000px;top:0;visibility:hidden;pointer-events:none;';
+    document.body.appendChild(probe);
+  }
+  try {
+    for (let start = 0; start < billboards.length;) {
+      const batch = billboards.slice(start, start + Math.max(1, Math.floor(rowsPerPage)));
+      const render = (rows: BillboardPrintData[]) => buildTablePageHTML(rows, settings, embeddedTableBgUrl,
+        tablePages.length, qrDataUrls, renderTarget, stationeryHeading, start);
+      let html = render(batch);
+      let count = batch.length;
+      if (probe) {
+        probe.innerHTML = html;
+        const content = probe.querySelector<HTMLElement>('.contract-table-content')!;
+        const rows = Array.from(content.querySelectorAll('tbody > tr'));
+        const limit = content.parentElement!.getBoundingClientRect().top + signingTop - 60;
+        const overflow = rows.findIndex(row => row.getBoundingClientRect().bottom > limit);
+        if (overflow > 0) {
+          count = overflow;
+          html = render(batch.slice(0, count));
+        } else if (overflow === 0) {
+          count = 1;
+          probe.innerHTML = render(batch.slice(0, 1));
+          const single = probe.querySelector<HTMLElement>('.contract-table-content')!;
+          single.style.top = Math.min(single.offsetTop, 760) + 'px';
+          const scale = Math.min(1, (signingTop - 60 - single.offsetTop) / single.offsetHeight);
+          single.style.transformOrigin = 'top center';
+          single.style.transform = 'scale(' + scale + ')';
+          html = probe.innerHTML;
+        }
+      }
+      tablePages.push(html);
+      start += count;
+    }
+  } finally {
+    probe?.remove();
+  }
   const signingHeight = 330;
   const signatureWidth = 315;
   const signatureHeight = 140;
@@ -1292,22 +1317,23 @@ export async function generateUnifiedPrintHTML(options: UnifiedPrintOptions): Pr
         :root { --print-scale: ${printScale}; }
         .contract-stationery-heading {
           position:absolute; z-index:5; top:252px; right:145px; width:545px; margin:0;
-          display:flex; flex-direction:column; align-items:center; gap:30px;
-          color:#171717; font-size:84px; font-weight:700; line-height:1.25;
+          display:flex; flex-direction:column; align-items:center; gap:18px;
+          font-family:'ContractDoran','Doran',sans-serif; text-align:center;
+          color:#171717; font-size:80px; font-weight:700; line-height:1.32;
         }
         .contract-stationery-heading span {
-          position:relative; isolation:isolate; max-width:100%; overflow:hidden;
-          text-overflow:ellipsis; white-space:nowrap;
+          position:relative; isolation:isolate; white-space:nowrap;
         }
         .contract-stationery-heading span::after {
-          content:''; position:absolute; left:0; right:0; bottom:16px;
-          height:12px; background:var(--heading-accent); z-index:-1;
+          content:''; position:absolute; left:0; right:0; bottom:.13em;
+          height:.11em; background:var(--heading-accent); z-index:-1;
         }
         .contract-stationery-heading--offer {
-          width:680px; top:286px; gap:2px; font-size:104px; line-height:1.12;
+          width:680px; top:278px; gap:4px; font-size:96px; line-height:1.23;
         }
-        .contract-stationery-heading--offer span { padding-bottom:8px; }
-        .contract-stationery-heading--offer span::after { bottom:2px; height:.12em; background:#d7b451; border-radius:2px; }
+        .contract-stationery-heading--offer span::after {
+          bottom:.06em; background:#d7b451; border-radius:2px;
+        }
         .contract-signing {
           position:absolute; left:166px; right:161px;
           display:grid; grid-template-columns:repeat(2, minmax(0, 1fr));
