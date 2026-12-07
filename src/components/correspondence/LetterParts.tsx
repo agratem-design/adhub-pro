@@ -10,28 +10,65 @@ export const MODE_HINT: Record<LetterPrintMode, string> = {
   text: 'نص المراسلة على ورق رسمي مطبوع مسبقًا. اضبط المقياس على 100% والهوامش على صفر.',
 };
 
+export interface PrintMenuProps {
+  onPrint: (m: LetterPrintMode) => void;
+  size?: 'sm' | 'default';
+  label?: string;
+  yearOnlyDate?: boolean;
+  onYearOnlyDateChange?: (checked: boolean) => void;
+  dateBelowMeta?: boolean;
+  onDateBelowMetaChange?: (checked: boolean) => void;
+  dateAtFooter?: boolean;
+  onDateAtFooterChange?: (checked: boolean) => void;
+  reverseDate?: boolean;
+  onReverseDateChange?: (checked: boolean) => void;
+  noStamp?: boolean;
+  onNoStampChange?: (checked: boolean) => void;
+  noSignature?: boolean;
+  onNoSignatureChange?: (checked: boolean) => void;
+}
+
 /** زر طباعة بثلاثة أوضاع */
-export function PrintMenu({ onPrint, size = 'default', label = 'طباعة', yearOnlyDate, onYearOnlyDateChange, noStamp, onNoStampChange }: { onPrint: (m: LetterPrintMode) => void; size?: 'sm' | 'default'; label?: string; yearOnlyDate?: boolean; onYearOnlyDateChange?: (checked: boolean) => void; noStamp?: boolean; onNoStampChange?: (checked: boolean) => void }) {
+export function PrintMenu({
+  onPrint,
+  size = 'default',
+  label = 'طباعة',
+  yearOnlyDate,
+  onYearOnlyDateChange,
+  dateBelowMeta,
+  onDateBelowMetaChange,
+  dateAtFooter,
+  onDateAtFooterChange,
+  reverseDate,
+  onReverseDateChange,
+  noStamp,
+  onNoStampChange,
+  noSignature,
+  onNoSignatureChange,
+}: PrintMenuProps) {
+  const toggles = [
+    onYearOnlyDateChange && { key: 'yearOnlyDate', label: 'التاريخ: السنة فقط (اليوم والشهر فارغان)', checked: yearOnlyDate, onChange: onYearOnlyDateChange },
+    onDateBelowMetaChange && { key: 'dateBelowMeta', label: 'التاريخ تحت السجل والإشاري', checked: dateBelowMeta, onChange: onDateBelowMetaChange },
+    onDateAtFooterChange && { key: 'dateAtFooter', label: 'التاريخ أسفل الرسالة', checked: dateAtFooter, onChange: onDateAtFooterChange },
+    onReverseDateChange && { key: 'reverseDate', label: 'تنسيق التاريخ (سنة/شهر/يوم)', checked: reverseDate, onChange: onReverseDateChange },
+    onNoStampChange && { key: 'noStamp', label: 'طباعة بدون ختم', checked: noStamp, onChange: onNoStampChange },
+    onNoSignatureChange && { key: 'noSignature', label: 'طباعة بدون توقيع', checked: noSignature, onChange: onNoSignatureChange },
+  ].filter((t): t is { key: string; label: string; checked: boolean | undefined; onChange: (checked: boolean) => void } => Boolean(t));
+
   return (
     <DropdownMenu dir="rtl">
       <DropdownMenuTrigger asChild>
         <Button size={size} variant="outline" className={size === 'sm' ? 'h-8' : ''}><Printer className="h-3.5 w-3.5" />{label}<ChevronDown className="h-3 w-3 opacity-60" /></Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-72">
-        {onYearOnlyDateChange && <>
-          <DropdownMenuCheckboxItem checked={yearOnlyDate} onCheckedChange={onYearOnlyDateChange} onSelect={e => e.preventDefault()} className="cursor-pointer transition-colors duration-200">
-            التاريخ: السنة فقط (اليوم والشهر فارغان)
+        {toggles.map(t => (
+          <DropdownMenuCheckboxItem key={t.key} checked={t.checked} onCheckedChange={t.onChange} onSelect={e => e.preventDefault()} className="cursor-pointer transition-colors duration-200">
+            {t.label}
           </DropdownMenuCheckboxItem>
-          {!onNoStampChange && <DropdownMenuSeparator />}
-        </>}
-        {onNoStampChange && <>
-          <DropdownMenuCheckboxItem checked={noStamp} onCheckedChange={onNoStampChange} onSelect={e => e.preventDefault()} className="cursor-pointer transition-colors duration-200">
-            طباعة بدون ختم
-          </DropdownMenuCheckboxItem>
-          <DropdownMenuSeparator />
-        </>}
+        ))}
+        {toggles.length > 0 && <DropdownMenuSeparator />}
         {(Object.keys(PRINT_MODE_LABELS) as LetterPrintMode[]).map(m => (
-          <DropdownMenuItem key={m} onClick={() => onPrint(m)} className="flex-col items-start gap-0.5">
+          <DropdownMenuItem key={m} onClick={() => onPrint(m)} className="cursor-pointer flex-col items-start gap-0.5 transition-colors duration-200">
             <span className="font-semibold">{PRINT_MODE_LABELS[m]}</span>
             <span className="text-xs text-muted-foreground">{MODE_HINT[m]}</span>
           </DropdownMenuItem>

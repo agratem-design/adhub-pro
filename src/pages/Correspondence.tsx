@@ -21,9 +21,9 @@ import { LetterBodyEditor } from '@/components/correspondence/LetterBodyEditor';
 import { ContractLetterDialog } from '@/components/correspondence/ContractLetterDialog';
 import { contractToLetter } from '@/services/contractLetters';
 import {
-  LETTER_FONTS, NUMBER_FONTS, PRINT_MODE_LABELS, archiveLetter, detectLetterCategory, displayReference, hasNoReference, hasSignaturesBlock, isContractBody, isProposalBody, newNoReference, letterheadCompaniesQuery, loadLetters, nextReference, renderLetterHtml, saveCompany, saveLetter, templatePreviewSvg,
+  LETTER_FONTS, NUMBER_FONTS, PRINT_MODE_LABELS, archiveLetter, detectLetterCategory, displayReference, hasNoReference, hasSignaturesBlock, isContractBody, isProposalBody, newNoReference, letterheadCompaniesQuery, loadLetters, nextReference, normalizeDateOrder, normalizeDatePosition, renderLetterHtml, saveCompany, saveLetter, templatePreviewSvg,
   type RenderOptions,
-  type Letter, type LetterCategory, type LetterheadCompany, type LetterPrintMode,
+  type Letter, type LetterCategory, type LetterDateOrder, type LetterDatePosition, type LetterheadCompany, type LetterPrintMode,
 } from '@/services/correspondence';
 import { CATEGORY_LABELS, PROPOSAL_STARTERS, SECTION_TABS, type CorrespondenceSectionFilter, type ProposalStarter } from '@/services/proposalTemplates';
 import { CLASSIC_TEMPLATE, DEFAULT_SECONDARY, isClassicTemplate, LETTERHEAD_TEMPLATES, normalizeTemplateColor } from '@/services/letterheadTemplates';
@@ -32,6 +32,12 @@ import { CLASSIC_TEMPLATE, DEFAULT_SECONDARY, isClassicTemplate, LETTERHEAD_TEMP
 const LETTER_LAYOUT: RenderOptions = { paginate: true, markup: true, alwaysPageNumbers: true };
 
 const today = () => new Date().toISOString().slice(0, 10);
+const withLetterPrintOverrides = (letter: Letter, opts: { noStamp?: boolean; noSignature?: boolean }): Letter => ({
+  ...letter,
+  ...(opts.noStamp ? { with_stamp: false } : {}),
+  ...(opts.noSignature ? { with_signature: false } : {}),
+});
+
 const emptyLetter = (c?: LetterheadCompany | null, letters: Letter[] = []): Letter => ({
   company_id: c?.id || '', reference_number: c ? nextReference(c.reference_prefix, letters.filter(l => l.company_id === c.id)) : '',
   letter_date: today(), recipient: '', greeting: 'تحية طيبة، وبعد،', subject: '', body: '',
@@ -122,6 +128,8 @@ function TemplatePreview({ company, selected }: { company: Partial<LetterheadCom
       brand_color: normalizeTemplateColor(company.brand_color), font_family: company.font_family || 'Tajawal',
       reference_prefix: company.reference_prefix || '', show_watermark: company.show_watermark !== false,
       is_default: !!company.is_default, template: selected,
+      date_position: normalizeDatePosition(company.date_position),
+      date_order: normalizeDateOrder(company.date_order),
     };
     const date = today();
     const letter: Letter = { company_id: full.id, reference_number: `${full.reference_prefix || 'F'}-${date.slice(0, 4)}-014`, letter_date: date, signer_name: full.signer_name || 'اسم الموقّع', signer_title: full.signer_title || 'المدير العام', ...SAMPLE_LETTERS[sample] };
@@ -140,7 +148,7 @@ function TemplatePreview({ company, selected }: { company: Partial<LetterheadCom
 }
 
 function CompanyEditor({ company, initialTab, onSaved, onCancel }: { company: Partial<LetterheadCompany>; initialTab?: 'assets'; onSaved: (c: LetterheadCompany) => void; onCancel: () => void }) {
-  const [c, setC] = useState<Partial<LetterheadCompany>>({ addresses: [], phones: [], brand_color: '#D4A72C', font_family: 'Tajawal', reference_prefix: '', show_watermark: true, show_company_name: true, ...company });
+  const [c, setC] = useState<Partial<LetterheadCompany>>({ addresses: [], phones: [], brand_color: '#D4A72C', font_family: 'Tajawal', reference_prefix: '', show_watermark: true, show_company_name: true, date_position: 'header', date_order: 'dmy', ...company });
   const [tab, setTab] = useState<string>(initialTab || (company.id ? 'template' : 'company'));
   const [busy, setBusy] = useState(false);
   const [uploads, setUploads] = useState(0);
@@ -160,6 +168,8 @@ function CompanyEditor({ company, initialTab, onSaved, onCancel }: { company: Pa
         secondary_color: c.secondary_color ? normalizeTemplateColor(c.secondary_color, DEFAULT_SECONDARY) : null,
         addresses: (c.addresses || []).map(value => value.trim()).filter(Boolean),
         phones: (c.phones || []).map(value => value.trim()).filter(Boolean),
+        date_position: normalizeDatePosition(c.date_position),
+        date_order: normalizeDateOrder(c.date_order),
       });
       if (saved._warning) toast.warning(saved._warning, { duration: 9000 });
       else toast.success('تم حفظ قالب المراسلة وبيانات الشركة');
@@ -282,6 +292,36 @@ function CompanyEditor({ company, initialTab, onSaved, onCancel }: { company: Pa
                 </div>
               )}
             </div>
+            <div className="space-y-3 rounded-xl border border-border bg-muted/20 p-3">
+              <div>
+                <div className="text-sm font-medium">موضع وترتيب التاريخ</div>
+                <p className="mt-0.5 text-xs text-muted-foreground">يُطبَّق افتراضياً على مراسلات الشركة ويمكن تعديله من شاشة المراسلة والطباعة.</p>
+              </div>
+              <div className="grid gap-3">
+                <div className="space-y-1.5 text-sm">
+                  <span>موضع التاريخ</span>
+                  <div role="group" aria-label="موضع التاريخ" className="grid grid-cols-3 gap-1.5">
+                    {([
+                      ['header', 'أعلى الترويسة'],
+                      ['below', 'تحت السجل والإشاري'],
+                      ['footer', 'أسفل الرسالة'],
+                    ] as const).map(([pos, label]) => {
+                      const active = normalizeDatePosition(c.date_position) === pos;
+                      return (
+                        <Button key={pos} type="button" size="sm" variant={active ? 'default' : 'outline'} aria-pressed={active} onClick={() => set({ date_position: pos })}>{label}</Button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="space-y-1.5 text-sm">
+                  <span>تنسيق التاريخ</span>
+                  <div role="group" aria-label="تنسيق التاريخ" className="grid grid-cols-2 gap-1.5">
+                    <Button type="button" size="sm" variant={normalizeDateOrder(c.date_order) !== 'ymd' ? 'default' : 'outline'} aria-pressed={normalizeDateOrder(c.date_order) !== 'ymd'} onClick={() => set({ date_order: 'dmy' })}>يوم / شهر / سنة</Button>
+                    <Button type="button" size="sm" variant={normalizeDateOrder(c.date_order) === 'ymd' ? 'default' : 'outline'} aria-pressed={normalizeDateOrder(c.date_order) === 'ymd'} onClick={() => set({ date_order: 'ymd' })}>سنة / شهر / يوم</Button>
+                  </div>
+                </div>
+              </div>
+            </div>
             <TemplatePicker company={c} selected={selected} onChange={id => set({ template: id })} />
           </TabsContent>
           <TabsContent value="assets" className="mt-0 space-y-4 p-4 sm:p-5">
@@ -360,10 +400,29 @@ export default function Correspondence() {
     else if (param === 'letters' || param === 'letter') setSection('letter');
   }, [searchParams, setSection]);
   const [noStamp, setNoStamp] = useState(false);
+  const [noSignature, setNoSignature] = useState(false);
+  const [datePositionOverride, setDatePositionOverride] = useState<LetterDatePosition | null>(null);
+  const [dateOrderOverride, setDateOrderOverride] = useState<LetterDateOrder | null>(null);
   const [pages, setPages] = useState(1);
   const [contractPicker, setContractPicker] = useState(false);
 
   const company = companies.find(c => c.id === (draft?.company_id || companyId)) || null;
+  const effectiveDatePosition: LetterDatePosition = datePositionOverride ?? company?.date_position ?? 'header';
+  const effectiveDateOrder: LetterDateOrder = dateOrderOverride ?? company?.date_order ?? 'dmy';
+  const printMenuOptions = {
+    yearOnlyDate,
+    onYearOnlyDateChange: setYearOnlyDate,
+    dateBelowMeta: effectiveDatePosition === 'below',
+    onDateBelowMetaChange: (checked: boolean) => setDatePositionOverride(checked ? 'below' : 'header'),
+    dateAtFooter: effectiveDatePosition === 'footer',
+    onDateAtFooterChange: (checked: boolean) => setDatePositionOverride(checked ? 'footer' : 'header'),
+    reverseDate: effectiveDateOrder === 'ymd',
+    onReverseDateChange: (checked: boolean) => setDateOrderOverride(checked ? 'ymd' : 'dmy'),
+    noStamp,
+    onNoStampChange: setNoStamp,
+    noSignature,
+    onNoSignatureChange: setNoSignature,
+  };
   const scopedLetters = useMemo(
     () => nonReports.filter(l => !!l.archived_at === showArchived && (!companyId || l.company_id === companyId)),
     [nonReports, showArchived, companyId],
@@ -396,7 +455,11 @@ export default function Correspondence() {
     open({ ...emptyLetter(company, allLetters), ...starter.build(company), category: 'proposal' });
   };
 
-  const html = useMemo(() => (company && draft ? renderLetterHtml(company, draft, window.location.origin, { ...LETTER_LAYOUT, mode, yearOnlyDate }) : ''), [company, draft, mode, yearOnlyDate]);
+  const previewLetter = useMemo<Letter | null>(
+    () => (draft ? withLetterPrintOverrides(draft, { noStamp, noSignature }) : null),
+    [draft, noStamp, noSignature],
+  );
+  const html = useMemo(() => (company && previewLetter ? renderLetterHtml(company, previewLetter, window.location.origin, { ...LETTER_LAYOUT, mode, yearOnlyDate, datePosition: effectiveDatePosition, dateOrder: effectiveDateOrder }) : ''), [company, previewLetter, mode, yearOnlyDate, effectiveDatePosition, effectiveDateOrder]);
   const set = (patch: Partial<Letter>) => setDraft(d => (d ? { ...d, ...patch } : d));
 
   const print = (l: Letter, m: LetterPrintMode = 'full') => {
@@ -404,7 +467,9 @@ export default function Correspondence() {
     if (!c) return;
     const suffix = m === 'full' ? '' : ` (${PRINT_MODE_LABELS[m]})`;
     const w = preparePrintWindow(`مراسلة ${hasNoReference(l.reference_number) ? l.subject || '' : l.reference_number}`.trim());
-    writePrintWindow(w, renderLetterHtml(c, noStamp ? { ...l, with_stamp: false } : l, window.location.origin, { ...LETTER_LAYOUT, mode: m, yearOnlyDate }), { title: m === 'background' ? `ورق مراسلات ${c.name}` : `مراسلة ${hasNoReference(l.reference_number) ? '' : `${l.reference_number} - `}${l.subject || ''}${suffix}`.replace(/\s+/g, ' ').trim(), showDownloadPdf: true, showShare: true, autoPrint: false });
+    const datePosition: LetterDatePosition = datePositionOverride ?? c.date_position ?? 'header';
+    const dateOrder: LetterDateOrder = dateOrderOverride ?? c.date_order ?? 'dmy';
+    writePrintWindow(w, renderLetterHtml(c, withLetterPrintOverrides(l, { noStamp, noSignature }), window.location.origin, { ...LETTER_LAYOUT, mode: m, yearOnlyDate, datePosition, dateOrder }), { title: m === 'background' ? `ورق مراسلات ${c.name}` : `مراسلة ${hasNoReference(l.reference_number) ? '' : `${l.reference_number} - `}${l.subject || ''}${suffix}`.replace(/\s+/g, ' ').trim(), showDownloadPdf: true, showShare: true, autoPrint: false });
   };
 
   const save = async (andPrint: LetterPrintMode | false = false) => {
@@ -432,6 +497,8 @@ export default function Correspondence() {
             qc.setQueryData<LetterheadCompany[]>(['letterhead-companies'], previous => [...(previous || []).filter(item => item.id !== c.id), c]);
             qc.invalidateQueries({ queryKey: ['letterhead-companies'] });
             setCompanyId(c.id);
+            setDatePositionOverride(null);
+            setDateOrderOverride(null);
             if (draft && draft.company_id !== c.id) open(null);
             setQ('');
           }} />
@@ -447,7 +514,7 @@ export default function Correspondence() {
           <p className="mt-3 max-w-xl text-sm leading-6 text-muted-foreground">أنشئ مراسلاتك بهوية شركتك، وراجعها واحفظها واطبعها من مكان واحد.</p>
         </div>
         <div className="flex w-full flex-wrap gap-2 lg:w-auto">
-          {company ? <Button variant="outline" onClick={async () => { if (draft && !(await closeDraft())) return; setCompanyId(''); setEditingCompany(null); setQ(''); }}><ArrowRight className="h-4 w-4" />جميع الشركات</Button>
+          {company ? <Button variant="outline" onClick={async () => { if (draft && !(await closeDraft())) return; setCompanyId(''); setDatePositionOverride(null); setDateOrderOverride(null); setEditingCompany(null); setQ(''); }}><ArrowRight className="h-4 w-4" />جميع الشركات</Button>
             : <Button variant="outline" onClick={() => setEditingCompany({})}><Building2 className="h-4 w-4" />إضافة شركة</Button>}
           {company && <Button variant="outline" title="إنشاء عقد أو إشعار أو مطالبة من عقد مسجّل في نظام العقود" onClick={async () => { if (!draft || await closeDraft()) setContractPicker(true); }}><FileSignature className="h-4 w-4" />من عقد</Button>}
           {company && (
@@ -485,7 +552,7 @@ export default function Correspondence() {
         <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
           <Save className="h-4 w-4 shrink-0 text-amber-700" />
           <span className="min-w-0 flex-1">مسودة غير محفوظة{backup.stored.value.subject ? `: «${backup.stored.value.subject}»` : ''} — {new Date(backup.stored.at).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' })}</span>
-          <Button size="sm" onClick={() => { const v = backup.stored!.value; setCompanyId(v.company_id); setBaseline(''); setDraft(v); backup.dismiss(); }}>استعادة</Button>
+          <Button size="sm" onClick={() => { const v = backup.stored!.value; setCompanyId(v.company_id); setDatePositionOverride(null); setDateOrderOverride(null); setBaseline(''); setDraft(v); backup.dismiss(); }}>استعادة</Button>
           <Button size="sm" variant="ghost" onClick={backup.clear}>تجاهل</Button>
         </div>
       )}
@@ -499,7 +566,7 @@ export default function Correspondence() {
           {companiesQ.isLoading ? <div className="flex flex-wrap justify-center gap-5">{Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-56 w-full rounded-2xl sm:h-64 sm:w-64" />)}</div>
             : companies.length ? <div className="flex flex-wrap justify-center gap-5 sm:gap-6">
               {companies.map(c => (
-                <button key={c.id} type="button" aria-label={`الدخول إلى مراسلات ${c.name}`} onClick={() => { setCompanyId(c.id); setQ(''); setEditingCompany(null); }}
+                <button key={c.id} type="button" aria-label={`الدخول إلى مراسلات ${c.name}`} onClick={() => { setCompanyId(c.id); setDatePositionOverride(null); setDateOrderOverride(null); setQ(''); setEditingCompany(null); }}
                   className="group flex w-full min-w-0 flex-col overflow-hidden rounded-2xl border border-primary/20 bg-card text-right shadow-sm hover:border-primary/70 hover:shadow-[0_8px_28px_-12px_rgba(184,134,11,0.35)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-4 focus-visible:ring-offset-background motion-safe:hover:-translate-y-1 sm:w-64">
                   <CompanyLogo company={c} />
                   <span className="flex min-h-20 w-full flex-1 items-center gap-3 border-t border-border/60 px-5 py-4 group-hover:bg-primary/5">
@@ -584,7 +651,27 @@ export default function Correspondence() {
                     <Button type="button" variant="outline" size="sm" className="h-10 shrink-0" title="الرقم التالي تلقائياً" onClick={() => set({ reference_number: nextReference(company.reference_prefix, allLetters.filter(l => l.company_id === company.id && l.id !== draft.id)) })}>التالي</Button>
                   </div>}
               </div>
-              <label className="space-y-1 text-sm">التاريخ<Input type="date" value={draft.letter_date} onChange={e => set({ letter_date: e.target.value })} /></label>
+              <div className="space-y-1 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="letter-date">التاريخ</label>
+                  <div role="group" aria-label="موضع التاريخ في المراسلة" className="inline-flex rounded-lg border border-border bg-background p-0.5 text-[11px]">
+                    {([
+                      ['header', 'أعلى'],
+                      ['below', 'تحت السجل والإشاري'],
+                      ['footer', 'أسفل الرسالة'],
+                    ] as const).map(([pos, label]) => {
+                      const active = effectiveDatePosition === pos;
+                      return (
+                        <button key={pos} type="button" aria-pressed={active} onClick={() => setDatePositionOverride(pos)}
+                          className={cn('cursor-pointer rounded-md px-2 py-0.5 font-medium transition-colors', active ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}>
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <Input id="letter-date" type="date" value={draft.letter_date} onChange={e => set({ letter_date: e.target.value })} />
+              </div>
               </div>
               <label className="block space-y-1 text-sm">الموجَّه إليه<Input value={draft.recipient || ''} onChange={e => set({ recipient: e.target.value })} placeholder="السيد الأستاذ/ ... المحترم" /></label>
               <label className="block space-y-1 text-sm">الموضوع<Input placeholder="اكتب عنوان المراسلة" value={draft.subject || ''} onChange={e => set({ subject: e.target.value })} /></label>
@@ -621,7 +708,7 @@ export default function Correspondence() {
             </div>
             <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-3">
               <Button variant="outline" disabled={saving} onClick={() => save(false)}>{saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}حفظ</Button>
-              <PrintMenu label="حفظ وطباعة" onPrint={m => save(m)} yearOnlyDate={yearOnlyDate} onYearOnlyDateChange={setYearOnlyDate} noStamp={noStamp} onNoStampChange={setNoStamp} />
+              <PrintMenu label="حفظ وطباعة" onPrint={m => save(m)} {...printMenuOptions} />
             </div>
           </section>
           <section className="min-w-0 space-y-3 self-start rounded-2xl border border-border bg-muted/30 p-3 md:p-4 xl:sticky xl:top-4">
@@ -715,7 +802,7 @@ export default function Correspondence() {
                         <td className="col-span-2 p-2 md:p-3">
                           <div className="flex flex-wrap items-center justify-end gap-1">
                             {!showArchived && <Button size="sm" variant="outline" className="h-8" onClick={() => open(l)}><Pencil className="h-3.5 w-3.5" />تعديل</Button>}
-                            <PrintMenu size="sm" onPrint={m => print(l, m)} yearOnlyDate={yearOnlyDate} onYearOnlyDateChange={setYearOnlyDate} noStamp={noStamp} onNoStampChange={setNoStamp} />
+                            <PrintMenu size="sm" onPrint={m => print(l, m)} {...printMenuOptions} />
                             <Button size="sm" variant="ghost" className="h-10 w-10" aria-label="نسخ كمراسلة جديدة" title="نسخ كمراسلة جديدة" onClick={() => { const c = companies.find(x => x.id === l.company_id); open({ ...l, id: undefined, created_at: undefined, archived_at: undefined, letter_date: today(), category: cat, reference_number: hasNoReference(l.reference_number) ? newNoReference() : nextReference(c?.reference_prefix || '', allLetters.filter(x => x.company_id === l.company_id)) }); }}><Copy className="h-3.5 w-3.5" /></Button>
                             {showArchived
                               ? <Button size="sm" variant="outline" className="h-8" onClick={() => setArchived(l, false)}><ArchiveRestore className="h-3.5 w-3.5" />استرجاع</Button>

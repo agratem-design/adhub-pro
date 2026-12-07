@@ -6,6 +6,12 @@ import goldenKnightCorner from '@/assets/letterhead/golden-knight-contract-corne
 import goldenKnightLogo from '@/assets/letterhead/golden-knight-contract-logo.svg?inline';
 import { isClassicTemplate, normalizeTemplateColor, templateFooterBand, templateFrameSvg } from '@/services/letterheadTemplates';
 
+export type LetterDatePosition = 'header' | 'below' | 'footer';
+export type LetterDateOrder = 'dmy' | 'ymd';
+
+export const normalizeDatePosition = (v: unknown): LetterDatePosition => (v === 'footer' ? 'footer' : v === 'below' ? 'below' : 'header');
+export const normalizeDateOrder = (v: unknown): LetterDateOrder => (v === 'ymd' ? 'ymd' : 'dmy');
+
 export interface LetterheadCompany {
   id: string;
   name: string;
@@ -24,6 +30,10 @@ export interface LetterheadCompany {
   /** اللون الثاني للقالب (بدلاً من الداكن الافتراضي) */
   secondary_color?: string | null;
   logo_side?: 'left' | 'right';
+  /** موضع التاريخ: في الترويسة العلوية، تحت السجل والإشاري، أو أسفل الرسالة */
+  date_position?: LetterDatePosition;
+  /** ترتيب التاريخ: يوم/شهر/سنة أو سنة/شهر/يوم */
+  date_order?: LetterDateOrder;
   /** رقم الترخيص (يظهر تحت السجل التجاري) */
   license_number?: string | null;
   /** إظهار السجل التجاري / رقم الترخيص في الرأس (افتراضياً نعم إن وُجدت القيمة) */
@@ -118,8 +128,8 @@ export function isGoldenKnightLetterhead(company: Pick<LetterheadCompany, 'name'
 
 /** إعدادات الترويسة الإضافية تُحفظ JSON في system_settings (لا تحتاج أعمدة جديدة) */
 const TEMPLATE_KEY = 'letterhead_template:';
-type LetterheadExtras = Pick<LetterheadCompany, 'template' | 'secondary_color' | 'logo_side' | 'license_number' | 'show_register' | 'show_license' | 'show_company_name' | 'company_name_font' | 'company_name_size'>;
-const EXTRA_KEYS: (keyof LetterheadExtras)[] = ['template', 'secondary_color', 'logo_side', 'license_number', 'show_register', 'show_license', 'show_company_name', 'company_name_font', 'company_name_size'];
+type LetterheadExtras = Pick<LetterheadCompany, 'template' | 'secondary_color' | 'logo_side' | 'date_position' | 'date_order' | 'license_number' | 'show_register' | 'show_license' | 'show_company_name' | 'company_name_font' | 'company_name_size'>;
+const EXTRA_KEYS: (keyof LetterheadExtras)[] = ['template', 'secondary_color', 'logo_side', 'date_position', 'date_order', 'license_number', 'show_register', 'show_license', 'show_company_name', 'company_name_font', 'company_name_size'];
 function parseExtras(raw: unknown): LetterheadExtras {
   let v: any = raw;
   if (typeof raw === 'string') { try { v = raw.trim().startsWith('{') ? JSON.parse(raw) : { t: raw }; } catch { v = { t: raw }; } }
@@ -129,6 +139,8 @@ function parseExtras(raw: unknown): LetterheadExtras {
     template: v.t || null,
     secondary_color: v.s || null,
     logo_side: v.logoSide === 'right' ? 'right' : 'left',
+    date_position: normalizeDatePosition(v.dp),
+    date_order: normalizeDateOrder(v.do),
     license_number: v.ln || null,
     show_register: v.sr !== false,
     show_license: v.sl !== false,
@@ -153,7 +165,7 @@ async function upsert(table: string, payload: Record<string, any>, id: string | 
 }
 
 export async function saveCompany(c: Partial<LetterheadCompany>): Promise<LetterheadCompany & { _warning?: string | null }> {
-  const { template, secondary_color, logo_side, license_number, show_register, show_license, show_company_name, company_name_font, company_name_size, ...rest } = c;
+  const { template, secondary_color, logo_side, date_position, date_order, license_number, show_register, show_license, show_company_name, company_name_font, company_name_size, ...rest } = c;
   const payload = { ...rest, updated_at: new Date().toISOString() };
   const { data, error, warning } = await upsert('letterhead_companies', payload, c.id, STAMP_COMPANY_COLS);
   if (error) throw new Error(error.message);
@@ -164,6 +176,8 @@ export async function saveCompany(c: Partial<LetterheadCompany>): Promise<Letter
     template: template || 'classic',
     secondary_color: secondary_color || null,
     logo_side: logo_side === 'right' ? 'right' : 'left',
+    date_position: normalizeDatePosition(date_position),
+    date_order: normalizeDateOrder(date_order),
     license_number: (license_number || '').trim() || null,
     show_register: show_register !== false,
     show_license: show_license !== false,
@@ -172,7 +186,7 @@ export async function saveCompany(c: Partial<LetterheadCompany>): Promise<Letter
     company_name_size: Number.isFinite(parsedSize) && parsedSize >= 8 && parsedSize <= 32 ? parsedSize : null,
   };
   if (EXTRA_KEYS.some(k => c[k] !== undefined)) {
-    const value = JSON.stringify({ t: extras.template, s: extras.secondary_color, logoSide: extras.logo_side, ln: extras.license_number, sr: extras.show_register, sl: extras.show_license, scn: extras.show_company_name, cnf: extras.company_name_font, cns: extras.company_name_size });
+    const value = JSON.stringify({ t: extras.template, s: extras.secondary_color, logoSide: extras.logo_side, dp: extras.date_position, do: extras.date_order, ln: extras.license_number, sr: extras.show_register, sl: extras.show_license, scn: extras.show_company_name, cnf: extras.company_name_font, cns: extras.company_name_size });
     const { error: tErr } = await (supabase as any).from('system_settings').upsert({ setting_key: TEMPLATE_KEY + data.id, setting_value: value }, { onConflict: 'setting_key' });
     if (tErr) templateWarning = `تعذّر حفظ إعدادات قالب المراسلة: ${tErr.message}`;
   }
@@ -273,15 +287,25 @@ function seededRandom(seed: string): () => number {
   };
 }
 
-export function correspondenceSigningPlacement(seed: string) {
+export function correspondenceSigningPlacement(
+  seed: string,
+  options?: { hasStamp?: boolean; hasSig?: boolean },
+) {
+  const hasStamp = options?.hasStamp !== false;
+  const hasSig = options?.hasSig !== false;
   const rnd = seededRandom(seed);
-  const stampSide = rnd() < 0.7 ? 1 : -1;                       // غالباً يمين التوقيع (جهة النص)
-  const stampRot = (rnd() < 0.5 ? -1 : 1) * (5 + rnd() * 9);    // 5°–14° يميناً أو يساراً
-  const stampDx = stampSide * (26 + rnd() * 16);                // 26–42pt جانب منتصف التوقيع
-  const stampDy = rnd() * 4;                                    // 0…+4pt: لا يرتفع فوق سطر التوقيع
-  const sigRot = -3 + rnd() * 4;                                // -3°…+1° (اليد تميل للأعلى قليلاً)
-  const sigDx = -stampSide * (2 + rnd() * 4);                   // التوقيع يبتعد قليلاً عن الختم ويبقى على النقاط
-  const sigDy = (rnd() * 2 - 1) * 1.5;
+  // عند تفعيل التوقيع والختم معاً: التوقيع يميل قليلاً لليسار والختم لليمين نحو متن الصفحة لتراكب واقعي دون خروج عن الهامش
+  // وعند إخفاء أحدهما: العنصر المنفرد يتمركز بتوازن تحت الصفة بدل ترك فراغ لعنصر غير ظاهر
+  const stampRot = (rnd() < 0.5 ? -1 : 1) * (4 + rnd() * 8);       // 4°–12° يميناً أو يساراً
+  const stampDx = hasStamp && hasSig
+    ? 16 + rnd() * 14                                              // +16…+30pt يمين التوقيع نحو داخل الصفحة
+    : -4 + rnd() * 12;                                             // -4…+8pt متمركز واقعياً تحت الصفة عند إخفاء التوقيع
+  const stampDy = rnd() * 3;                                       // 0…+3pt للأسفل فقط
+  const sigRot = -3 + rnd() * 4;                                   // -3°…+1° (اليد تميل للأعلى قليلاً)
+  const sigDx = hasStamp && hasSig
+    ? -(8 + rnd() * 8)                                             // -8…-16pt يبتعد قليلاً يساراً عن الختم
+    : -4 + rnd() * 8;                                              // -4…+4pt متمركز على النقاط عند غياب الختم
+  const sigDy = (rnd() * 2 - 1) * 1.2;                             // -1.2…+1.2pt
   return { stampRot, stampDx, stampDy, sigRot, sigDx, sigDy };
 }
 
@@ -347,13 +371,17 @@ function recolorFrame(brand: string, src: string = frameBase): string {
 
 /* ---------- أبعاد القالب (بالنقطة pt، صفحة A4 = 595.28 × 841.89) ---------- */
 const PAGE_W = 595.276;
-const BODY = { top: 150, side: 28, bottomWithSign: 648, bottomPlain: 748 };
+const BODY = { top: 150, side: 28, bottomWithSign: 648, bottomWithStamp: 622, bottomPlain: 748 };
 const box = (left: number, right: number, cy: number, h = 18) => `left:${left}pt;width:${right - left}pt;top:${cy - h / 2}pt;height:${h}pt;line-height:${h}pt;`;
 
 export interface RenderOptions {
   mode?: LetterPrintMode;
   /** ترك اليوم والشهر فارغين للكتابة اليدوية مع إبقاء السنة */
   yearOnlyDate?: boolean;
+  /** موضع التاريخ: في الترويسة العلوية، تحت السجل والإشاري، أو أسفل الرسالة */
+  datePosition?: LetterDatePosition;
+  /** ترتيب التاريخ: يوم/شهر/سنة أو سنة/شهر/يوم */
+  dateOrder?: LetterDateOrder;
   /** تقارير متعددة الصفحات: يُوزَّع النص على صفحات بنفس الترويسة بدلاً من تصغير الخط */
   paginate?: boolean;
   /** تنسيق مبسّط في النص: «## عنوان»، «- بند»، جداول «| a | b |» */
@@ -919,12 +947,17 @@ export function templatePreviewSvg(id: string | null | undefined, color: string,
   return isClassicTemplate(id) ? recolorFrame(color || '#D4A72C') : templateFrameSvg(id, color, secondary);
 }
 
-/** القالب الكلاسيكي: عنوان «سجل تجاري رقم/» جزء من الرسمة — يُزال عند إخفاء السجل */
-function classicFrame(color: string, showRegister: boolean, showReference = true): string {
+/** القالب الكلاسيكي: عناوين الرأس جزء من الرسمة — تُزال عند إخفاء السجل أو الإشاري أو التاريخ */
+function classicFrame(color: string, showRegister: boolean, showReference = true, showDate = true): string {
   const svg = recolorFrame(color);
-  if (showRegister && showReference) return svg;
-  // عنوانا «سجل تجاري رقم/» (حول y≈104) و«الرقم الإشاري/» (حول y≈81) مرسومان في القالب
-  return svg.replace(/<path[^>]* d="M ([\d.]+) ([\d.]+)[^"]*"[^>]*\/>/g, (all, x, y) => (+x > 470 && ((!showRegister && +y > 95 && +y < 113) || (!showReference && +y > 70 && +y < 92)) ? '' : all));
+  if (showRegister && showReference && showDate) return svg;
+  // عناوين «التاريخ/» (حول y≈58 والشرطتان x≈431,478) و«الرقم الإشاري/» (حول y≈81) و«سجل تجاري رقم/» (حول y≈104) مرسومة في القالب
+  return svg.replace(/<path[^>]* d="M ([\d.]+) ([\d.]+)[^"]*"[^>]*\/>/g, (all, x, y) => (
+    (!showDate && +x > 425 && +y > 48 && +y < 68)
+    || (+x > 470 && ((!showRegister && +y > 95 && +y < 113) || (!showReference && +y > 70 && +y < 92)))
+      ? ''
+      : all
+  ));
 }
 
 /** قيم السجل التجاري ورقم الترخيص المعروضة في الرأس حسب الخيارات */
@@ -1102,9 +1135,23 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   const color = normalizeTemplateColor(company.brand_color);
   const classic = isClassicTemplate(company.template);
   const logoOnRight = company.logo_side === 'right';
-  const classicHeaderPositions = classic && !logoOnRight;
+  const datePosition: LetterDatePosition = opts.datePosition || company.date_position || 'header';
+  const dateOrder: LetterDateOrder = opts.dateOrder || company.date_order || 'dmy';
+  const classicHeaderPositions = classic && !logoOnRight && datePosition !== 'below';
   const { font, numFont, identityFont: activeIdentityFont, nameSize: customNameSize } = letterheadTypography(company);
   const [y, mo, d] = String(letter.letter_date || '').slice(0, 10).split('-');
+  const showHeaderDate = datePosition !== 'footer';
+  const showFooterDate = datePosition === 'footer';
+  const dayVal = opts.yearOnlyDate ? '' : esc(d || '');
+  const monthVal = opts.yearOnlyDate ? '' : esc(mo || '');
+  const yearVal = esc(y || '');
+  const blankSlot = '<span class="fd-blank"></span>';
+  const fdParts = dateOrder === 'ymd'
+    ? [yearVal || blankSlot, opts.yearOnlyDate ? blankSlot : (monthVal || blankSlot), opts.yearOnlyDate ? blankSlot : (dayVal || blankSlot)]
+    : [opts.yearOnlyDate ? blankSlot : (dayVal || blankSlot), opts.yearOnlyDate ? blankSlot : (monthVal || blankSlot), yearVal || blankSlot];
+  const footerDateHtml = showText && showFooterDate
+    ? `<div class="footer-date"><span class="footer-date-lbl">التاريخ:</span><span class="footer-date-val" dir="ltr">${fdParts.join('<span class="fd-sep">/</span>')}</span></div>`
+    : '';
   const customLogo = abs(company.logo_url, origin);
   const wmUrl = abs(company.watermark_url, origin) || customLogo;
   const stamp = abs(company.stamp_url, origin);
@@ -1125,46 +1172,58 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
   const hasSign = !contractSigs && !!(signer || signerTitle || withStamp || withSig);
   const { stampRot, stampDx, stampDy, sigRot, sigDx, sigDy } = correspondenceSigningPlacement(
     `${letter.id || ''}|${letter.reference_number || ''}|${letter.letter_date || ''}`,
+    { hasStamp: withStamp, hasSig: withSig },
   );
-  const signVars = `--stamp-rot:${stampRot.toFixed(1)}deg;--stamp-dx:${stampDx.toFixed(1)}pt;--stamp-dy:${stampDy.toFixed(1)}pt;--sig-rot:${sigRot.toFixed(1)}deg;--sig-dx:${sigDx.toFixed(1)}pt;--sig-dy:${sigDy.toFixed(1)}pt`;
-  const bodyBottom = hasSign ? BODY.bottomWithSign : BODY.bottomPlain;
+  const bodyBottom = !hasSign ? BODY.bottomPlain : withStamp ? BODY.bottomWithStamp : BODY.bottomWithSign;
+  const signMaxTop = bodyBottom + 2;
+  const signVars = `--sign-top-max:${signMaxTop}pt;--stamp-rot:${stampRot.toFixed(1)}deg;--stamp-dx:${stampDx.toFixed(1)}pt;--stamp-dy:${stampDy.toFixed(1)}pt;--sig-rot:${sigRot.toFixed(1)}deg;--sig-dx:${sigDx.toFixed(1)}pt;--sig-dy:${sigDy.toFixed(1)}pt`;
   const fonts = letterheadFonts(origin, [font, numFont, activeIdentityFont]);
 
   const ids = headerIds(company);
-  const licenseRow = ids.register ? LICENSE_CY : 104.5;
   const headerOffset = logoOnRight ? 302 : 0;
   const headerBox = (cy: number, height?: number) => box(330 - headerOffset, 456 - headerOffset, cy, height);
   const headerLbl = (cy: number, label: string) => `<div class="abs tpl-lbl" style="${box(468 - headerOffset, 567 - headerOffset, cy)}">${label}</div>`;
   const headerValue = (cy: number, value: string) => `<div class="abs template-value" style="${headerBox(cy)}">${esc(value)}</div>`;
   const classicLogo = customLogo ? `<img class="logo-img" src="${esc(customLogo)}" alt="${esc(company.name)}"/>` : `<div class="logo-svg">${logoSvg}</div>`;
   const identity = letterheadIdentity(company, customLogo);
-  const classicHeader = `<div class="layer">${classicFrame(color, !!ids.register, !opts.hideReference)}</div>
+  const classicLicenseRow = ids.register ? LICENSE_CY : 104.5;
+  const classicHeader = `<div class="layer">${classicFrame(color, !!ids.register, !opts.hideReference, showHeaderDate)}</div>
     ${classicLogo}
     ${ids.register ? `<div class="abs meta-bg" style="${box(370, 481, 104.5)}">${esc(ids.register)}</div>` : ''}
-    ${ids.license ? `<div class="abs classic-license" style="${box(480, 564, licenseRow)}">رقم الترخيص/</div><div class="abs meta-bg" style="${box(370, 477, licenseRow)}">${esc(ids.license)}</div>` : ''}`;
+    ${ids.license ? `<div class="abs classic-license" style="${box(480, 564, classicLicenseRow)}">رقم الترخيص/</div><div class="abs meta-bg" style="${box(370, 477, classicLicenseRow)}">${esc(ids.license)}</div>` : ''}`;
+  const dateTemplateCls = dateOrder === 'ymd' ? 'template-date ymd' : 'template-date';
+  const headerSlots = [58, 81, 104.5, LICENSE_CY] as const;
+  let dateRow = 58, refRow = 81, regRow = 104.5, licRow = classicLicenseRow;
+  if (datePosition !== 'header') {
+    let idx = 0;
+    if (!opts.hideReference) refRow = headerSlots[idx++];
+    if (ids.register) regRow = headerSlots[idx++];
+    if (ids.license) licRow = headerSlots[idx++];
+    if (showHeaderDate) dateRow = headerSlots[idx++];
+  }
   const templateHeader = `
-    ${classic ? `<div class="layer classic-base-without-labels">${classicFrame(color, false)}</div>${classicLogo}` : `<div class="layer">${templateFrameSvg(company.template, color, company.secondary_color)}</div>${identity}`}
-    ${headerLbl(58, 'التاريخ')}${opts.hideReference ? '' : headerLbl(81, 'الرقم الإشاري')}
-    ${ids.register ? headerLbl(104.5, 'السجل التجاري') + headerValue(104.5, ids.register) : ''}
-    ${ids.license ? headerLbl(licenseRow, 'رقم الترخيص') + headerValue(licenseRow, ids.license) : ''}
-    <div class="abs template-value template-date date-separators" style="${headerBox(58)}"><span></span><span>/</span><span></span><span>/</span></div>
-    <div class="abs template-rule" style="${headerBox(65, 1)}"></div>
-    ${opts.hideReference ? '' : `<div class="abs template-rule" style="${headerBox(88, 1)}"></div>`}`;
+    ${classic ? `<div class="layer classic-base-without-labels">${classicFrame(color, false, false, false)}</div>${classicLogo}` : `<div class="layer">${templateFrameSvg(company.template, color, company.secondary_color)}</div>${identity}`}
+    ${showHeaderDate ? headerLbl(dateRow, 'التاريخ') : ''}${opts.hideReference ? '' : headerLbl(refRow, 'الرقم الإشاري')}
+    ${ids.register ? headerLbl(regRow, 'السجل التجاري') + headerValue(regRow, ids.register) : ''}
+    ${ids.license ? headerLbl(licRow, 'رقم الترخيص') + headerValue(licRow, ids.license) : ''}
+    ${showHeaderDate ? `<div class="abs template-value ${dateTemplateCls} date-separators" style="${headerBox(dateRow)}"><span></span><span>/</span><span></span><span>/</span></div><div class="abs template-rule" style="${headerBox(dateRow + 7, 1)}"></div>` : ''}
+    ${opts.hideReference ? '' : `<div class="abs template-rule" style="${headerBox(refRow + 7, 1)}"></div>`}`;
   const background = !showBg ? '' : `
   ${letterheadWatermark(company, wmUrl, classic)}
   ${classicHeaderPositions ? classicHeader : templateHeader}
   ${renderLetterheadFooter(company, color)}`;
 
   const meta = !showText ? '' : classicHeaderPositions ? `
-  <div class="abs meta" style="${box(478, 527, 58)}">${opts.yearOnlyDate ? '' : esc(d || '')}</div>
-  <div class="abs meta" style="${box(433, 474, 58)}">${opts.yearOnlyDate ? '' : esc(mo || '')}</div>
-  <div class="abs meta" style="${box(384, 427, 58)}">${esc(y || '')}</div>
+  ${showHeaderDate ? `<div class="abs meta" style="${box(478, 527, 58)}">${dateOrder === 'ymd' ? dayVal : yearVal}</div>
+  <div class="abs meta" style="${box(433, 474, 58)}">${monthVal}</div>
+  <div class="abs meta" style="${box(384, 427, 58)}">${dateOrder === 'ymd' ? yearVal : dayVal}</div>` : ''}
   ${opts.hideReference ? '' : `<div class="abs meta" style="${box(399, 494, 81)}">${esc(letter.reference_number)}</div>`}` : `
-  <div class="abs template-value template-date" style="${headerBox(58)}">
-    <span>${opts.yearOnlyDate ? '' : esc(d || '')}</span><span></span>
-    <span>${opts.yearOnlyDate ? '' : esc(mo || '')}</span><span></span><span>${esc(y || '')}</span>
-  </div>
-  ${opts.hideReference ? '' : headerValue(81, letter.reference_number)}`;
+  ${showHeaderDate ? `<div class="abs template-value ${dateTemplateCls}" style="${headerBox(dateRow)}">
+    ${dateOrder === 'ymd'
+      ? `<span>${yearVal}</span><span></span><span>${monthVal}</span><span></span><span>${dayVal}</span>`
+      : `<span>${dayVal}</span><span></span><span>${monthVal}</span><span></span><span>${yearVal}</span>`}
+  </div>` : ''}
+  ${opts.hideReference ? '' : headerValue(refRow, letter.reference_number)}`;
 
   const blocks = `
       ${docTitle ? `<h2 class="doc-title" data-bid="dt">${nums(esc(docTitle))}</h2>` : ''}
@@ -1172,18 +1231,27 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
       ${letter.greeting && !opts.hideGreeting ? `<div class="greet" data-bid="gr">${nums(esc(letter.greeting))}</div>` : ''}
       ${letter.subject && letter.subject.trim() !== docTitle ? `<div class="subject" data-bid="sj">الموضوع: ${nums(esc(letter.subject))}</div>` : ''}
       ${bodyHtml}
-      ${letter.closing && !opts.hideClosing ? `<div class="closing" data-bid="cl">${nums(esc(letter.closing))}</div>` : ''}`;
+      ${letter.closing && !opts.hideClosing ? `<div class="closing" data-bid="cl">${nums(esc(letter.closing))}</div>` : ''}
+      ${!hasSign && footerDateHtml ? `<div class="footer-date-flow" data-bid="fd">${footerDateHtml}</div>` : ''}`;
   const bodyBox = (inner: string, bottom: number, ids = false) => !showText ? '' : `
   <div ${ids ? 'id="body" ' : ''}class="content body${!paginate ? ' letter-body' : ''}" style="top:${BODY.top}pt;left:${BODY.side}pt;right:${BODY.side}pt;height:${bottom - BODY.top}pt">
     <div ${ids ? 'id="flow" ' : ''}class="flow">${inner}</div>
   </div>`;
 
+  const signLineClass = !withStamp && !withSig
+    ? ' plain-sign'
+    : !withStamp && withSig
+      ? ' sig-only-sign'
+      : withStamp && !withSig
+        ? ' stamp-only-sign'
+        : '';
   const sign = !showText || !hasSign ? '' : `<div class="sign-wrap" style="${signVars}">
-  <div class="sign">
+  <div class="sign${signLineClass}">
     ${signer ? `<div class="sn">${esc(signer)}</div>` : ''}
     ${signerTitle ? `<div class="st">${esc(signerTitle)}</div>` : ''}
     ${withSig || withStamp || !opts.hideSign ? `<div class="sig-line">${withStamp ? `<img class="stamp" src="${esc(stamp)}" alt=""/>` : ''}${withSig ? `<img class="sig-img" src="${esc(sigImg)}" alt=""/>` : ''}${opts.hideSign ? '' : '<div class="dots">……………………………………</div>'}</div>` : ''}
   </div>
+  ${footerDateHtml}
 </div>`;
 
   const pageOpen = `<div class="paper page lp${classic ? '' : ' paper-designed'}${logoOnRight ? ' logo-on-right' : ''}" data-print-page data-mode="${mode}">`;
@@ -1195,6 +1263,12 @@ export function renderLetterHtml(company: LetterheadCompany, letter: Letter, ori
 
   // تصغير خط الحقول ذات العرض الثابت حتى يظهر النص كاملاً بدل قصّه (الرقم الإشاري، السجل، الاسم، الصفة، التذييل)
   const fitTextScript = `
+function flowBottomPt(f) {
+  if (!f) return 0;
+  var last = f.lastElementChild;
+  if (!last) return f.offsetHeight * 0.75;
+  return Math.min(f.offsetHeight, last.offsetTop + last.offsetHeight) * 0.75;
+}
 function fitLetterText() {
   var els = document.querySelectorAll('.abs, .foot .ftxt, .identity-name, .identity-english, .sign .sn, .sign .st');
   Array.prototype.forEach.call(els, function (el) {
@@ -1207,7 +1281,7 @@ function fitLetterText() {
 
   const script = paginate ? `
 (function () {
-  var PLAIN = ${BODY.bottomPlain - BODY.top}, SIGNH = ${(hasSign ? BODY.bottomWithSign : BODY.bottomPlain) - BODY.top};
+  var PLAIN = ${BODY.bottomPlain - BODY.top}, SIGNH = ${bodyBottom - BODY.top};
   var tpl = document.getElementById('page-tpl'), signTpl = document.getElementById('sign-tpl');
   var first = document.querySelector('.lp');
   var firstFlow = first && first.querySelector('.flow');
@@ -1261,9 +1335,12 @@ function fitLetterText() {
   }
   function layout() {
     if (!first) return;
-    pages().slice(1).forEach(function (p) { var h = hostOf(p); h.parentNode.removeChild(h); });
-    Array.prototype.slice.call(document.querySelectorAll('.lp .sign-wrap, .lp .pno')).forEach(function (e) { e.parentNode.removeChild(e); });
-    if (firstFlow) firstFlow.innerHTML = SRC;
+    var fitStyle = document.getElementById('fit-pag-style');
+    if (!fitStyle) {
+      fitStyle = document.createElement('style');
+      fitStyle.id = 'fit-pag-style';
+      (document.head || document.body || first.parentNode).appendChild(fitStyle);
+    }
     var guard = 0;
     function fill(k, h) {
       var p = pages()[k];
@@ -1273,21 +1350,57 @@ function fitLetterText() {
         if (!moveOne(p, next)) break;
       }
     }
-    if (firstFlow) {
-      // كل الصفحات بالارتفاع الكامل، ثم تُترك مساحة التوقيع في الصفحة الأخيرة فقط
-      for (var k = 0; k < pages().length && guard < 20000; k++) fill(k, PLAIN);
-      for (var j = pages().length - 1; j < pages().length && guard < 20000; j++) fill(j, SIGNH);
+    function applyPagStyle(step) {
+      fitStyle.textContent = !step ? '' :
+        '.paper .content { font-size: ' + step.f + 'pt; line-height: ' + step.lh + '; }' +
+        (step.tight ? ' .paper .content .to, .paper .content .greet, .paper .content .subject { margin-bottom: .45em; } .paper .content p, .paper .letter-body p, .paper .content ul, .paper .content ol { margin-bottom: .5em; }' : '');
+    }
+    function runPaginate(step) {
+      pages().slice(1).forEach(function (p) { var h = hostOf(p); h.parentNode.removeChild(h); });
+      Array.prototype.slice.call(document.querySelectorAll('.lp .sign-wrap, .lp .pno')).forEach(function (e) { e.parentNode.removeChild(e); });
+      applyPagStyle(step);
+      if (firstFlow) firstFlow.innerHTML = SRC;
+      guard = 0;
+      if (firstFlow) {
+        // كل الصفحات بالارتفاع الكامل، ثم تُترك مساحة التوقيع في الصفحة الأخيرة فقط
+        for (var k = 0; k < pages().length && guard < 20000; k++) fill(k, PLAIN);
+        for (var j = pages().length - 1; j < pages().length && guard < 20000; j++) fill(j, SIGNH);
+      }
+    }
+    runPaginate(null);
+    var basePages = pages();
+    if (firstFlow && basePages.length > 1) {
+      var lastBaseFlow = flowOf(basePages[basePages.length - 1]);
+      var lastPt = lastBaseFlow ? flowBottomPt(lastBaseFlow) : 0;
+      // إذا تبقّى في الصفحة الأخيرة الختم/التوقيع فقط أو آخر 1–3 أسطر (~95pt)، نصغّر الخط تدريجياً لضمّها للصفحة السابقة
+      if (lastPt <= 95) {
+        var steps = [
+          { f: 12, lh: 1.62, tight: false },
+          { f: 11.5, lh: 1.56, tight: false },
+          { f: 11, lh: 1.52, tight: true },
+          { f: 10.5, lh: 1.48, tight: true },
+          { f: 10, lh: 1.44, tight: true },
+          { f: 9.5, lh: 1.4, tight: true }
+        ];
+        var shrunk = false;
+        for (var s = 0; s < steps.length; s++) {
+          runPaginate(steps[s]);
+          if (pages().length < basePages.length) { shrunk = true; break; }
+        }
+        if (!shrunk) runPaginate(null);
+      }
     }
     var all = pages(), lastPage = all[all.length - 1];
     if (signTpl && signTpl.content.firstElementChild) {
       lastPage.appendChild(signTpl.content.firstElementChild.cloneNode(true));
-      // نص قصير في الصفحة الأخيرة: التوقيع والختم يقتربان من النص بدل أسفل الصفحة
+      // تقريب التوقيع والتاريخ من آخر سطر في الصفحة الأخيرة متى ما وُجدت مساحة أسفل النص
       lastPage.classList.remove('short-letter');
+      lastPage.style.removeProperty('--letter-sign-top');
       var lf = flowOf(lastPage);
-      // offsetHeight لا يتأثر بتصغير المعاينة (transform) بخلاف getBoundingClientRect
-      if (lf && lf.offsetHeight * 0.75 <= SIGNH * 0.65) {
+      var signTop = Math.min(${signMaxTop}, ${BODY.top} + flowBottomPt(lf) + 14);
+      if (lf && signTop < ${signMaxTop}) {
         lastPage.classList.add('short-letter');
-        lastPage.style.setProperty('--letter-sign-top', (${BODY.top} + lf.offsetHeight * 0.75 + 24) + 'pt');
+        lastPage.style.setProperty('--letter-sign-top', signTop.toFixed(2) + 'pt');
       }
     }
     if (all.length > 1 || ${!!opts.alwaysPageNumbers}) all.forEach(function (p, i) { var d = document.createElement('div'); d.className = 'pno'; d.textContent = 'صفحة ' + (i + 1) + ' من ' + all.length; p.appendChild(d); });
@@ -1313,12 +1426,12 @@ function fitLetterText() {
     paper.style.removeProperty('--letter-sign-top');
     var size = 14;
     body.style.fontSize = size + 'pt';
-    // Keep the signature and stamp close to short letters on the left.
-    if (flow.scrollHeight <= body.clientHeight * 0.65) {
-      paper.classList.add('short-letter');
-      paper.style.setProperty('--letter-sign-top', (${BODY.top} + flow.offsetHeight * 0.75 + 24) + 'pt');
-    }
     while (flow.scrollHeight > body.clientHeight + 1 && size > 9.5) { size -= 0.25; body.style.fontSize = size + 'pt'; }
+    var signTop = Math.min(${signMaxTop}, ${BODY.top} + flowBottomPt(flow) + 14);
+    if (signTop < ${signMaxTop}) {
+      paper.classList.add('short-letter');
+      paper.style.setProperty('--letter-sign-top', signTop.toFixed(2) + 'pt');
+    }
     report(size / 14, flow.scrollHeight > body.clientHeight + 1);
   }
   function report(scale, overflow) {
@@ -1348,11 +1461,13 @@ ${letterheadArtworkStyles(font, numFont, activeIdentityFont, customNameSize)}
   .classic-license { font-weight: 400; color: #1f1d1e; }
   .template-value { font-family: '${numFont}', '${font}', sans-serif; direction: ltr; text-align: center; font-size: 10.5pt; font-weight: 700; text-overflow: ellipsis; }
   .template-date { display: grid; grid-template-columns: 24pt 10pt 24pt 10pt 36pt; justify-content: center; }
+  .template-date.ymd { grid-template-columns: 36pt 10pt 24pt 10pt 24pt; }
   .date-separators { color: #807b80; font-weight: 400; }
   .template-rule { background: #dddadd; }
   .contact { direction: ltr; text-align: left; font-size: 9.5pt; letter-spacing: .7pt; max-width: 182pt; }
   .addr { text-align: right; font-size: 9pt; line-height: 13.5pt; white-space: nowrap; max-width: 210pt; overflow: hidden; }
   .content { position: absolute; overflow: hidden; font-size: ${paginate ? 12.5 : 14}pt; line-height: ${paginate ? 1.68 : 1.72}; }
+  .content .flow { position: relative; }
   .letter-body > .flow { display: flow-root; }
   .letter-body { text-align: right; }
   .content .to, .content .greet, .content .subject { text-align: right; font-weight: 800; margin: 0 0 ${paginate ? '.7em' : '1em'}; }
@@ -1404,20 +1519,29 @@ ${letterheadArtworkStyles(font, numFont, activeIdentityFont, customNameSize)}
   .content figure.letter-img img { display: inline-block; max-width: 100%; height: auto; max-height: 300pt; object-fit: contain; border-radius: 2pt; }
   .content figure.letter-img figcaption { margin-top: .25em; font-size: .8em; color: #555; text-align: center; line-height: 1.4; }
   .sign-wrap { position: absolute; inset: 0; pointer-events: none; }
-  .sign { position: absolute; left: 30pt; width: 175pt; top: 650pt; height: 108pt; text-align: center; font-size: 13pt; line-height: 1.45; overflow: visible; }
-  .sign .sn, .sign .st { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .sign { z-index: 2; }
-  /* التوقيع يجلس على سطر النقاط مباشرة */
-  /* ارتفاع السطر = أقصى ارتفاع للختم فوق النقاط، فلا يصل الختم إلى الاسم أو الصفة */
-  .sign .sig-line { position: relative; height: 54pt; }
-  .sign .sig-line .sig-img { position: absolute; left: 50%; bottom: -3pt; transform: translate(calc(-50% + var(--sig-dx, 0pt)), var(--sig-dy, 0pt)) rotate(var(--sig-rot, 0deg)); transform-origin: center bottom; max-height: 50pt; max-width: 130pt; object-fit: contain; mix-blend-mode: multiply; filter: contrast(1.5) saturate(1.2); z-index: 4; }
+  .sign { position: absolute; left: 30pt; width: 175pt; top: var(--sign-top-max, 650pt); height: auto; text-align: center; font-size: 13pt; line-height: 1.45; overflow: visible; z-index: 2; }
+  .sign .sn, .sign .st { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; position: relative; z-index: 1; }
+  /* التوقيع يجلس على سطر النقاط بدون تداخل مع الاسم أو الصفة، والختم بمقاس واقعي متوازن 30 مم */
+  .sign .sig-line { position: relative; height: 34pt; }
+  .sign.stamp-only-sign .sig-line { height: 24pt; }
+  .sign.sig-only-sign .sig-line { height: 28pt; }
+  .sign.sig-only-sign .sig-line .sig-img { max-height: 24pt; }
+  .sign.plain-sign .sig-line { height: 16pt; }
+  .sign .sig-line .sig-img { position: absolute; left: 50%; bottom: -2pt; transform: translate(calc(-50% + var(--sig-dx, 0pt)), var(--sig-dy, 0pt)) rotate(var(--sig-rot, 0deg)); transform-origin: center bottom; max-height: 28pt; max-width: 120pt; object-fit: contain; mix-blend-mode: multiply; filter: contrast(1.4) saturate(1.15); z-index: 4; }
   .sign .dots { position: absolute; left: 0; right: 0; bottom: 0; line-height: 1; letter-spacing: 1px; color: #555; font-size: 11pt; z-index: 1; }
-  /* الختم في منتصف سطر النقاط تماماً، تحت التوقيع (تراكب حبر حقيقي) */
-  .sign .sn, .sign .st { position: relative; z-index: 1; }
-  /* الختم لا يتجاوز أعلى سطر التوقيع؛ وإن لامس النص يبقى فوقه (z-index أعلى من الاسم والصفة) */
-  .sign .sig-line .stamp { position: absolute; left: 50%; bottom: -26pt; width: 80pt; height: 80pt; object-fit: contain; mix-blend-mode: multiply; opacity: .92; image-rendering: auto; transform: translate(calc(-50% + var(--stamp-dx, 0pt)), var(--stamp-dy, 0pt)) rotate(var(--stamp-rot, 0deg)); transform-origin: center center; z-index: 3; }
-  .short-letter .sign-wrap { inset: auto; top: var(--letter-sign-top); left: 30pt; width: 175pt; display: flex; flex-direction: column; align-items: center; }
-  .short-letter .sign { position: relative; left: 0; top: 0; width: 100%; height: auto; overflow: visible; }
+  /* الختم بمقاس 30 مم يبدأ أسفل كلمة الصفة بمسافة آمنة ولا يتجاوز خط التذييل */
+  .sign .sig-line .stamp { position: absolute; left: 50%; top: 5pt; width: 30mm; height: 30mm; object-fit: contain; mix-blend-mode: multiply; opacity: .88; image-rendering: auto; transform: translate(calc(-50% + var(--stamp-dx, 0pt)), var(--stamp-dy, 0pt)) rotate(var(--stamp-rot, 0deg)); transform-origin: center center; z-index: 3; }
+  .sign.stamp-only-sign .sig-line .stamp { top: 4pt; }
+  .footer-date { position: absolute; right: 28pt; top: calc(var(--sign-top-max, 650pt) + 4pt); display: inline-flex; align-items: baseline; gap: 6pt; font-size: 11.5pt; line-height: 1.4; color: #1f1d1e; z-index: 2; }
+  .footer-date-lbl { font-weight: 700; color: #524e51; }
+  .footer-date-val { font-family: '${numFont}', '${font}', sans-serif; font-weight: 700; direction: ltr; unicode-bidi: isolate; display: inline-flex; align-items: baseline; gap: 3pt; }
+  .fd-sep { color: #807b80; font-weight: 400; }
+  .fd-blank { display: inline-block; width: 20pt; border-bottom: .8pt dotted #6b666a; height: .9em; }
+  .footer-date-flow { margin-top: 14pt; text-align: right; break-inside: avoid; }
+  .footer-date-flow .footer-date { position: static; }
+  .short-letter .sign-wrap { inset: auto; top: var(--letter-sign-top); left: 28pt; right: 28pt; height: auto; }
+  .short-letter .sign { position: absolute; left: 2pt; top: 0; width: 175pt; height: auto; overflow: visible; }
+  .short-letter .footer-date { top: 4pt; right: 0; }
   .pno { position: absolute; left: 0; right: 0; top: 750pt; text-align: center; font-size: 8pt; color: #777; }
   /* طباعة الترويسة فقط (بدون نصوص): لا عدّاد صفحات */
   [data-mode="background"] .pno { display: none; }
