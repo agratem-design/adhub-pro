@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils';
 import { Edit, Trash2, Plus, ChevronDown, ChevronUp, Send, Wallet, CreditCard, AlertCircle, DollarSign, Coins, AlertTriangle, ArrowRightLeft, Printer, Search } from 'lucide-react';
 import { PaymentRow } from './BillingTypes';
 import { DistributedPaymentDetailsDialog } from './DistributedPaymentDetailsDialog';
+import { CustomerPaymentsInventoryDialog } from './CustomerPaymentsInventoryDialog';
 import { supabase } from '@/integrations/supabase/client';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -29,7 +30,10 @@ interface PaymentSectionProps {
   totalRemainingDebt?: number; // المتبقي من إجمالي الديون (اختياري للتوافق مع المكونات القديمة)
   contracts?: Array<{ Contract_Number: number | string; 'Ad Type'?: string; ad_type?: string; Total?: number | string | null; 'Total Rent'?: number | string | null }>;
   onRefresh?: () => void | Promise<void>;
-  customerId?: string; // 
+  customerId?: string;
+  customerName?: string;
+  customerPhone?: string | null;
+  friendRentals?: Array<{ id?: string | number; contract_number?: number | string | null; used_as_payment?: number | string | null; updated_at?: string | null }>;
 }
 
 const fmtMoney = (n: number) => `${(Number(n) || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} د.ل`;
@@ -254,7 +258,11 @@ export function PaymentSection({
   contracts = [],
   onRefresh,
   customerId,
+  customerName: customerNameProp,
+  customerPhone,
+  friendRentals: friendRentalsProp,
 }: PaymentSectionProps) {
+  const [inventoryDialogOpen, setInventoryDialogOpen] = useState(false);
   const [expandedDistributions, setExpandedDistributions] = useState<Set<string>>(new Set());
   const [listQuery, setListQuery] = useState('');
   const [listFilter, setListFilter] = useState<'all' | 'single' | 'distributed' | 'unlinked'>('all');
@@ -293,8 +301,11 @@ export function PaymentSection({
           const { data: rentals } = await supabase
             .from('friend_billboard_rentals')
             .select(`
+              id,
               contract_number,
               billboard_id,
+              used_as_payment,
+              updated_at,
               billboards (
                 Billboard_Name
               )
@@ -835,11 +846,11 @@ export function PaymentSection({
   const groupLabels = (items: PaymentRow[], distributionId: string) => {
     const firstPayment = items[0];
     const hasPurchaseInvoice = items.some(p => p.purchase_invoice_id || p.notes?.includes('مشتريات') || p.notes?.includes('PUR-'));
-    const isBarter = items.some(p => p.method === 'مقايضة');
+    const isBarter = items.some(p => p.method === 'مقايضة' || Boolean(p.purchase_invoice_id) || Boolean(p.notes?.includes('مقايضة')));
     let friendContractNum: number | null = null;
     let friendAdType: string | null = null;
     const notesText = firstPayment?.notes || '';
-    const barterMatch = notesText.match(/عقد\s*(\d+)/);
+    const barterMatch = notesText.match(/عقد\s*#?(\d+)/);
     if (barterMatch) {
       friendContractNum = Number(barterMatch[1]);
     } else {
@@ -880,7 +891,9 @@ export function PaymentSection({
   );
 
   const Meta = ({ p, statement }: { p: PaymentRow; statement?: string }) => {
-    const parts = [p.method, p.reference ? `مرجع: ${p.reference}` : '', p.notes && p.notes !== statement ? p.notes : ''].filter(Boolean);
+    const isBarterRow = p.method === 'مقايضة' || Boolean(p.purchase_invoice_id) || Boolean(p.notes?.includes('مقايضة'));
+    const displayMethod = isBarterRow ? 'مقايضة' : p.method;
+    const parts = [displayMethod, p.reference ? `مرجع: ${p.reference}` : '', p.notes && p.notes !== statement ? p.notes : ''].filter(Boolean);
     return parts.length ? <div className="truncate text-xs text-muted-foreground" title={parts.join(' · ')}>{parts.join(' · ')}</div> : null;
   };
 
@@ -947,9 +960,23 @@ export function PaymentSection({
                 <div className="text-xs text-muted-foreground">{records.length} سجل{groupCount ? ` · ${groupCount} دفعة موزعة` : ''}</div>
               </div>
             </div>
-            <Button size="sm" onClick={onAddAccountPayment} className="h-9 gap-1.5 bg-emerald-600 text-white hover:bg-emerald-700">
-              <Plus className="h-4 w-4" />دفعة على الحساب
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {payments.length > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setInventoryDialogOpen(true)}
+                  className="h-9 cursor-pointer gap-1.5 transition-all duration-200 hover:border-primary/40 hover:bg-primary/10"
+                >
+                  <Printer className="h-4 w-4" aria-hidden="true" />
+                  طباعة كشف / جرد
+                </Button>
+              )}
+              <Button size="sm" onClick={onAddAccountPayment} className="h-9 cursor-pointer gap-1.5 bg-emerald-600 text-white hover:bg-emerald-700">
+                <Plus className="h-4 w-4" />دفعة على الحساب
+              </Button>
+            </div>
           </div>
 
           <CardContent className="space-y-3 p-4">
@@ -1207,6 +1234,15 @@ export function PaymentSection({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <CustomerPaymentsInventoryDialog
+        open={inventoryDialogOpen}
+        onOpenChange={setInventoryDialogOpen}
+        payments={payments}
+        contracts={contracts}
+        friendRentals={friendRentalsProp?.length ? friendRentalsProp : friendRentals}
+        customerName={customerNameProp || payments[0]?.customer_name || 'العميل'}
+        customerPhone={customerPhone}
+      />
     </>
   );
 }

@@ -44,6 +44,7 @@ import GeneralDiscountsSection from '@/components/billing/GeneralDiscountsSectio
 import { FriendRentalsGroupedSection } from '@/components/billing/FriendRentalsGroupedSection';
 import { CompositeTasksList } from '@/components/composite-tasks/CompositeTasksList';
 import { ContractCard } from '@/components/customer-account/ContractCard';
+import { CustomerBarterCard } from '@/components/customer-account/CustomerBarterCard';
 import { mergeCompositeOperations, operationKeyOf } from '@/lib/compositeCosts';
 import { compositeTaskLabel, formatCompositeContractsLabel, resolveCompositeContractIds } from '@/lib/compositeTaskLabel';
 
@@ -472,6 +473,31 @@ export default function CustomerAccount() {
           </div>
         </section>
 
+        <CustomerBarterCard
+          key={customerId}
+          sources={{
+            payments: data.payments,
+            purchaseInvoices: data.purchaseInvoices,
+            friendRentals: data.friendRentals,
+            contracts: data.contracts,
+            extraContracts: data.extraContracts,
+            linkedFriendCompanyName: data.friendCompanyName,
+          }}
+          fmt={fmt}
+          customerName={c.name}
+          customerCompany={c.company}
+          customerPhone={c.phone}
+          friendCompanyName={data.friendCompanyName}
+          hasFriendCompany={!!friendCompanyId}
+          onNavigateTab={(targetTab, invoiceSubTab) => {
+            setTab(targetTab);
+            if (invoiceSubTab) setInvoiceTab(invoiceSubTab);
+            requestAnimationFrame(() => {
+              document.getElementById('customer-account-tabs')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            });
+          }}
+        />
+
         {unallocated.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/5 px-4 py-2.5 text-sm">
             <Wallet className="h-4 w-4 text-emerald-500" />
@@ -485,7 +511,7 @@ export default function CustomerAccount() {
         )}
 
         {/* ── التبويبات ── */}
-        <nav className="no-scrollbar flex gap-1 overflow-x-auto border-b border-border" role="tablist">
+        <nav id="customer-account-tabs" className="no-scrollbar flex gap-1 overflow-x-auto border-b border-border scroll-mt-4" role="tablist">
           {tabs.filter(t => t.show !== false).map(t => (
             <button key={t.key} role="tab" aria-selected={tab === t.key} onClick={() => setTab(t.key)}
               className={cn('-mb-px shrink-0 border-b-2 px-3 py-2 text-sm font-semibold transition-colors', tab === t.key ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}>
@@ -551,8 +577,11 @@ export default function CustomerAccount() {
               showCollectionDetails={showCollection}
               totalRemainingDebt={balance}
               contracts={data.contracts}
+              friendRentals={data.friendRentals}
               onRefresh={refresh}
               customerId={customerId}
+              customerName={c.name}
+              customerPhone={c.phone}
             />
           </section>
         )}

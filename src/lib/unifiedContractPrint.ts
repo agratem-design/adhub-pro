@@ -256,6 +256,7 @@ export interface UnifiedPrintOptions {
     discount?: string;
     installationEnabled?: boolean;
     printCostEnabled?: boolean;
+    freeRental?: boolean;
   };
   paymentsHtml: string;
   renderTarget?: 'preview' | 'pdf';
@@ -460,8 +461,24 @@ function buildOriginalPriceInlineSvg(originalPrice: string, discountSettings: Di
 }
 
 
+/** Format inclusion text and rental wording when the contract has free rental. */
+export function formatFreeRentalTermText(
+  text: string,
+  inclusionParts: string[],
+  freeRental: boolean
+): { normalizedText: string; inclusionText: string } {
+  const hasRentalLabel = /تكلفة\s+ال[إا]يجار/.test(text);
+  const inclusionText = freeRental && !hasRentalLabel
+    ? `الإيجار مجاني، ${inclusionParts.join(' و')}`
+    : inclusionParts.join(' و');
+  const normalizedText = freeRental && hasRentalLabel
+    ? text.replace(/تكلفة\s+ال[إا]يجار/g, 'التكلفة (الإيجار مجاني)')
+    : text;
+  return { normalizedText, inclusionText };
+}
+
 // Replace variables in term content
-function replaceVariables(
+export function replaceVariables(
   text: string, 
   contractData: ContractData,
   contractDetails: any,
@@ -475,6 +492,7 @@ function replaceVariables(
   // ✅ بناء نص شامل الطباعة والتركيب
   const installationEnabled = contractDetails.installationEnabled !== false;
   const printCostEnabled = contractDetails.printCostEnabled === true;
+  const freeRental = contractDetails.freeRental === true;
   
   const inclusionParts: string[] = [];
   if (installationEnabled) {
@@ -487,10 +505,10 @@ function replaceVariables(
   } else {
     inclusionParts.push('غير شامل الطباعة');
   }
-  const inclusionText = inclusionParts.join(' و');
+  const { normalizedText, inclusionText } = formatFreeRentalTermText(text, inclusionParts, freeRental);
   
   const days = contractData.durationDays || contractDetails.durationDays;
-  let res = replaceDurationVariable(text, contractData.duration, days)
+  let res = replaceDurationVariable(normalizedText, contractData.duration, days)
     .replace(/{startDate}/g, contractData.startDate)
     .replace(/{endDate}/g, contractData.endDate)
     .replace(/{customerName}/g, contractData.customerName)

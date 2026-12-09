@@ -30,14 +30,15 @@ export function FinancePageHeader({ title, description, icon: Icon, actions }: {
   </header>;
 }
 
-export function FinanceStatCard({ label, value, note, icon: Icon, tone = 'default', currency = true }: {
-  label: string; value: number; note?: string; icon: LucideIcon; tone?: 'default' | 'primary' | 'success' | 'danger'; currency?: boolean;
+export function FinanceStatCard({ label, value, note, icon: Icon, tone = 'default', currency = true, footer }: {
+  label: string; value: number; note?: string; icon: LucideIcon; tone?: 'default' | 'primary' | 'success' | 'danger'; currency?: boolean; footer?: React.ReactNode;
 }) {
   const colors = { default: 'bg-muted text-muted-foreground', primary: 'bg-primary/10 text-primary', success: 'bg-emerald-600/10 text-emerald-700 dark:text-emerald-400', danger: 'bg-destructive/10 text-destructive' };
   return <article className={cn('min-w-0 rounded-2xl border bg-card p-4 sm:p-5 space-y-3', tone === 'primary' ? 'border-primary/35 shadow-sm' : 'border-border')}>
     <div className="flex items-start justify-between gap-2"><p className="text-[13px] font-semibold text-muted-foreground leading-relaxed">{label}</p><span className={cn('rounded-lg p-2 shrink-0', colors[tone])}><Icon className="h-4 w-4" aria-hidden="true" /></span></div>
     <div className="flex flex-wrap items-baseline gap-1.5"><strong dir="ltr" className={cn('font-manrope text-[25px] sm:text-[28px] leading-tight tabular-nums tracking-tight', tone === 'primary' && 'text-primary', tone === 'danger' && 'text-destructive')}>{Number(value || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}</strong>{currency && <span className="text-[12px] text-muted-foreground">د.ل</span>}</div>
     {note && <p className="text-[12px] leading-relaxed text-muted-foreground">{note}</p>}
+    {footer}
   </article>;
 }
 

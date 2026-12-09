@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { cn } from '@/lib/utils';
 import { ArrowRightLeft, FileText, Layers, Loader2, Receipt, Scale, Search, Sparkles, Wallet, Wrench, X } from 'lucide-react';
 import { buildReceiptAllocations } from '@/lib/distributionPayload';
+import { resolveFriendRentalCost } from '@/lib/canonicalCustomerLedger';
 import { validateDistribution } from '@/lib/distributionValidation';
 import {
   allocateOldestFirst,
@@ -25,6 +26,12 @@ import { Plus, Trash2, Users } from 'lucide-react';
 import { ReceiptImagesField } from '@/components/billing/ReceiptImagesField';
 import { SuggestiveCombobox } from '@/components/ui/SuggestiveCombobox';
 import { useFinancialSuggestions } from '@/hooks/useFinancialSuggestions';
+
+/** تاريخ اليوم بالتوقيت المحلي (toISOString يعطي تاريخ UTC فيسجّل أمس بعد منتصف الليل) */
+const localToday = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 
 type Props = {
   open: boolean; onOpenChange: (open: boolean) => void; customerId: string; customerName: string; onSuccess: () => void;
@@ -108,7 +115,7 @@ export function SmartDistributeDialog(props: Props) {
   const [targets, setTargets] = useState<DistTarget[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [amount, setAmount] = useState(0);
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(localToday());
   const [method, setMethod] = useState('نقدي');
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
@@ -132,8 +139,26 @@ export function SmartDistributeDialog(props: Props) {
   const groupId = useRef(uuid());
 
   const rentals: any[] = friendRental ? (friendRental._groupRentals?.length ? friendRental._groupRentals : [friendRental]) : [];
-  const rentalBalance = m(rentals.reduce((s, r) => s + (Number(r.friend_rental_cost) || 0) - (Number(r.used_as_payment) || 0), 0));
-  const purchaseCredit = purchaseInvoice ? m((Number(purchaseInvoice.total_amount) || 0) - (Number(purchaseInvoice.used_as_payment) || 0) + (editMode ? editingPayments.reduce((s: number, p: any) => s + (Number(p.amount) || 0), 0) : 0)) : null;
+  const editingTotal = editMode ? editingPayments.reduce((s: number, p: any) => s + (Number(p.amount) || 0), 0) : 0;
+  // التكلفة بنفس قاعدة الدفتر (friend_rental_cost ثم customer_rental_price)، مع إعادة مبلغ الدفعة المعدّلة للرصيد
+  const rentalBalance = m(rentals.reduce((s, r) => s + Math.max(0, resolveFriendRentalCost(r) - (Number(r.used_as_payment) || 0)), 0) + (friendRental ? editingTotal : 0));
+  const purchaseCredit = purchaseInvoice ? m((Number(purchaseInvoice.total_amount) || 0) - (Number(purchaseInvoice.used_as_payment) || 0) + editingTotal) : null;
+
+  // ملاحظة المصدر: تُستخدم لتصنيف الدفعة كمقايضة (مشتريات/صديقة) في الملخص والدفتر، فلا يجوز أن تُفقد
+  const defaultBarterNote = purchaseInvoice
+    ? `مقايضة من فاتورة مشتريات ${purchaseInvoice.invoice_number || ''}`.trim()
+    : friendRental
+      ? `مقايضة من إيجار لوحة: ${friendRental.contract_number ? `عقد #${friendRental.contract_number}` : (friendRental.billboards?.Billboard_Name || `لوحة ${friendRental.billboard_id || ''}`)}${rentals.length > 1 ? ` (${rentals.length} لوحات)` : ''}`.trim()
+      : '';
+  const ensureSourceNote = (raw: string): string => {
+    const text = raw.trim();
+    if (!defaultBarterNote) return text;
+    const hasMarker = purchaseInvoice
+      ? text.includes('فاتورة مشتريات') || text.includes('PUR-')
+      : text.includes('مقايضة من إيجار');
+    if (hasMarker) return text;
+    return text ? `${defaultBarterNote} — ${text}` : defaultBarterNote;
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -144,10 +169,21 @@ export function SmartDistributeDialog(props: Props) {
     setSearchQuery(''); setSelectedAdType('all');
     setSideOn(false); setSide(null); setEmpRows([]); setCustodyRows([]); setExpRows([]); setExpEmployee(''); setExpTotal(0);
     const first = editingPayments[0] || {};
-    setDate(String(first.paid_at || new Date().toISOString()).slice(0, 10));
-    setMethod(first.method || 'نقدي');
+    const isBarterSource = Boolean(
+      purchaseInvoice ||
+      friendRental ||
+      first.purchase_invoice_id ||
+      String(first.notes || '').includes('مقايضة')
+    );
+    // مقايضة من إيجار لوحات: تاريخ الدفعة = تاريخ بداية الإيجار (أقدم لوحة في العقد)، لا تاريخ إدخال المقايضة
+    const rentalStart = rentals
+      .map((r) => String(r?.start_date || '').slice(0, 10))
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      .sort()[0];
+    setDate(first.paid_at ? String(first.paid_at).slice(0, 10) : (rentalStart || localToday()));
+    setMethod(isBarterSource ? 'مقايضة' : (first.method || 'نقدي'));
     setReference(first.reference || '');
-    setNotes(first.notes && !String(first.notes).includes('رصيد حساب غير موزع') ? first.notes : '');
+    setNotes(first.notes && !String(first.notes).includes('رصيد حساب غير موزع') ? first.notes : defaultBarterNote);
     setSourceBank(first.source_bank || ''); setDestinationBank(first.destination_bank || '');
     setTransferImage(editingPayments.find((p: any) => p.transfer_image_url)?.transfer_image_url || '');
     setViaIntermediary(!!first.collected_via_intermediary);
@@ -277,17 +313,18 @@ export function SmartDistributeDialog(props: Props) {
     if (errors.length) { toast.error(errors[0]); return; }
     setSaving(true);
     try {
+      const effectiveMethod = (purchaseInvoice || friendRental) ? 'مقايضة' : method;
       const payments = buildReceiptAllocations({
         items: targets, amount, saveCredit, commission: viaIntermediary ? commission : 0, transferFee: viaIntermediary ? transferFee : 0,
         common: {
-          customer_name: customerName, paid_at: date, method,
-          reference: method === 'تحويل بنكي' ? reference || null : reference || null,
-          notes: notes || null, collected_via_intermediary: viaIntermediary,
+          customer_name: customerName, paid_at: date, method: effectiveMethod,
+          reference: effectiveMethod === 'تحويل بنكي' ? reference || null : reference || null,
+          notes: ensureSourceNote(notes) || null, collected_via_intermediary: viaIntermediary,
           collector_name: viaIntermediary ? collector : null, receiver_name: viaIntermediary ? receiver : null,
           delivery_location: viaIntermediary ? location : null, collection_date: viaIntermediary ? collectionDate : null,
-          source_bank: method === 'تحويل بنكي' ? sourceBank || null : null,
-          destination_bank: method === 'تحويل بنكي' ? destinationBank || null : null,
-          transfer_reference: method === 'تحويل بنكي' ? reference || null : null,
+          source_bank: effectiveMethod === 'تحويل بنكي' ? sourceBank || null : null,
+          destination_bank: effectiveMethod === 'تحويل بنكي' ? destinationBank || null : null,
+          transfer_reference: effectiveMethod === 'تحويل بنكي' ? reference || null : null,
           transfer_image_url: transferImage || null,
         },
       });
@@ -295,7 +332,7 @@ export function SmartDistributeDialog(props: Props) {
         p_request_id: requestId.current,
         p_payload: {
           group_id: editMode ? editingDistributedPaymentId : groupId.current,
-          customer_id: customerId, customer_name: customerName, amount, fees, date, method,
+          customer_id: customerId, customer_name: customerName, amount, fees, date, method: effectiveMethod,
           sender_name: receiver || collector || null,
           expected_payment_ids: editMode ? editingPayments.map((p: any) => p.id) : [],
           source_payment_id: sourceAccountPaymentId || null,
@@ -344,9 +381,9 @@ export function SmartDistributeDialog(props: Props) {
               <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1"><div className="text-xs text-muted-foreground">التاريخ</div><Input type="date" value={date} onChange={e => setDate(e.target.value)} className="h-9" /></div>
                 <div className="space-y-1"><div className="text-xs text-muted-foreground">الطريقة</div>
-                  <Select value={method} onValueChange={setMethod}>
+                  <Select value={(purchaseInvoice || friendRental) ? 'مقايضة' : method} onValueChange={setMethod} disabled={Boolean(purchaseInvoice || friendRental)}>
                     <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
-                    <SelectContent>{['نقدي', 'تحويل بنكي', 'شيك', 'بطاقة ائتمان'].map(v => <SelectItem key={v} value={v}>{v}</SelectItem>)}</SelectContent>
+                    <SelectContent>{Array.from(new Set(['نقدي', 'تحويل بنكي', 'شيك', 'بطاقة ائتمان', 'مقايضة', method].filter(Boolean))).map(v => <SelectItem key={v} value={v}>{v}</SelectItem>)}</SelectContent>
                   </Select>
                 </div>
               </div>

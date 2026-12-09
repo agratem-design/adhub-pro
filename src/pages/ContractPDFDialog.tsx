@@ -24,6 +24,7 @@ import {
 import {
   generateUnifiedPrintHTML,
   fitContractTerms,
+  formatFreeRentalTermText,
   openUnifiedPrintWindow,
   measureTermHtmlHeightPx,
   TERMS_RELAYOUT_SCRIPT,
@@ -42,6 +43,16 @@ import { applyCustomerContractTerms, readCustomerContractTerms, type StandardCon
 import { useCustomerContractTerms, useStandardContractTerms } from '@/hooks/useCustomerContractTerms';
 import { useQuery } from '@tanstack/react-query';
 import { defaultLetterheadCompany, letterheadCompaniesQuery } from '@/services/correspondence';
+
+function isContractFreeRental(contract: any): boolean {
+  if (!contract) return false;
+  if (contract.free_rental === true || contract.free_rental === 'true' || contract.free_rental === 1) {
+    return true;
+  }
+  const explicitRental = contract['Total Rent'] ?? contract.rent_cost;
+  const totalAmount = Number(contract.Total ?? contract.total_cost ?? 0);
+  return explicitRental != null && Number(explicitRental) === 0 && totalAmount > 0;
+}
 import { normalizeTemplateColor } from '@/services/letterheadTemplates';
 
 interface ContractPDFDialogProps {
@@ -330,6 +341,9 @@ export default function ContractPDFDialog(props: ContractPDFDialogProps) {
         if (latest && props.contract.billboard_ids != null) {
           document.billboard_ids = props.contract.billboard_ids;
           document._use_current_billboards = true;
+        }
+        if (latest && props.contract.free_rental != null) {
+          document.free_rental = props.contract.free_rental;
         }
         if (active) { setHistory(history); setResolved({ source: props.contract, contract: document }); }
       } catch { if (active) setFailed(true); }
@@ -2592,9 +2606,10 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
             const inclusionParts: string[] = [];
             if (installationEnabled) { inclusionParts.push('شامل التركيب'); } else { inclusionParts.push('غير شامل التركيب'); }
             if (printCostEnabled) { inclusionParts.push('شامل الطباعة'); } else { inclusionParts.push('غير شامل الطباعة'); }
-            const inclusionText = inclusionParts.join(' و');
+            const freeRental = isContractFreeRental(contract);
+            const { normalizedText, inclusionText } = formatFreeRentalTermText(text, inclusionParts, freeRental);
 
-            let result = replaceDurationVariable(text, contractData.duration, contractDetails.durationDays, durations)
+            let result = replaceDurationVariable(normalizedText, contractData.duration, contractDetails.durationDays, durations)
               .replace(/{startDate}/g, contractData.startDate)
               .replace(/{endDate}/g, contractData.endDate)
               .replace(/{customerName}/g, contractData.customerName)
@@ -2796,6 +2811,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
           discount: discountInfo ? `بعد خصم ${discountInfo.text}` : '',
           installationEnabled: installationEnabled,
           printCostEnabled: printCostEnabled,
+          freeRental: isContractFreeRental(contract),
         },
         paymentsHtml: paymentsText,
         renderTarget: 'preview',
@@ -2917,6 +2933,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
           discount: discountInfo ? `بعد خصم ${discountInfo.text}` : '',
           installationEnabled: installationEnabled,
           printCostEnabled: printCostEnabled,
+          freeRental: isContractFreeRental(contract),
         },
         paymentsHtml: paymentsText,
         renderTarget: 'pdf',
@@ -3205,6 +3222,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
           discount: discountInfo ? `بعد خصم ${discountInfo.text}` : '',
           installationEnabled: installationEnabled,
           printCostEnabled: printCostEnabled,
+          freeRental: isContractFreeRental(contract),
         },
         paymentsHtml: paymentsText,
         renderTarget: 'pdf',
@@ -3483,6 +3501,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
           durationDays: contractDetails.durationDays,
           discount: discountInfo ? `بعد خصم ${discountInfo.text}` : '',
           installationEnabled, printCostEnabled,
+          freeRental: isContractFreeRental(contract),
         },
         paymentsHtml: paymentsText,
         renderTarget: 'pdf',
@@ -3722,6 +3741,7 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
  discount: discountInfo ? `بعد خصم ${discountInfo.text}` : '', // تمرير نص الخصم
  installationEnabled: installationEnabled, // تمرير حالة التركيب
  printCostEnabled: printCostEnabled, // تمرير حالة الطباعة
+ freeRental: isContractFreeRental(contract),
         },
         paymentsHtml: paymentsText, // استخدام النسخة النظيفة بدون HTML للطباعة
       });

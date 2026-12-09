@@ -1,5 +1,6 @@
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Calculator, Coins, ExternalLink, History, List, Loader2, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { EditSection, Field, Segmented } from './ui';
@@ -8,6 +9,7 @@ import { EditSection, Field, Segmented } from './ui';
 export function PricingSettingsCard({
   useFactorsPricing, setUseFactorsPricing, useStoredPrices, setUseStoredPrices, hasStoredPrices,
   refreshing, onRefreshFromTable, currency, setCurrency, exchangeRate, setExchangeRate, currencies, currencySymbol,
+  freeRental, onFreeRentalChange,
 }: {
   /** بدون هذه الخصائص (إنشاء عقد جديد) يُخفى قسم مصدر الأسعار ويبقى قسم العملة */
   useFactorsPricing?: boolean;
@@ -23,6 +25,8 @@ export function PricingSettingsCard({
   setExchangeRate: (v: number) => void;
   currencies: { code: string; symbol: string; name: string }[];
   currencySymbol: string;
+  freeRental?: boolean;
+  onFreeRentalChange?: (v: boolean) => void;
 }) {
   return (
     <EditSection icon={SlidersHorizontal} title="إعدادات التسعير" description={setUseFactorsPricing ? 'مصدر الأسعار وعملة العقد' : 'الأسعار من جدول التسعير الحالي، وعملة العقد'}>
@@ -87,6 +91,16 @@ export function PricingSettingsCard({
             onChange={e => setExchangeRate(Number(e.target.value) || 1)} className="h-10 text-center tabular-nums" />
         </Field>
       </div>
+
+      {onFreeRentalChange && (
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2.5">
+          <div className="min-w-0">
+            <p className="text-sm font-medium">تكلفة الإيجار مجانية</p>
+            <p className="text-xs text-muted-foreground">تصفير قيمة إيجار اللوحات مع إبقاء الطباعة والتركيب حسب إعداداتهما</p>
+          </div>
+          <Switch checked={!!freeRental} onCheckedChange={onFreeRentalChange} aria-label="تكلفة الإيجار مجانية" />
+        </div>
+      )}
     </EditSection>
   );
 }

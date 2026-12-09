@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowRightLeft, Building2, Calendar, CheckCircle2, ChevronDown, Edit2, ImageIcon, Loader2, Printer, Search, X,
+  ArrowRightLeft, Building2, Calendar, CheckCircle2, ChevronDown, Edit2, ImageIcon, Loader2, Printer, Search, Undo2, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
@@ -12,7 +12,9 @@ import { Label } from '@/components/ui/label';
 import { printPurchaseInvoice } from '@/components/billing/PurchaseInvoicePrint';
 import { ImageViewer, type ViewerImage } from '@/components/shared/ImageViewer';
 import { supabase } from '@/integrations/supabase/client';
+import { computeFriendRentalsWithEffectiveUsed } from '@/lib/canonicalCustomerLedger';
 import { cn } from '@/lib/utils';
+import { findFriendRentalBarterPayments, releaseFriendRentalUsage } from '@/services/customerPaymentOps';
 
 /**
  * إيجارات الشركة الصديقة (مقايضة) — بطاقة لكل عقد:
@@ -176,6 +178,9 @@ export function FriendRentalsGroupedSection({
   // تعديل التاريخ: rentals = اللوحات المعنية (واحدة أو أكثر)
   const [dateEdit, setDateEdit] = useState<{ rentals: FriendRentalItem[]; start: string } | null>(null);
   const [savingDate, setSavingDate] = useState(false);
+  // التراجع عن استخدام عقد كدفعة مقايضة
+  const [release, setRelease] = useState<{ contractNumber: number; rentals: FriendRentalItem[]; payments: any[] | null } | null>(null);
+  const [releasing, setReleasing] = useState(false);
 
   const contractNums = useMemo(
     () => Array.from(new Set(rentals.map(r => Number(r.contract_number)).filter(Boolean))),
@@ -235,29 +240,24 @@ export function FriendRentalsGroupedSection({
   const contractOf = (cn: number) => fetchedContracts[cn] || contracts?.find((c: any) => Number(c.Contract_Number) === cn);
 
   const groups = useMemo(() => {
-    const map = new Map<number, FriendRentalItem[]>();
-    rentals.forEach(r => { const cn = Number(r.contract_number) || 0; if (!map.has(cn)) map.set(cn, []); map.get(cn)!.push(r); });
+    // استخدام المحرك الموحّد (computeFriendRentalsWithEffectiveUsed) لاحتساب المستخدم والمتبقي بدقة
+    // حتى لا تُخصم دفعة عقد قديم بنفس اسم اللوحة (مثل MSMS-839) على عقد تجديد لاحق
+    const evaluated = computeFriendRentalsWithEffectiveUsed(rentals, payments || []);
+    const map = new Map<number, Array<(typeof evaluated)[number]>>();
+    evaluated.forEach(entry => {
+      const cn = Number(entry.rental.contract_number) || 0;
+      if (!map.has(cn)) map.set(cn, []);
+      map.get(cn)!.push(entry);
+    });
     const today = todayStr();
-    const barterList = (payments || []).filter(p => p?.method === BARTER);
 
-    return Array.from(map.entries()).map(([contractNumber, list]) => {
-      const cost = list.reduce((s, r) => s + num(r.friend_rental_cost), 0);
+    return Array.from(map.entries()).map(([contractNumber, entries]) => {
+      const list = entries.map(e => e.rental);
+      const cost = entries.reduce((s, e) => s + e.rentalCost, 0);
       const customerPrice = list.reduce((s, r) => s + num(r.customer_rental_price), 0);
       const profit = list.reduce((s, r) => s + num(r.profit), 0);
-      const dbUsed = list.reduce((s, r) => s + num(r.used_as_payment), 0);
-
-      // دفعات مقايضة مسجّلة على العقد أو تذكر لوحاته (للسجلات القديمة التي لم تُحدّث used_as_payment)
-      const ids = list.map(r => String(r.billboard_id)).filter(Boolean);
-      const names = list.map(r => r.billboards?.Billboard_Name).filter(Boolean) as string[];
-      const paymentsUsed = barterList.reduce((s, p) => {
-        const note = String(p.notes || '');
-        const byContract = contractNumber > 0 && (Number(p.contract_number) === contractNumber || note.includes(`عقد ${contractNumber}`) || note.includes(`#${contractNumber}`));
-        const byBoard = ids.some(id => note.includes(id)) || names.some(n => note.includes(n));
-        return byContract || byBoard ? s + num(p.amount) : s;
-      }, 0);
-
-      const used = Math.min(cost, Math.max(dbUsed, paymentsUsed));
-      const remaining = Math.max(0, cost - used);
+      const used = entries.reduce((s, e) => s + e.effectiveUsed, 0);
+      const remaining = entries.reduce((s, e) => s + e.remainingAmount, 0);
       const contract = contractOf(contractNumber);
       const design = taskDesigns[contractNumber] || getContractDesignImage(contract)
         || list.find(r => r.billboards?.design_face_a)?.billboards?.design_face_a
@@ -343,47 +343,72 @@ export function FriendRentalsGroupedSection({
     }
   };
 
+  const openRelease = async (g: { contractNumber: number; rentals: FriendRentalItem[] }) => {
+    if (!customerId) return;
+    setRelease({ contractNumber: g.contractNumber, rentals: g.rentals, payments: null });
+    try {
+      const list = await findFriendRentalBarterPayments(customerId, g.rentals as any);
+      setRelease(prev => (prev && prev.contractNumber === g.contractNumber ? { ...prev, payments: list } : prev));
+    } catch (err: any) {
+      toast.error('تعذّر قراءة الدفعات المرتبطة: ' + (err?.message || err));
+      setRelease(null);
+    }
+  };
+
+  const confirmRelease = async () => {
+    if (!release || !customerId) return;
+    setReleasing(true);
+    try {
+      const res = await releaseFriendRentalUsage({ customerId, contractNumber: release.contractNumber, rentals: release.rentals as any, allRentals: rentals as any });
+      toast.success(`أُلغي استخدام عقد #${release.contractNumber} كمقايضة${res.paymentsDeleted ? ` — حُذفت ${res.groupsDeleted || res.paymentsDeleted} دفعة مرتبطة (محفوظة في الأرشيف)` : ''}`);
+      setRelease(null);
+      onUpdate?.();
+    } catch (err: any) {
+      toast.error('تعذّر التراجع: ' + (err?.message || err));
+    } finally {
+      setReleasing(false);
+    }
+  };
+
   const printInvoice = (g: (typeof groups)[number]) => {
     const list = g.rentals;
-    const headerItem = {
-      description: `عقد رقم ${g.contractNumber}`,
-      quantity: 1, unit: 'عقد', unitPrice: g.cost, total: g.cost,
-      durationMonths: undefined, image_url: undefined, size: undefined,
-      faces: list.reduce((s, r) => s + (r.billboards?.Faces_Count || 1), 0),
-      billboardName: undefined,
-      locationDetails: `عقد بقيمة إجمالية (نوع الإعلان: ${g.adType || 'غير محدد'})`,
-      startDate: g.firstStart || undefined,
-      isContractHeader: true,
-    };
-    const subItems = list.map(r => {
+    const boardItems = list.map(r => {
       const bb = r.billboards;
+      const itemCost = Number(r.friend_rental_cost) || 0;
+      const locParts = [bb?.Municipality, bb?.District, bb?.Nearest_Landmark].filter(Boolean);
       return {
-        description: `لوحة ${bb?.Billboard_Name || 'لوحة'}`,
-        quantity: 1, unit: 'لوحة', unitPrice: 0, total: 0,
+        description: `لوحة ${bb?.Billboard_Name || `#${r.billboard_id}`}`,
+        quantity: 1,
+        unit: 'لوحة',
+        unitPrice: itemCost,
+        total: itemCost,
         durationMonths: Math.round(daysBetween(r.start_date, r.end_date) / 30) || 1,
         image_url: bb?.Image_URL || undefined,
         size: bb?.Size || undefined,
         faces: bb?.Faces_Count || 1,
-        billboardName: bb?.Billboard_Name || '—',
-        locationDetails: [
-          `البلدية: ${bb?.Municipality || '—'}`, `المنطقة: ${bb?.District || '—'}`,
-          `أقرب نقطة: ${bb?.Nearest_Landmark || '—'}`, `نوع الإعلان: ${bb?.Ad_Type || '—'}`,
-        ].join(' • '),
+        billboardName: bb?.Billboard_Name || `لوحة #${r.billboard_id}`,
+        locationDetails: locParts.length ? locParts.join(' · ') : '—',
         startDate: r.start_date || undefined,
-        isContractSubRow: true,
       };
     });
     printPurchaseInvoice({
       invoiceNumber: generateFriendInvoiceSerial(g.contractNumber),
       invoiceDate: new Date().toISOString(),
-      invoiceName: 'فاتورة مشتريات - إيجار لوحات صديقة',
+      invoiceName: `إيجار لوحات صديقة — عقد #${g.contractNumber}`,
       supplierName: customerName,
       supplierCompany: customerName,
       billboardImage: g.design || undefined,
       isFriendRental: true,
-      items: [headerItem, ...subItems],
+      contractInfo: {
+        contractNumber: g.contractNumber,
+        adType: g.adType || undefined,
+        boardsCount: list.length,
+        startDate: g.firstStart || undefined,
+        endDate: g.lastEnd || undefined,
+      },
+      items: boardItems,
       totalAmount: g.cost,
-      notes: `عقد رقم ${g.contractNumber} - ${list.length} لوحات - من ${showDay(g.firstStart)} إلى ${showDay(g.lastEnd)}`,
+      notes: `عقد رقم #${g.contractNumber}${g.adType ? ` (${g.adType})` : ''} — ${list.length} ${list.length === 1 ? 'لوحة' : 'لوحات'} — من ${showDay(g.firstStart)} إلى ${showDay(g.lastEnd)}`,
     } as any);
   };
 
@@ -490,6 +515,12 @@ export function FriendRentalsGroupedSection({
                   <Button size="sm" className="gap-1.5 bg-violet-600 text-white hover:bg-violet-700" onClick={() => onUseAsPayment(g.rentals)}>
                     <ArrowRightLeft className="h-4 w-4" />
                     {g.used > 0 ? 'استخدام المتبقي كدفعة' : 'استخدام كدفعة'}
+                  </Button>
+                )}
+                {g.used > 0 && customerId && (
+                  <Button size="sm" variant="outline" className="gap-1.5 border-rose-500/40 text-rose-600 hover:bg-rose-500/10 dark:text-rose-400"
+                    onClick={() => openRelease(g)}>
+                    <Undo2 className="h-4 w-4" /> تراجع عن الاستخدام كدفعة
                   </Button>
                 )}
                 <Button size="sm" variant="outline" className="gap-1.5" onClick={() => printInvoice(g)}>
@@ -663,6 +694,48 @@ export function FriendRentalsGroupedSection({
             <Button variant="outline" onClick={() => setDateEdit(null)} disabled={savingDate}>إلغاء</Button>
             <Button onClick={saveDates} disabled={savingDate || !dateEdit?.start} className="gap-1.5">
               {savingDate && <Loader2 className="h-4 w-4 animate-spin" />} حفظ
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!release} onOpenChange={o => { if (!o && !releasing) setRelease(null); }}>
+        <DialogContent className="max-w-lg" dir="rtl">
+          <DialogHeader>
+            <DialogTitle>التراجع عن استخدام عقد #{release?.contractNumber} كدفعة مقايضة</DialogTitle>
+          </DialogHeader>
+          {release?.payments === null ? (
+            <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> جاري قراءة الدفعات المرتبطة…</div>
+          ) : (
+            <div className="space-y-3 text-sm">
+              {release?.payments?.length ? (
+                <>
+                  <p>هذه الدفعات مرتبطة بالعقد وسيتم <strong>حذفها</strong> (الدفعة الموزعة تُحذف كاملة بكل أسطرها):</p>
+                  <div className="max-h-60 space-y-1 overflow-auto rounded-lg border p-2">
+                    {release.payments.map((p: any) => (
+                      <div key={p.id} className="flex items-center justify-between gap-3 rounded-md px-2 py-1 hover:bg-muted">
+                        <span className="font-manrope text-xs text-muted-foreground">{showDay(p.paid_at)}</span>
+                        <span className="min-w-0 flex-1 truncate text-xs">{p.contract_number ? `عقد #${p.contract_number}` : 'على الحساب'}</span>
+                        <span className="font-manrope font-semibold">{fmt(Number(p.amount) || 0)} د.ل</span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <p className="text-muted-foreground">لا توجد دفعة مقايضة مسجّلة بهذا العقد؛ سيُصفَّر الاستخدام المسجّل على أسطر العقد فقط.</p>
+              )}
+              <ul className="list-disc space-y-1 pr-5 text-xs text-muted-foreground">
+                <li>بعد الحذف يرتفع رصيد الزبون بمجموع هذه الدفعات.</li>
+                <li>يعود العقد «متاح كدفعة» لتربطه بالدفعة الصحيحة.</li>
+                <li>تُحفظ نسخة من الحالة السابقة في الأرشيف للرجوع إليها.</li>
+              </ul>
+            </div>
+          )}
+          <DialogFooter className="gap-2">
+            <Button variant="outline" onClick={() => setRelease(null)} disabled={releasing}>إلغاء</Button>
+            <Button onClick={confirmRelease} disabled={releasing || release?.payments === null}
+              className="gap-1.5 bg-rose-600 text-white hover:bg-rose-700">
+              {releasing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Undo2 className="h-4 w-4" />} تراجع عن الاستخدام
             </Button>
           </DialogFooter>
         </DialogContent>

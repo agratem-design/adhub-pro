@@ -205,7 +205,7 @@ async function generateReceiptHTML(account: CustodyAccount, baseUrl: string): Pr
     <div class="amount-section">
       <div class="amount-row">
         <span>مبلغ العهدة المستلم:</span>
-        <span class="currency">د.ل ${formatArabicNumber(account.initial_amount)}</span>
+        <span class="currency">${formatArabicNumber(account.initial_amount)} د.ل</span>
       </div>
       <div class="amount-words">المبلغ بالكلمات: ${numberToArabicWords(account.initial_amount)} دينار ليبي</div>
     </div>

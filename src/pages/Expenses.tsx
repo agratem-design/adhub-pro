@@ -14,7 +14,8 @@ import { Textarea } from '@/components/ui/textarea';
 import * as UIDialog from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
-import { Loader2, DollarSign, Plus, Calculator, TrendingUp, TrendingDown, Lock, Calendar, Hash, Printer, Edit, Trash2, ArrowRight, CheckCircle2, ChevronLeft, ChevronRight, Wallet, FileText } from 'lucide-react';
+import { Loader2, DollarSign, Plus, Calculator, TrendingUp, TrendingDown, Lock, Calendar, Hash, Printer, Edit, Trash2, ArrowRight, CheckCircle2, ChevronLeft, ChevronRight, Wallet, FileText, Clock } from 'lucide-react';
+import { cn } from '@/lib/utils';
 import { useNavigate } from 'react-router-dom';
 import ExpenseReceiptPrintDialog from '@/components/billing/ExpenseReceiptPrintDialog';
 import { OperatingDuesPrintDialog } from '@/components/billing/OperatingDuesPrintDialog';
@@ -686,18 +687,29 @@ export default function OperatingExpenses() {
       return sum + contract.collectedFeeAmount;
     }, 0);
 
+    // Full operating fees if all open contracts are 100% settled
+    const fullPoolTotal = uncoveredContracts.reduce((sum, contract) => {
+      return sum + contract.fullFeeAmount;
+    }, 0);
+    const uncollectedPoolFees = Math.max(0, fullPoolTotal - poolTotal);
+
     const totalWithdrawnAll = withdrawals.reduce((sum, w) => sum + w.amount, 0);
     // ✅ جميع المسحوبات تبدأ من عقد 1086 - لا يوجد مسحوبات قبلها
     const effectiveWithdrawals = totalWithdrawnAll - computedClosures.reduce((sum, closure) => sum + closure.total_withdrawn, 0);
     // ✅ الرصيد المتبقي = مجموع النسب المفتوحة - المسحوبات
     const remainingPool = poolTotal - effectiveWithdrawals;
+    // ✅ الرصيد المتبقي في حال تم تسديد جميع العقود المفتوحة بالكامل
+    const fullRemainingPool = fullPoolTotal - effectiveWithdrawals;
 
     return {
       totalContracts,
       poolTotal,
+      fullPoolTotal,
+      uncollectedPoolFees,
       totalWithdrawn: totalWithdrawnAll,
       effectiveWithdrawals,
-      remainingPool
+      remainingPool,
+      fullRemainingPool,
     };
   }, [contracts, withdrawals, closures, excludedIds, computedClosures]);
 
@@ -1071,8 +1083,80 @@ export default function OperatingExpenses() {
           {canEditSection && <><Button variant="outline" onClick={() => setClosureOpen(true)} className="gap-2"><Lock className="h-4 w-4" /> تسكير حساب</Button><Button onClick={() => { setEditingWithdrawal(null); setWithdrawalOpen(true); }} className="gap-2"><Plus className="h-4 w-4" /> تسجيل سحب</Button></>}
         </>} />
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
-        <FinanceStatCard label="المتبقي للسحب" value={totals.remainingPool} icon={Wallet} tone={totals.remainingPool < 0 ? 'danger' : 'primary'} note="المستحق المحصّل − السحب الفعّال" />
-        <FinanceStatCard label="المستحقات المحصّلة" value={totals.poolTotal} icon={TrendingUp} tone="success" note="للعقود المفتوحة بدءًا من 1086" />
+        <FinanceStatCard
+          label="المتبقي للسحب"
+          value={totals.remainingPool}
+          icon={Wallet}
+          tone={totals.remainingPool < 0 ? 'danger' : 'primary'}
+          note="المستحق المحصّل − السحب الفعّال"
+          footer={
+            <div className="pt-2.5 border-t border-border/60 flex flex-col items-start gap-1.5">
+              <Badge
+                variant="outline"
+                className={cn(
+                  'rounded-lg px-2.5 py-1 text-[11px] font-semibold gap-1.5 whitespace-normal h-auto leading-snug',
+                  totals.uncollectedPoolFees > 0
+                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                    : 'border-border bg-muted/50 text-muted-foreground'
+                )}
+              >
+                {totals.uncollectedPoolFees > 0 ? (
+                  <>
+                    <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>غير محصّل من العقود:</span>
+                    <strong dir="ltr" className="font-manrope tabular-nums font-bold">
+                      +{totals.uncollectedPoolFees.toLocaleString('en-US', { maximumFractionDigits: 2 })}
+                    </strong>
+                    <span>د.ل</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>جميع العقود المفتوحة مسددة بالكامل</span>
+                  </>
+                )}
+              </Badge>
+              <Badge
+                variant="outline"
+                className={cn(
+                  'rounded-lg px-2.5 py-1 text-[11px] font-semibold gap-1.5 whitespace-normal h-auto leading-snug',
+                  totals.fullRemainingPool < 0
+                    ? 'border-destructive/30 bg-destructive/10 text-destructive'
+                    : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                )}
+              >
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>المتبقي لو سُددت جميع العقود:</span>
+                <strong dir="ltr" className="font-manrope tabular-nums font-bold">
+                  {totals.fullRemainingPool.toLocaleString('en-US', { maximumFractionDigits: 2 })}
+                </strong>
+                <span>د.ل</span>
+              </Badge>
+            </div>
+          }
+        />
+        <FinanceStatCard
+          label="المستحقات المحصّلة"
+          value={totals.poolTotal}
+          icon={TrendingUp}
+          tone="success"
+          note="للعقود المفتوحة بدءًا من 1086"
+          footer={
+            <div className="pt-2.5 border-t border-border/60 flex flex-col items-start gap-1.5">
+              <Badge
+                variant="outline"
+                className="rounded-lg px-2.5 py-1 text-[11px] font-semibold gap-1.5 whitespace-normal h-auto leading-snug border-primary/25 bg-primary/10 text-primary"
+              >
+                <Calculator className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>النسبة الكاملة عند السداد 100%:</span>
+                <strong dir="ltr" className="font-manrope tabular-nums font-bold">
+                  {totals.fullPoolTotal.toLocaleString('en-US', { maximumFractionDigits: 2 })}
+                </strong>
+                <span>د.ل</span>
+              </Badge>
+            </div>
+          }
+        />
         <FinanceStatCard label="إجمالي السحوبات" value={totals.totalWithdrawn} icon={TrendingDown} note="يشمل السحوبات المرتبطة بالدفعات" />
         <FinanceStatCard label="العقود المفتوحة" value={totals.totalContracts} icon={FileText} currency={false} note="بعد الاستبعادات وإغلاق الفترات" />
       </div>

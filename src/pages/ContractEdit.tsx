@@ -30,7 +30,7 @@ import type { Billboard } from '@/types';
 import { Button } from '@/components/ui/button';
 import { EditWorkspaceShell, EditSummaryPanel, EditMobileSummary } from '@/components/contracts/edit/EditWorkspaceShell';
 import { Input } from '@/components/ui/input';
-import { EditGroup, EditGroupNav, Field } from '@/components/contracts/edit/ui';
+import { EditGroup, EditGroupNav, Field, Segmented } from '@/components/contracts/edit/ui';
 import { PricingSettingsCard } from '@/components/contracts/edit/PricingSettingsCard';
 import { ServiceCostCard } from '@/components/contracts/edit/ServiceCostCard';
 import { OperatingFeesCard } from '@/components/contracts/edit/OperatingFeesCard';
@@ -49,7 +49,7 @@ import { isBillboardAvailable, getDaysUntilExpiry, checkBillboardConflicts, type
 import { BillboardConflictDialog } from '@/components/contracts/BillboardConflictDialog';
 import { calculateAllBillboardPrices } from '@/utils/contractBillboardPricing';
 import { saveContractEditAtomic } from '@/services/contractEditService';
-import { allocateMoney, money, parsePriceSnapshot, priceId, storedRental, uniformPrintCosts, validateContractInstallments } from '@/utils/contractEditMoney';
+import { allocateMoney, calculatePerMeterInstallationCost, money, parsePriceSnapshot, priceId, storedRental, uniformPrintCosts, validateContractInstallments } from '@/utils/contractEditMoney';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 
 // Import modular components
@@ -249,8 +249,12 @@ export default function ContractEdit() {
     }
   });
 
-  // ✅ NEW: Installation enable/disable toggle
+  // ✅ NEW: Installation enable/disable toggle & pricing mode (fixed | meter) + free rental
   const [installationEnabled, setInstallationEnabled] = useState<boolean>(true);
+  const [freeRental, setFreeRental] = useState<boolean>(false);
+  const [installPricingMode, setInstallPricingMode] = useState<'fixed' | 'meter'>('fixed');
+  const [installPricePerMeter, setInstallPricePerMeter] = useState<number>(0);
+  const [defaultInstallRatePerMeter, setDefaultInstallRatePerMeter] = useState<number>(15);
 
   // Previous contract billboard IDs for renewal contracts
   const [previousContractBillboardIds, setPreviousContractBillboardIds] = useState<Set<string>>(new Set());
@@ -759,7 +763,7 @@ export default function ContractEdit() {
       try {
         const [pricingRes, sizesRes, municipalitiesRes, categoriesRes, basePricesRes] = await Promise.all([
           supabase.from('pricing').select('*').order('size', { ascending: true }),
-          supabase.from('sizes').select('id, name, width, height'),
+          supabase.from('sizes').select('id, name, width, height, install_price_per_meter'),
           supabase.from('municipality_factors').select('*').eq('is_active', true),
           supabase.from('category_factors').select('*').eq('is_active', true),
           supabase.from('base_prices').select('*')
@@ -787,6 +791,8 @@ export default function ContractEdit() {
             }
           });
           setSizeDimensions(dimMap);
+          const firstRate = sizesRes.data.map((s: any) => Number(s.install_price_per_meter || 0)).find((r: number) => r > 0);
+          if (firstRate) setDefaultInstallRatePerMeter(firstRate);
         } else {
           console.error('❌ Failed to load size names:', sizesRes.error);
         }
@@ -863,9 +869,12 @@ export default function ContractEdit() {
         setPrintCostEnabled(savedPrintEnabled);
         setPrintPricePerMeter(savedPrintPrice);
         
-        // ✅ Load installation enabled from contract (default true if not set)
+        // ✅ Load installation enabled, mode, meter rate, and free rental from contract
         const savedInstallationEnabled = c.installation_enabled !== false && c.installation_enabled !== 0 && c.installation_enabled !== "false";
         setInstallationEnabled(savedInstallationEnabled);
+        setFreeRental(c.free_rental === true || c.free_rental === 'true' || c.free_rental === 1);
+        setInstallPricingMode(c.install_pricing_mode === 'meter' ? 'meter' : 'fixed');
+        setInstallPricePerMeter(Number(c.install_price_per_meter || 0));
 
         // ✅ NEW: Load "include in price" toggles (persisted in DB)
         const savedIncludeInstallation = c.include_installation_in_price === true || c.include_installation_in_price === 1 || c.include_installation_in_price === 'true' || c.include_installation_in_price === '1';
@@ -1551,6 +1560,7 @@ export default function ContractEdit() {
   // Print and installation costs are handled separately based on "include in price" flags
   // Using useCallback to ensure re-renders when dependencies change
   const calculateBillboardPrice = React.useCallback((billboard: Billboard): number => {
+    if (freeRental) return 0;
     const billboardId = String((billboard as any).ID);
     
     // ✅ NEW: Check for proportional distribution overrides first
@@ -1624,7 +1634,7 @@ export default function ContractEdit() {
     const convertedPrice = applyExchangeRate(basePrice);
     
     return convertedPrice;
-  }, [useStoredPrices, useFactorsPricing, pricingMode, durationMonths, durationDays, pricingCategory, pricingData, defaultPricingCategory, durations, contractCurrency, exchangeRate, basePrices, municipalityFactors, categoryFactors, currentContract, billboardPriceOverrides]);
+  }, [freeRental, useStoredPrices, useFactorsPricing, pricingMode, durationMonths, durationDays, pricingCategory, pricingData, defaultPricingCategory, durations, contractCurrency, exchangeRate, basePrices, municipalityFactors, categoryFactors, currentContract, billboardPriceOverrides]);
 
   // Supplier costs are frozen contract inputs. Only an explicit supplier pricing
   // action may replace them; customer pricing changes must never overwrite them.
@@ -1713,88 +1723,37 @@ export default function ContractEdit() {
   };
 
   // ✅ FIXED: Calculate installation_cost summary - show always when billboards are selected
-  const installationCostSummary = useMemo(() => {
-    // ✅ CHANGED: Show when there are selected billboards, regardless of cost
-    if (selected.length === 0) return null;
+  const handleFreeRentalChange = React.useCallback((checked: boolean) => {
+    setFreeRental(checked);
+    if (checked) {
+      setIncludePrintInPrice(false);
+      setIncludeInstallationInPrice(false);
+      setUseStoredPrices(false);
+    }
+    toast.success(checked ? 'تم تفعيل الإيجار المجاني' : 'تم إلغاء الإيجار المجاني');
+  }, []);
 
-    const totalInstallationCost = installationDetails.reduce((sum, detail) => sum + (detail.installationPrice || 0), 0);
-    
-    // Group by size and show unique prices without repetition
-    const groupedDetails = installationDetails.reduce((groups: any, detail) => {
-      const key = `${detail.size}`;
-      if (!groups[key]) {
-        groups[key] = {
-          size: detail.size,
-          pricePerUnit: detail.installationPrice || 0,
-          count: 0,
-          totalForSize: 0,
-          hasPrice: detail.installationPrice !== null && detail.installationPrice > 0
-        };
-      }
-      groups[key].count += 1;
-      groups[key].totalForSize += (detail.installationPrice || 0);
-      return groups;
-    }, {});
-    
-    return {
-      totalInstallationCost,
-      groupedSizes: Object.values(groupedDetails),
-      hasAnyInstallationCost: totalInstallationCost > 0
-    };
-  }, [selected.length, installationDetails]);
+  const handleInstallPricingModeChange = React.useCallback((mode: 'fixed' | 'meter') => {
+    setInstallPricingMode(mode);
+    if (mode === 'meter' && (!installPricePerMeter || installPricePerMeter <= 0)) {
+      setInstallPricePerMeter(defaultInstallRatePerMeter || 15);
+    }
+  }, [installPricePerMeter, defaultInstallRatePerMeter]);
 
-  // ✅ NEW: Calculate print cost summary with grouped sizes and faces
-  const printCostSummary = useMemo(() => {
-    if (!printCostEnabled || !printPricePerMeter || printPricePerMeter <= 0 || selected.length === 0) return null;
-
-    const selectedBillboards = billboards.filter(b => selected.includes(String((b as any).ID)));
-    // تكلفة الطباعة لكل لوحة موحّدة حسب المقاس والأوجه دون ترحيل فروق تقريب بين اللوحات المتماثلة
-    const roundedCosts = uniformPrintCosts(selectedBillboards.map((b) => {
-      const dims = getBillboardDimensions(b, sizeDimensions);
-      const f = Number((b as any).faces || (b as any).Faces || (b as any).faces_count || (b as any).Faces_Count || 1);
-      return dims.area > 0 ? dims.area * f * printPricePerMeter : 0;
-    }));
-    const roundedCostById = new Map(selectedBillboards.map((b, i) => [String((b as any).ID), roundedCosts[i]]));
-
-    // Group by size and faces to avoid repetition
-    const groupedDetails = selectedBillboards.reduce((groups: any, billboard) => {
-      const size = (billboard.size || (billboard as any).Size || '') as string;
-      const faces = Number((billboard as any).faces || (billboard as any).Faces || (billboard as any).faces_count || (billboard as any).Faces_Count || 1);
-      const dims = getBillboardDimensions(billboard, sizeDimensions);
-      if (dims.area <= 0) return groups;
-
-      const area = dims.area; // single face area
-      const key = `${size}_${faces}faces`;
-      
-      if (!groups[key]) {
-        groups[key] = {
-          size,
-          faces,
-          area,
-          count: 0,
-          totalArea: 0,
-          costPerUnit: area * faces * printPricePerMeter,
-          totalCost: 0
-        };
-      }
-      
-      groups[key].count += 1;
-      groups[key].totalArea += area * faces;
-      groups[key].totalCost += roundedCostById.get(String((billboard as any).ID)) || 0;
-      
-      return groups;
-    }, {});
-
-    const totalPrintCost = Object.values(groupedDetails).reduce((sum: number, group: any) => sum + group.totalCost, 0);
-    
-    return {
-      totalPrintCost,
-      groupedDetails: Object.values(groupedDetails)
-    };
-  }, [billboards, selected, printCostEnabled, printPricePerMeter, sizeDimensions]);
-
-  // Convenience alias (used across calculations + saving)
-  const printCostTotal = useMemo(() => Number(printCostSummary?.totalPrintCost || 0), [printCostSummary]);
+  const effectiveInstallationDetails = useMemo(() => {
+    if (installPricingMode !== 'meter') return installationDetails;
+    return installationDetails.map((detail) => {
+      const bb = billboards.find((b) => String((b as any).ID) === detail.billboardId);
+      if (!bb) return detail;
+      const dims = getBillboardDimensions(bb, sizeDimensions);
+      const faces = Number((bb as any).Faces_Count || (bb as any).faces_count || (bb as any).faces || detail.faces || 1);
+      const meterCost = calculatePerMeterInstallationCost(dims.area, faces, installPricePerMeter);
+      return {
+        ...detail,
+        installationPrice: meterCost,
+      };
+    });
+  }, [installPricingMode, installationDetails, billboards, sizeDimensions, installPricePerMeter]);
 
   // Calculations
   const cities = useMemo(() => Array.from(new Set(billboards.map(b => (b as any).city || (b as any).City))).filter(Boolean).sort() as string[], [billboards]);
@@ -1978,8 +1937,8 @@ export default function ContractEdit() {
 
   // Merged details (selected + paused) — passed only to children that need them
   const mergedInstallationDetails = useMemo(
-    () => [...installationDetails, ...pausedInstallationDetails],
-    [installationDetails, pausedInstallationDetails]
+    () => [...effectiveInstallationDetails, ...pausedInstallationDetails],
+    [effectiveInstallationDetails, pausedInstallationDetails]
   );
 
   const mergedPrintCostDetails = useMemo(() => {
@@ -2007,9 +1966,10 @@ export default function ContractEdit() {
           try { return JSON.parse(currentContract?.single_face_billboards || '[]').map(String).includes(id); } catch { return false; }
         })());
         const sourceRate = Number(currentContract?.exchange_rate) || 1;
-        const installRaw = saved?.installationCost != null && (currentContract?.installation_enabled === true || currentContract?.installation_enabled === "true")
+        const useCalculatedInstall = installPricingMode === 'meter' || currentContract?.install_pricing_mode === 'meter';
+        const installRaw = !useCalculatedInstall && saved?.installationCost != null && (currentContract?.installation_enabled === true || currentContract?.installation_enabled === "true")
           ? Number(saved.installationCost) / sourceRate * (originalSingle ? 2 : 1)
-          : installationDetails.find((d) => d.billboardId === id)?.installationPrice || 0;
+          : effectiveInstallationDetails.find((d) => d.billboardId === id)?.installationPrice || 0;
         // الطباعة تُحسب دائماً من سعر المتر الحالي (المساحة × الأوجه × السعر)؛
         // التكلفة المحفوظة تُستخدم فقط إذا لم يكن هناك سعر متر (عقود قديمة).
         const hasPrintRate = Number(printPricePerMeter || 0) > 0;
@@ -2051,13 +2011,13 @@ export default function ContractEdit() {
     const roundedPrint = uniformPrintCosts(rows.map((r) => Number(r.printCost || 0)));
     return rows.map((r, i) => ({ ...r, printCost: roundedPrint[i] }));
 
-  }, [selected, billboards, installationDetails, mergedPrintCostDetails, calculateBillboardPrice,
+  }, [selected, billboards, effectiveInstallationDetails, installPricingMode, mergedPrintCostDetails, calculateBillboardPrice,
     singleFaceBillboards, replacementAllocationsMap, individualDiscounts, levelDiscounts, storedPriceMap,
     useStoredPrices, currentContract, exchangeRate, printPricePerMeter]);
 
-  const pricingOptions = { printCostEnabled, includePrintInPrice, installationEnabled, includeInstallationInPrice };
+  const pricingOptions = { printCostEnabled, includePrintInPrice, installationEnabled, includeInstallationInPrice, roundCleanWithoutDiscount: !freeRental, roundCleanServices: true };
   const pricingWithoutGeneralDiscount = useMemo(() => calculateAllBillboardPrices(selectedPricingInputs,
-    { totalDiscount: 0, ...pricingOptions }), [selectedPricingInputs, printCostEnabled, includePrintInPrice, installationEnabled, includeInstallationInPrice]);
+    { totalDiscount: 0, ...pricingOptions }), [selectedPricingInputs, printCostEnabled, includePrintInPrice, installationEnabled, includeInstallationInPrice, freeRental]);
   const activeDiscountBase = money(pricingWithoutGeneralDiscount.reduce((sum,row,index) =>
     sum + (selectedPricingInputs[index].isReplacement ? 0 : row.netRentalBeforeDiscount), 0));
   const combinedDiscountBase = money(activeDiscountBase + historicalDiscount);
@@ -2082,7 +2042,7 @@ export default function ContractEdit() {
     const results = calculateAllBillboardPrices(inputs, {totalDiscount: selectedDiscountShare, ...pricingOptions});
     return new Map(results.map(row => [row.billboardId,row]));
   }, [selectedPricingInputs, pricingWithoutGeneralDiscount, storedPriceMap, useStoredPrices, redistributeDiscount, selectedDiscountShare,
-    printCostEnabled, includePrintInPrice, installationEnabled, includeInstallationInPrice]);
+    printCostEnabled, includePrintInPrice, installationEnabled, includeInstallationInPrice, freeRental]);
 
   // ✅ Combined service totals (selected + paused) — derived from the unified pricing source.
   // Used so that print/installation costs of paused billboards are properly:
@@ -2107,6 +2067,81 @@ export default function ContractEdit() {
 
   const installationCostCombined = installationEnabled ? combinedServiceTotals.installRaw : 0;
   const printCostTotalCombined = printCostEnabled ? combinedServiceTotals.printRaw : 0;
+
+  const installationCostSummary = useMemo(() => {
+    if (selected.length === 0) return null;
+    let totalInstallationCost = 0;
+    const groupedDetails = effectiveInstallationDetails.reduce((groups: any, detail) => {
+      const unifiedRow = unifiedPricingByBillboard.get(detail.billboardId);
+      const cost = unifiedRow ? Number(unifiedRow.installationPrice || 0) : applyExchangeRate(detail.installationPrice || 0);
+      totalInstallationCost = money(totalInstallationCost + cost);
+      const key = `${detail.size}`;
+      if (!groups[key]) {
+        groups[key] = {
+          size: detail.size,
+          pricePerUnit: cost,
+          count: 0,
+          totalForSize: 0,
+          hasPrice: cost > 0
+        };
+      }
+      groups[key].count += 1;
+      groups[key].totalForSize = money(groups[key].totalForSize + cost);
+      return groups;
+    }, {});
+
+    return {
+      totalInstallationCost,
+      groupedSizes: Object.values(groupedDetails),
+      hasAnyInstallationCost: totalInstallationCost > 0
+    };
+  }, [selected.length, effectiveInstallationDetails, unifiedPricingByBillboard, exchangeRate]);
+
+  const printCostSummary = useMemo(() => {
+    if (!printCostEnabled || !printPricePerMeter || printPricePerMeter <= 0 || selected.length === 0) return null;
+
+    const selectedBillboards = billboards.filter(b => selected.includes(String((b as any).ID)));
+    const groupedDetails = selectedBillboards.reduce((groups: any, billboard) => {
+      const id = String((billboard as any).ID);
+      const size = (billboard.size || (billboard as any).Size || '') as string;
+      const unifiedRow = unifiedPricingByBillboard.get(id);
+      const origFaces = Number((billboard as any).faces || (billboard as any).Faces || (billboard as any).faces_count || (billboard as any).Faces_Count || 1);
+      const faces = (origFaces === 1 || singleFaceBillboards.has(id)) ? 1 : origFaces;
+      const dims = getBillboardDimensions(billboard, sizeDimensions);
+      if (dims.area <= 0) return groups;
+
+      const area = dims.area;
+      const cost = unifiedRow ? Number(unifiedRow.printCost || 0) : applyExchangeRate(area * faces * printPricePerMeter);
+      const key = `${size}_${faces}faces`;
+
+      if (!groups[key]) {
+        groups[key] = {
+          size,
+          faces,
+          area,
+          count: 0,
+          totalArea: 0,
+          costPerUnit: cost,
+          totalCost: 0
+        };
+      }
+
+      groups[key].count += 1;
+      groups[key].totalArea += area * faces;
+      groups[key].totalCost = money(groups[key].totalCost + cost);
+
+      return groups;
+    }, {});
+
+    const totalPrintCost = money(Object.values(groupedDetails).reduce((sum: number, group: any) => sum + group.totalCost, 0));
+
+    return {
+      totalPrintCost,
+      groupedDetails: Object.values(groupedDetails)
+    };
+  }, [billboards, selected, printCostEnabled, printPricePerMeter, sizeDimensions, unifiedPricingByBillboard, singleFaceBillboards, exchangeRate]);
+
+  const printCostTotal = useMemo(() => Number(printCostSummary?.totalPrintCost || 0), [printCostSummary]);
 
   // ✅ CORRECTED: Totals must respect "include installation/print in price" flags
   // AND include paused billboards' service costs so no money is lost on the contract.
@@ -3184,8 +3219,11 @@ export default function ContractEdit() {
         billboard_prices: JSON.stringify(withCompensation(selectedBillboardPricingSnapshot, compensationChoices, currentContract?.billboard_prices)),
 
         // ✅ Service costs
+        free_rental: freeRental,
         installation_cost: (installationEnabled ? installationCostCombined : 0) + Number(pausedTotals.installSum || 0),
         installation_enabled: installationEnabled,
+        install_pricing_mode: installPricingMode,
+        install_price_per_meter: installPricePerMeter,
         print_cost: printCostTotalCombined + Number(pausedTotals.printSum || 0),
         print_cost_enabled: String(printCostEnabled),
         print_price_per_meter: String(printPricePerMeter),
@@ -3400,7 +3438,7 @@ export default function ContractEdit() {
   const draftFingerprint = JSON.stringify({ redistributeDiscount, customerName, customerId, adType, selected, startDate, endDate,
     pricingMode, durationMonths, durationDays, pricingCategory, use30DayMonth, discountType, discountValue,
     billboardPriceOverrides, individualDiscounts, billboardCustomDates, installments, billboardDesigns,
-    printCostEnabled, printPricePerMeter, installationEnabled, includePrintInPrice, includeInstallationInPrice,
+    printCostEnabled, printPricePerMeter, installationEnabled, installPricingMode, installPricePerMeter, freeRental, includePrintInPrice, includeInstallationInPrice,
     contractCurrency, exchangeRate, operatingFeeRate, partnershipOperatingFeeRate, friendBillboardCosts, friendRentalIncludesInstallation, friendRentalIncludesPrint,
     singleFaceBillboards: Array.from(singleFaceBillboards), useStoredPrices, useFactorsPricing, levelDiscounts });
   useEffect(() => { if (contractHydrated && draftBaseline === null) setDraftBaseline(draftFingerprint); }, [contractHydrated, draftBaseline, draftFingerprint]);
@@ -4085,23 +4123,61 @@ export default function ContractEdit() {
                   setExchangeRate={setExchangeRate}
                   currencies={CURRENCIES}
                   currencySymbol={getCurrencySymbol(contractCurrency)}
+                  freeRental={freeRental}
+                  onFreeRentalChange={handleFreeRentalChange}
                 />
                 <div className="space-y-4">
                   <ServiceCostCard
                     icon={Wrench}
-                    title="التركيب"
-                    description="تكلفة تركيب اللوحات حسب المقاس"
+                    title={installationEnabled ? 'التركيب' : 'التركيب (مجاني)'}
+                    description={
+                      installationEnabled
+                        ? (installPricingMode === 'meter'
+                            ? `تكلفة تركيب اللوحات بالمتر (${installPricePerMeter} ${getCurrencySymbol(contractCurrency)}/م²)`
+                            : 'تكلفة تركيب اللوحات حسب المقاس')
+                        : 'التركيب مجاني في هذا العقد'
+                    }
                     enabled={installationEnabled}
-                    onToggle={(checked) => { setInstallationEnabled(checked); toast.success(checked ? 'تم تفعيل التركيب' : 'تم إلغاء التركيب'); }}
+                    onToggle={(checked) => { setInstallationEnabled(checked); toast.success(checked ? 'تم تفعيل التركيب' : 'تم تفعيل التركيب المجاني'); }}
                     rows={(installationCostSummary?.groupedSizes || []).map((sizeInfo: any) => ({
                       label: sizeInfo.size,
                       sub: `${sizeInfo.count} لوحة`,
-                      value: applyExchangeRate(sizeInfo.totalForSize),
+                      value: sizeInfo.totalForSize,
                     }))}
-                    total={applyExchangeRate(installationCostSummary?.totalInstallationCost || 0)}
+                    total={installationCostSummary?.totalInstallationCost || 0}
                     currencySymbol={getCurrencySymbol(contractCurrency)}
                     emptyText="لا توجد لوحات مختارة"
-                    disabledText="العقد بدون تكلفة تركيب"
+                    disabledText="التركيب مجاني — العقد بدون تكلفة تركيب"
+                    extra={installationEnabled ? (
+                      <div className="space-y-3 pt-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-muted-foreground">طريقة حساب التركيب</span>
+                          <Segmented
+                            options={[
+                              { value: 'fixed', label: 'سعر ثابت' },
+                              { value: 'meter', label: 'بالمتر' },
+                            ]}
+                            value={installPricingMode}
+                            onChange={(v) => handleInstallPricingModeChange(v as 'fixed' | 'meter')}
+                          />
+                        </div>
+                        {installPricingMode === 'meter' && (
+                          <div className="space-y-1.5">
+                            <Label className="text-xs font-medium text-muted-foreground">
+                              سعر متر التركيب ({getCurrencySymbol(contractCurrency)} / م²)
+                            </Label>
+                            <Input
+                              type="number"
+                              min={0}
+                              step="0.5"
+                              value={installPricePerMeter}
+                              onChange={(e) => setInstallPricePerMeter(Math.max(0, Number(e.target.value) || 0))}
+                              className="h-9 text-sm font-medium bg-background/80 border-border/60 rounded-xl"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    ) : undefined}
                   />
                   <ServiceCostCard
                     icon={FileText}
@@ -4123,7 +4199,7 @@ export default function ContractEdit() {
                       sub: `${detail.count} لوحة × ${detail.faces} وجه · ${Number(detail.area || 0).toFixed(1)} م²`,
                       value: Number(detail.totalCost || 0),
                     }))}
-                    total={applyExchangeRate(Number(printCostSummary?.totalPrintCost || 0))}
+                    total={Number(printCostSummary?.totalPrintCost || 0)}
                     currencySymbol={getCurrencySymbol(contractCurrency)}
                     emptyText={selected.length === 0 ? 'لا توجد لوحات مختارة' : 'أدخل سعر المتر لحساب التكلفة'}
                     disabledText="العقد بدون تكلفة طباعة"
@@ -4287,7 +4363,7 @@ export default function ContractEdit() {
         <ContractPDFDialog
           open={pdfOpen}
           onOpenChange={setPdfOpen}
-          contract={versionPrintDocument || currentContract}
+          contract={versionPrintDocument || (currentContract ? { ...currentContract, free_rental: freeRental, 'Total Rent': freeRental ? 0 : currentContract['Total Rent'] } : currentContract)}
         />
 
         <SmartBillboardConfirmDialog

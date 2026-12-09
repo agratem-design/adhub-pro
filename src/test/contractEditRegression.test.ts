@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { allocateMoney, parsePriceSnapshot, storedRental, uniformPrintCosts, validateContractInstallments } from '@/utils/contractEditMoney';
+import { allocateMoney, calculatePerMeterInstallationCost, parsePriceSnapshot, storedRental, uniformPrintCosts, validateContractInstallments } from '@/utils/contractEditMoney';
 import { calculateRemainingBillboardValue } from '@/utils/contractBillboardCalculations';
 import { calculateAllBillboardPrices } from '@/utils/contractBillboardPricing';
 
@@ -149,4 +149,78 @@ it('keeps identical print cost across same-size billboards without uneven 100-st
   expect(societResult[0]).toBe(138.6);
   expect(result.slice(25, 28)).toEqual([720, 720, 720]);
   expect(result[28]).toBe(360);
+});
+
+it('calculates per-meter installation cost rounded to clean numbers and supports free rental with paid or free installation', () => {
+  const meterInstall = calculatePerMeterInstallationCost(12, 2, 15);
+  expect(meterInstall).toBe(350);
+  expect(calculatePerMeterInstallationCost(10.5, 2, 20)).toBe(400);
+  expect(calculatePerMeterInstallationCost(2, 2, 20)).toBe(80);
+  expect(calculatePerMeterInstallationCost(0, 2, 15)).toBe(0);
+  expect(calculatePerMeterInstallationCost(12, 2, -5)).toBe(0);
+
+  const freeRentalPaidInstall = calculateAllBillboardPrices(
+    [{ billboardId: 'b1', baseRentalPrice: 0, printCost: 0, installationPrice: meterInstall, isSingleFace: false }],
+    { totalDiscount: 0, printCostEnabled: false, includePrintInPrice: false, installationEnabled: true, includeInstallationInPrice: false }
+  );
+  expect(freeRentalPaidInstall[0].netRentalAfterDiscount).toBe(0);
+  expect(freeRentalPaidInstall[0].extraInstallCost).toBe(350);
+  expect(freeRentalPaidInstall[0].totalForBoard).toBe(350);
+
+  const freeRentalFreeInstall = calculateAllBillboardPrices(
+    [{ billboardId: 'b1', baseRentalPrice: 0, printCost: 0, installationPrice: meterInstall, isSingleFace: false }],
+    { totalDiscount: 0, printCostEnabled: false, includePrintInPrice: false, installationEnabled: false, includeInstallationInPrice: false }
+  );
+  expect(freeRentalFreeInstall[0].extraInstallCost).toBe(0);
+  expect(freeRentalFreeInstall[0].totalForBoard).toBe(0);
+});
+
+it('rounds billboard totals to clean numbers when no discount is applied and roundCleanWithoutDiscount is enabled', () => {
+  const rows = calculateAllBillboardPrices(
+    [
+      { billboardId: 'tr-0737', baseRentalPrice: 1500, printCost: 720, installationPrice: 160, isSingleFace: true },
+      { billboardId: 'tr-0761', baseRentalPrice: 1500, printCost: 720, installationPrice: 160, isSingleFace: false },
+    ],
+    {
+      totalDiscount: 0,
+      printCostEnabled: true,
+      includePrintInPrice: false,
+      installationEnabled: true,
+      includeInstallationInPrice: true,
+      roundCleanWithoutDiscount: true,
+    }
+  );
+
+  expect(rows[0].extraPrintCost).toBe(360);
+  expect(rows[0].totalForBoard).toBe(1900);
+  expect(rows[1].extraPrintCost).toBe(720);
+  expect(rows[1].totalForBoard).toBe(2200);
+});
+
+it('keeps installation and print costs rounded to clean numbers uniformly when roundCleanServices is enabled', () => {
+  const rows = calculateAllBillboardPrices(
+    [
+      { billboardId: 's1', baseRentalPrice: 1000, printCost: 138.6, installationPrice: 50, isSingleFace: true },
+      { billboardId: 's2', baseRentalPrice: 1000, printCost: 138.6, installationPrice: 50, isSingleFace: true },
+      { billboardId: 'b1', baseRentalPrice: 1500, printCost: 720, installationPrice: 420, isSingleFace: false },
+    ],
+    {
+      totalDiscount: 0,
+      printCostEnabled: true,
+      includePrintInPrice: false,
+      installationEnabled: true,
+      includeInstallationInPrice: false,
+      roundCleanWithoutDiscount: true,
+      roundCleanServices: true,
+    }
+  );
+
+  // Halved 50 -> 25 rounds cleanly to 30; halved 138.6 -> 69.3 rounds cleanly to 70 (identical for s1 and s2)
+  expect(rows[0].installationPrice).toBe(30);
+  expect(rows[1].installationPrice).toBe(30);
+  expect(rows[0].printCost).toBe(70);
+  expect(rows[1].printCost).toBe(70);
+  // 2-face 720 -> 700, 420 -> 400
+  expect(rows[2].printCost).toBe(700);
+  expect(rows[2].installationPrice).toBe(400);
 });

@@ -42,7 +42,7 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function matchesFriendRentalTarget(note: string, rental: any): boolean {
+export function matchesFriendRentalTarget(note: string, rental: any): boolean {
   const target = note.includes('مقايضة من إيجار لوحة:')
     ? note.split('مقايضة من إيجار لوحة:')[1].trim()
     : note.trim();
@@ -69,6 +69,17 @@ function matchesFriendRentalTarget(note: string, rental: any): boolean {
   }
 
   return false;
+}
+
+/**
+ * مرجع فاتورة أمر العمل كما يظهر في سطر المستحق نفسه (مثل «فاتورة إعادة تركيب #224 — عقد #1200»)
+ * لتوحيد التسمية بين سطر الفاتورة وسطر الدفعة التي سددتها.
+ */
+function compositeInvoiceRef(entries: Array<{ id: string; description: string; contractNumber?: number | string | null }>, taskId: unknown): string {
+  if (!taskId) return '';
+  const charge = entries.find((e) => e.id === `composite-task-${String(taskId)}`);
+  if (!charge) return '';
+  return charge.contractNumber ? `${charge.description} — عقد #${charge.contractNumber}` : charge.description;
 }
 
 /**
@@ -734,7 +745,8 @@ export function buildCanonicalCustomerLedger(
       if (payment.composite_task_id) {
         const task = compositeTasks.find(t => t.id === payment.composite_task_id);
         const contract = task?.contract_id ? contractsMap.get(Number(task.contract_id)) : undefined;
-        targetRef = compositeTaskLabel(task || { id: payment.composite_task_id }, contract?.['Ad Type']);
+        targetRef = compositeInvoiceRef(rawEntries, payment.composite_task_id)
+          || compositeTaskLabel(task || { id: payment.composite_task_id }, contract?.['Ad Type']);
       } else if (payContractNum) {
         const linkedContract = contractsMap.get(payContractNum) || contractsMap.get(Number(payContractNum));
         const cAdType = linkedContract
@@ -1201,7 +1213,8 @@ export function buildCanonicalCustomerLedger(
               .map((g) => {
                 if (g.metadata?.payment?.composite_task_id) {
                   const task = compositeTasks.find(t => t.id === g.metadata.payment.composite_task_id);
-                  return compositeTaskLabel(task || { id: g.metadata.payment.composite_task_id });
+                  return compositeInvoiceRef(rawEntries, g.metadata.payment.composite_task_id)
+                    || compositeTaskLabel(task || { id: g.metadata.payment.composite_task_id });
                 }
                 if (!g.contractNumber) return null;
                 const cNum = Number(g.contractNumber);

@@ -1,4 +1,6 @@
-import { allocateMoney, money } from './contractEditMoney';
+import { allocateMoney, money, roundToClean } from './contractEditMoney';
+
+export { roundToClean };
 
 /**
  * Unified billboard pricing logic — Single Source of Truth
@@ -27,6 +29,8 @@ export interface BillboardPricingInput {
 export interface BillboardPricingOptions {
   totalDiscount: number;
   roundingMode?: 'clean' | 'proportional';
+  roundCleanWithoutDiscount?: boolean;
+  roundCleanServices?: boolean;
   printCostEnabled: boolean;
   includePrintInPrice: boolean;
   installationEnabled: boolean;
@@ -53,16 +57,8 @@ export interface BillboardPricingResult {
 }
 
 /**
- * Smart rounding to "clean" numbers — matches the card display logic exactly.
- * New logic: >5000 → nearest 500, >1000 → nearest 100, >100 → nearest 50, else → nearest 10
+ * Smart rounding to "clean" numbers — re-exported from contractEditMoney.
  */
-export function roundToClean(value: number): number {
-  if (value <= 0) return 0;
-  if (value > 5000) return Math.round(value / 500) * 500;
-  if (value > 1000) return Math.round(value / 100) * 100;
-  if (value > 100) return Math.round(value / 50) * 50;
-  return Math.round(value / 10) * 10;
-}
 
 /**
  * Calculate pricing for all billboards at once, with proper discount distribution
@@ -74,8 +70,10 @@ export function calculateAllBillboardPrices(
 ): BillboardPricingResult[] {
   const nonnegative = (value: number) => money(Number.isFinite(value) ? Math.max(0, value) : 0);
   const rows = inputs.map(input => {
-    const installationPrice = options.installationEnabled ? nonnegative(input.installationPrice / (input.isSingleFace ? 2 : 1)) : 0;
-    const printCost = options.printCostEnabled ? nonnegative(input.printCost / (input.isSingleFace ? 2 : 1)) : 0;
+    const rawInstall = options.installationEnabled ? nonnegative(input.installationPrice / (input.isSingleFace ? 2 : 1)) : 0;
+    const installationPrice = options.roundCleanServices ? roundToClean(rawInstall) : rawInstall;
+    const rawPrint = options.printCostEnabled ? nonnegative(input.printCost / (input.isSingleFace ? 2 : 1)) : 0;
+    const printCost = options.roundCleanServices ? roundToClean(rawPrint) : rawPrint;
     const includedPrintCost = options.includePrintInPrice ? printCost : 0;
     const includedInstallCost = options.includeInstallationInPrice ? installationPrice : 0;
     const baseRentalPrice = nonnegative(input.isReplacement ? input.replacementAllocation ?? input.baseRentalPrice : input.baseRentalPrice);
@@ -143,10 +141,26 @@ export function calculateAllBillboardPrices(
   const discounts = new Map(eligible.map((row,index) => [row.billboardId,shares[index]]));
   return rows.map(({input,...row}) => {
     const discountPerBillboard = discounts.get(row.billboardId) ?? 0;
+    const rawTotal = money(row.baseRentalPrice - row.individualDiscountAmt - discountPerBillboard + row.extraPrintCost + row.extraInstallCost);
+    const shouldRoundCleanNoDiscount = Boolean(
+      options.roundCleanWithoutDiscount
+      && discount === 0
+      && options.roundingMode !== 'proportional'
+      && !input.isReplacement
+      && row.baseRentalPrice > 0
+      && row.individualDiscountAmt === 0
+    );
+    const totalForBoard = shouldRoundCleanNoDiscount ? roundToClean(rawTotal) : rawTotal;
+    const cleanDelta = money(totalForBoard - rawTotal);
+    const netRentalAfterDiscount = shouldRoundCleanNoDiscount
+      ? nonnegative(totalForBoard - row.includedPrintCost - row.includedInstallCost - row.extraPrintCost - row.extraInstallCost)
+      : nonnegative(row.netRentalBeforeDiscount - discountPerBillboard);
     return { ...row, discountPerBillboard,
-      roundingAdjustment: money(discountPerBillboard - (input.isReplacement || capacity === 0 ? 0 : discount * row.netRentalBeforeDiscount / capacity)),
+      roundingAdjustment: shouldRoundCleanNoDiscount
+        ? 0
+        : money(discountPerBillboard - (input.isReplacement || capacity === 0 ? 0 : discount * row.netRentalBeforeDiscount / capacity)),
       rawDiscountPerBillboard: input.isReplacement || capacity === 0 ? 0 : discount * row.netRentalBeforeDiscount / capacity,
-      netRentalAfterDiscount: nonnegative(row.netRentalBeforeDiscount - discountPerBillboard),
-      totalForBoard: money(row.baseRentalPrice - row.individualDiscountAmt - discountPerBillboard + row.extraPrintCost + row.extraInstallCost) };
+      netRentalAfterDiscount,
+      totalForBoard };
   });
 }

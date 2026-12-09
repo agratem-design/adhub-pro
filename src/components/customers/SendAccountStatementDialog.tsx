@@ -1017,9 +1017,9 @@ export function SendAccountStatementDialog({
                   <td>${transaction.date ? new Date(transaction.date).toLocaleDateString('ar-LY') : '—'}</td>
                   <td style="text-align: right; padding-right: 8px;">${transaction.description}</td>
                   <td>${transaction.reference}</td>
-                  <td class="debit">${transaction.debit > 0 ? `${currency.symbol} ${formatArabicNumber(transaction.debit)}` : '—'}</td>
-                  <td class="credit">${transaction.credit > 0 ? `${currency.symbol} ${formatArabicNumber(transaction.credit)}` : '—'}</td>
-                  <td class="balance">${currency.symbol} ${formatArabicNumber(transaction.balance)}</td>
+                  <td class="debit">${transaction.debit > 0 ? `${formatArabicNumber(transaction.debit)} ${currency.symbol}` : '—'}</td>
+                  <td class="credit">${transaction.credit > 0 ? `${formatArabicNumber(transaction.credit)} ${currency.symbol}` : '—'}</td>
+                  <td class="balance">${formatArabicNumber(transaction.balance)} ${currency.symbol}</td>
                   <td style="text-align: right; padding-right: 8px;">${transaction.notes}</td>
                 </tr>
               `).join('')}
@@ -1029,15 +1029,15 @@ export function SendAccountStatementDialog({
           <div class="summary-section">
             <div class="summary-row total-debits">
               <span>إجمالي المدين:</span>
-              <span>${currency.symbol} ${formatArabicNumber(totalDebits)}</span>
+              <span>${formatArabicNumber(totalDebits)} ${currency.symbol}</span>
             </div>
             <div class="summary-row total-credits">
               <span>إجمالي الدائن:</span>
-              <span>- ${currency.symbol} ${formatArabicNumber(totalCredits)}</span>
+              <span>- ${formatArabicNumber(totalCredits)} ${currency.symbol}</span>
             </div>
             <div class="summary-row balance" style="background: ${balance > 0 ? '#000' : '#065f46'};">
               <span>الرصيد النهائي:</span>
-              <span>${currency.symbol} ${formatArabicNumber(Math.abs(balance))}${balance < 0 ? ' (رصيد دائن)' : balance === 0 ? ' (مسدد بالكامل)' : ''}</span>
+              <span>${formatArabicNumber(Math.abs(balance))} ${currency.symbol}${balance < 0 ? ' (رصيد دائن)' : balance === 0 ? ' (مسدد بالكامل)' : ''}</span>
             </div>
           </div>
 

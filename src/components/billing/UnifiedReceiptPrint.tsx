@@ -313,16 +313,16 @@ export function buildUnifiedReceiptPrintOptions(
           contract.entityType === 'general_credit' || contract.contractNumber.includes('فائض') || contract.total === null || contract.total === undefined || contract.total === ''
             ? '—'
             : typeof contract.total === 'number'
-              ? `${currency.symbol} ${formatArabicNumber(contract.total)}`
+              ? `${formatArabicNumber(contract.total)} ${currency.symbol}`
               : String(contract.total),
         amount: typeof contract.amount === 'number'
-          ? `${currency.symbol} ${formatArabicNumber(contract.amount)}`
+          ? `${formatArabicNumber(contract.amount)} ${currency.symbol}`
           : '—',
         remaining:
           contract.entityType === 'general_credit' || contract.contractNumber.includes('فائض') || contract.remaining === null || contract.remaining === undefined || contract.remaining === ''
             ? '—'
             : typeof contract.remaining === 'number'
-              ? `${currency.symbol} ${formatArabicNumber(contract.remaining)}`
+              ? `${formatArabicNumber(contract.remaining)} ${currency.symbol}`
               : String(contract.remaining),
       };
     });
@@ -344,7 +344,7 @@ export function buildUnifiedReceiptPrintOptions(
   const totals: PrintTotalsItem[] = [
     {
       label: 'المبلغ المستلم',
-      value: `${currency.symbol} ${formatArabicNumber(payment.amount)}`,
+      value: `${formatArabicNumber(payment.amount)} ${currency.symbol}`,
       bold: true,
       highlight: true,
     }
@@ -354,7 +354,7 @@ export function buildUnifiedReceiptPrintOptions(
   if (balanceInfo && balanceInfo.totalPaid > 0) {
     totals.push({
       label: 'إجمالي المسدد',
-      value: `${currency.symbol} ${formatArabicNumber(balanceInfo.totalPaid)}`,
+      value: `${formatArabicNumber(balanceInfo.totalPaid)} ${currency.symbol}`,
       bold: false,
     });
   }
@@ -369,7 +369,7 @@ export function buildUnifiedReceiptPrintOptions(
     
     totals.push({
       label: balanceLabel,
-      value: `${currency.symbol} ${formatArabicNumber(Math.abs(normalizedRemainingBalance))}`,
+      value: `${formatArabicNumber(Math.abs(normalizedRemainingBalance))} ${currency.symbol}`,
       bold: true,
       highlight: normalizedRemainingBalance <= 0,
     });

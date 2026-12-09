@@ -1,5 +1,6 @@
 import { supabase } from '@/integrations/supabase/client';
 import { round2 } from './customerAccount';
+import { matchesFriendRentalTarget } from '@/lib/canonicalCustomerLedger';
 
 /** عمليات دفعات الزبون. كل عملية تفحص الأخطاء وتوقف عند أول فشل بدل الاستمرار بصمت. */
 
@@ -216,4 +217,108 @@ export async function addBulkContractPayment(input: NewPaymentInput & { contract
     };
   }).filter(r => r.amount > 0);
   check(await supabase.from('customer_payments').insert(rows), 'حفظ الدفعات');
+}
+
+/** هل الدفعة مقايضة (بالطريقة أو بالملاحظة)؟ الدفعات القديمة قد تكون بلا طريقة مسجّلة */
+const looksBarter = (p: any) => {
+  const m = String(p?.method || '').trim();
+  const n = String(p?.notes || '');
+  return m === 'مقايضة' || ((!m || m === 'مقايضة') && n.includes('مقايضة')) || n.includes('مقايضة من إيجار');
+};
+
+/**
+ * دفعات المقايضة المرتبطة بعقد إيجار شركة صديقة (بنفس قاعدة المطابقة في الدفتر الموحّد).
+ * تُرجع كل أسطر الدفعة الموزعة كاملة (حتى غير المقايضة منها) لأن الحذف يتم على مستوى الدفعة كلها.
+ */
+export async function findFriendRentalBarterPayments(customerId: string, rentals: Array<Record<string, any>>) {
+  const r = await supabase.from('customer_payments').select('*')
+    .eq('customer_id', customerId).ilike('notes', '%مقايضة%');
+  check(r, 'قراءة دفعات المقايضة');
+  const matched = ((r.data || []) as any[])
+    .filter(looksBarter)
+    .filter((p) => rentals.some((rt) => matchesFriendRentalTarget(String(p.notes || ''), rt)));
+  const groupIds = [...new Set(matched.map((p) => p.distributed_payment_id).filter(Boolean))] as string[];
+  let groupRows: any[] = [];
+  if (groupIds.length) {
+    const g = await supabase.from('customer_payments').select('*').in('distributed_payment_id', groupIds);
+    check(g, 'قراءة الدفعات الموزعة');
+    groupRows = (g.data || []) as any[];
+  }
+  const byId = new Map<string, any>();
+  [...matched, ...groupRows].forEach((p) => byId.set(p.id, p));
+  return [...byId.values()].sort((a, b) =>
+    String(a.paid_at).localeCompare(String(b.paid_at)) || String(a.distributed_payment_id || a.id).localeCompare(String(b.distributed_payment_id || b.id)));
+}
+
+/**
+ * التراجع عن استخدام عقد إيجار صديق كدفعة مقايضة:
+ * 1. تُحفظ نسخة كاملة من أسطر الدفعات وأسطر الإيجار في system_settings (أرشيف قابل للاسترجاع).
+ * 2. تُحذف الدفعات المرتبطة (الموزعة كاملة عبر deleteDistributedPayment، والمفردة عبر deletePayment)
+ *    مع عكس أثرها على الفواتير والمهام.
+ * 3. يُنقص used_as_payment لكل عقد صديق آخر كانت الدفعة المحذوفة تستهلكه، ويُصفَّر للعقد المختار.
+ */
+export async function releaseFriendRentalUsage(input: {
+  customerId: string;
+  contractNumber: number;
+  rentals: Array<{ id: string; used_as_payment?: number | null } & Record<string, any>>;
+  /** كل إيجارات الزبون الصديقة: لإرجاع ما استهلكته الدفعة المحذوفة من عقود أخرى */
+  allRentals?: Array<{ id: string; used_as_payment?: number | null } & Record<string, any>>;
+}) {
+  const payments = await findFriendRentalBarterPayments(input.customerId, input.rentals);
+  const allRentals = input.allRentals?.length ? input.allRentals : input.rentals;
+  const stamp = new Date().toISOString();
+  check(await supabase.from('system_settings').insert({
+    setting_key: `friend_rental_release:${input.contractNumber}:${stamp}`,
+    setting_value: JSON.stringify({
+      contractNumber: input.contractNumber,
+      at: stamp,
+      action: 'delete_payments',
+      payments,
+      rentals: allRentals.map((r) => ({ id: r.id, contract_number: r.contract_number ?? null, used_as_payment: r.used_as_payment ?? null })),
+    }),
+    setting_type: 'json',
+    category: 'archive',
+    description: `أرشيف التراجع عن استخدام عقد الشركة الصديقة #${input.contractNumber} كمقايضة (الدفعات المحذوفة كاملة)`,
+  }), 'حفظ نسخة الأرشيف');
+
+  // ما تستهلكه الدفعات المحذوفة من كل إيجار (للعقود الأخرى غير المختار)
+  const usedLeft = new Map(allRentals.map((r) => [r.id, Math.max(0, Number(r.used_as_payment) || 0)]));
+  const release = new Map<string, number>();
+  payments.filter(looksBarter).forEach((p) => {
+    let left = Number(p.amount) || 0;
+    allRentals.filter((rt) => matchesFriendRentalTarget(String(p.notes || ''), rt)).forEach((rt) => {
+      if (left <= 0) return;
+      const take = Math.min(usedLeft.get(rt.id) || 0, left);
+      if (take <= 0) return;
+      usedLeft.set(rt.id, round2((usedLeft.get(rt.id) || 0) - take));
+      release.set(rt.id, round2((release.get(rt.id) || 0) + take));
+      left -= take;
+    });
+  });
+
+  const groups = [...new Set(payments.map((p) => p.distributed_payment_id).filter(Boolean))] as string[];
+  for (const gid of groups) await deleteDistributedPayment(gid, null);
+  for (const p of payments.filter((x) => !x.distributed_payment_id)) await deletePayment(p.id, null);
+
+  // تحقّق فعلي: صلاحيات RLS قد ترفض الحذف بصمت (بلا خطأ وبصفر صفوف) فيبقى الدفتر غير متسق.
+  // لا نحرّر العقد إلا بعد التأكد من اختفاء الدفعات.
+  if (payments.length) {
+    const left = await supabase.from('customer_payments').select('id').in('id', payments.map((p) => p.id));
+    check(left, 'التحقق من الحذف');
+    if ((left.data || []).length) {
+      throw new Error(`لم تُحذف ${(left.data || []).length} من ${payments.length} سطر دفعة (رفضت قاعدة البيانات الحذف) — لم يُحرَّر العقد. النسخة محفوظة في الأرشيف.`);
+    }
+  }
+
+  const targetIds = new Set(input.rentals.map((r) => r.id));
+  for (const r of allRentals) {
+    const before = Math.max(0, Number(r.used_as_payment) || 0);
+    const after = targetIds.has(r.id) ? 0 : round2(Math.max(0, before - (release.get(r.id) || 0)));
+    if (Math.abs(after - before) > 0.001) {
+      const u = await supabase.from('friend_billboard_rentals').update({ used_as_payment: after }).eq('id', r.id).select('id');
+      check(u, 'تحديث استخدام الإيجار');
+      if (!(u.data || []).length) throw new Error(`رفضت قاعدة البيانات تحديث استخدام إيجار عقد #${r.contract_number ?? ''} — الدفعات حُذفت، أعد المحاولة لتحرير العقد`);
+    }
+  }
+  return { paymentsDeleted: payments.length, groupsDeleted: groups.length };
 }

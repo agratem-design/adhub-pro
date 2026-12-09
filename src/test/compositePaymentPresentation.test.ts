@@ -33,12 +33,12 @@ describe('composite task payment presentation and receipt grouping', () => {
     expect(rows[0].description).toBe('دفعة من العميل');
     expect(rows[0].subtitle).not.toContain('re72ce70');
     expect(rows[0].subtitle).not.toContain('ref84e4c');
-    expect(rows[0].subtitle).toContain('إعادة تركيب رقم 1');
+    expect(rows[0].subtitle).toContain('فاتورة إعادة تركيب #'); // نفس تسمية سطر الفاتورة
     expect(rows[0].subtitle).toContain('عقد #1158');
 
     expect(rows[1].description).toBe('دفعة من العميل');
     expect(rows[1].subtitle).not.toContain('rea35738');
-    expect(rows[1].subtitle).toContain('أمر تركيب جديد');
+    expect(rows[1].subtitle).toContain('فاتورة تركيب #'); // نفس تسمية سطر الفاتورة
     expect(rows[1].subtitle).toContain('عقد #1263');
   });
 

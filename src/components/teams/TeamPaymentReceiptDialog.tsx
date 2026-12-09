@@ -306,7 +306,7 @@ export function buildTeamReceiptHTML(styles: Awaited<ReturnType<typeof getMerged
               <div class="amount-section">
                 <div class="amount-row">
                   <span>المبلغ المدفوع:</span>
-                  <span class="currency">د.ل ${formatArabicNumber(payment.amount || 0)}</span>
+                  <span class="currency">${formatArabicNumber(payment.amount || 0)} د.ل</span>
                 </div>
 
                 <div class="amount-words">

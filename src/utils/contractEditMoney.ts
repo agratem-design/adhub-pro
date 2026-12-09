@@ -6,6 +6,23 @@ export function uniformPrintCosts(values: number[]): number[] {
   return values.map(v => money(Math.max(0, Number(v || 0))));
 }
 
+/** Round a positive amount to clean numbers: >5000 -> 500, >1000 -> 100, >100 -> 50, else -> 10. */
+export function roundToClean(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  if (value > 5000) return Math.round(value / 500) * 500;
+  if (value > 1000) return Math.round(value / 100) * 100;
+  if (value > 100) return Math.round(value / 50) * 50;
+  return Math.round(value / 10) * 10;
+}
+
+/** Calculate installation cost per billboard when billed per square meter, rounded to clean numbers. */
+export function calculatePerMeterInstallationCost(area: number, faces: number, pricePerMeter: number): number {
+  const safeArea = Number.isFinite(area) ? Math.max(0, area) : 0;
+  const safeFaces = Number.isFinite(faces) ? Math.max(1, faces) : 1;
+  const safeRate = Number.isFinite(pricePerMeter) ? Math.max(0, pricePerMeter) : 0;
+  return roundToClean(money(safeArea * safeFaces * safeRate));
+}
+
 export type ContractPriceSnapshot = Record<string, unknown>;
 
 export function parsePriceSnapshot(raw: unknown): ContractPriceSnapshot[] {

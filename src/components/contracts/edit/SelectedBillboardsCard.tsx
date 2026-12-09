@@ -1708,13 +1708,13 @@ export function SelectedBillboardsCard({
                       )}
 
                       {(() => {
-                        const grossPrice = baseTotalForBoard + extraInstallCost + extraPrintCost;
                         const ownDiscount = Math.max(0, individualDiscountAmt - levelDiscountAmt);
                         const rows: { label: string; value: number }[] = [
                           ...(levelDiscountAmt > 0 ? [{ label: 'تخفيض المستوى', value: levelDiscountAmt }] : []),
                           ...(ownDiscount > 0 ? [{ label: 'خصم خاص باللوحة', value: ownDiscount }] : []),
                           ...(discountPerBillboard > 0 ? [{ label: 'نصيبها من خصم العقد', value: discountPerBillboard }] : []),
                         ];
+                        const grossPrice = rows.length === 0 ? totalForBoard : baseTotalForBoard + extraInstallCost + extraPrintCost;
                         const totalDiscount = rows.reduce((sum, r) => sum + r.value, 0);
                         return (
                           <div className="overflow-hidden rounded-lg border border-border text-xs">

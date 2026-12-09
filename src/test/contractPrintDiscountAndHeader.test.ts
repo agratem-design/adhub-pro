@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { DEFAULT_TABLE_SETTINGS, DEFAULT_TABLE_COLUMNS } from '../hooks/useContractTemplateSettings';
+import { DEFAULT_SECTION_SETTINGS, DEFAULT_TABLE_SETTINGS, DEFAULT_TABLE_COLUMNS } from '../hooks/useContractTemplateSettings';
 import { solidFillDataUri } from '../lib/contractTableRenderer';
+import { generateUnifiedPrintHTML, replaceVariables } from '../lib/unifiedContractPrint';
+import { vi } from 'vitest';
+
+vi.mock('@/utils/invoiceExtras', () => ({ fetchInvoiceExtras: async () => ({ bankAccounts: [], stampImageUrl: '' }) }));
 
 describe('Contract Print: Header White Styling & Discount Display', () => {
   it('should have white header background (#ffffff) and black text (#000000) by default', () => {
@@ -67,5 +71,89 @@ describe('Contract Print: Header White Styling & Discount Display', () => {
     }
 
     expect(rendered).toContain('8,500 (بعد خصم 1,500 دينار ليبي)');
+  });
+
+  it('clarifies free rental in contract term 5 when freeRental is true', () => {
+    const dbTerm5 = 'إجمالي تكلفة الإيجار لعدد ({billboardsCount}) لوحة إعلانية هو ({totalAmount}) {currency} {discount}، {inclusionText}. {payments} وإذا تأخر السداد عن 10 أيام يحق للطرف الأول إعادة تأجير المساحات.';
+    const rendered = replaceVariables(
+      dbTerm5,
+      {
+        contractNumber: '1345',
+        year: '2026',
+        startDate: '6 ديسمبر 2026',
+        endDate: '5 يناير 2027',
+        duration: 'شهر',
+        durationDays: 30,
+        customerName: 'أحمد الدوفاني',
+        adType: 'البطولة العربية للأندية',
+        billboardsCount: 29,
+        currencyName: 'دينار ليبي',
+      },
+      {
+        finalTotal: '8,600',
+        rentalCost: '0',
+        installationCost: '3,650',
+        duration: 'شهر',
+        durationDays: 30,
+        discount: '',
+        installationEnabled: true,
+        printCostEnabled: true,
+        freeRental: true,
+      },
+      { symbol: 'د.ل', writtenName: 'دينار ليبي' },
+      29,
+      'يتم السداد على دفعتين.'
+    );
+
+    expect(rendered).toContain('إجمالي التكلفة (الإيجار مجاني) لعدد (29) لوحة إعلانية هو (8,600) دينار ليبي');
+    expect(rendered).not.toContain('تكلفة الإيجار');
+    expect(rendered).toContain('شامل التركيب وشامل الطباعة');
+  });
+
+  it('renders free rental term 5 inside generateUnifiedPrintHTML', async () => {
+    const html = await generateUnifiedPrintHTML({
+      settings: DEFAULT_SECTION_SETTINGS,
+      contractData: {
+        contractNumber: '1345',
+        year: '2026',
+        startDate: '6 ديسمبر 2026',
+        endDate: '5 يناير 2027',
+        duration: 'شهر',
+        durationDays: 30,
+        customerName: 'أحمد الدوفاني',
+        adType: 'البطولة العربية للأندية',
+        billboardsCount: 29,
+        currencyName: 'دينار ليبي',
+      },
+      terms: [
+        {
+          id: 't5',
+          term_title: 'البند الخامس',
+          term_content: 'إجمالي تكلفة الإيجار لعدد ({billboardsCount}) لوحة إعلانية هو ({totalAmount}) {currency} {discount}، {inclusionText}. {payments}',
+          term_order: 5,
+          is_active: true,
+          font_size: 42,
+        },
+      ],
+      billboards: [],
+      templateBgUrl: 'data:image/png;base64,first',
+      tableBgUrl: 'data:image/png;base64,table',
+      currencyInfo: { symbol: 'د.ل', writtenName: 'دينار ليبي' },
+      contractDetails: {
+        finalTotal: '8,600',
+        rentalCost: '0',
+        installationCost: '3,650',
+        duration: 'شهر',
+        durationDays: 30,
+        discount: '',
+        installationEnabled: true,
+        printCostEnabled: true,
+        freeRental: true,
+      },
+      paymentsHtml: 'يتم السداد على دفعتين.',
+    });
+
+    expect(html).toContain('إجمالي التكلفة (الإيجار مجاني) لعدد (0) لوحة إعلانية هو (8,600) دينار ليبي');
+    expect(html).not.toContain('تكلفة الإيجار');
   });
 });
