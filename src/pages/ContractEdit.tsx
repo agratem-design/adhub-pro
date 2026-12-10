@@ -157,6 +157,8 @@ export default function ContractEdit() {
   const [billboardBaseline, setBillboardBaseline] = useState<{ ids: string[]; total: number } | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [redistributeDiscount, setRedistributeDiscount] = useState(false);
+  // أنصبة خصم العقد المثبتة يدوياً لكل لوحة؛ الباقي يُعاد توزيعه تلقائياً على بقية اللوحات
+  const [discountShareLocks, setDiscountShareLocks] = useState<Record<string, number>>({});
   const [draftBaseline, setDraftBaseline] = useState<string | null>(null);
   const [occupiedBillboardIds, setOccupiedBillboardIds] = useState<Map<number, string>>(new Map());
   const [saving, setSaving] = useState(false);
@@ -1254,6 +1256,7 @@ export default function ContractEdit() {
         setFriendRentalOperatingFeeEnabled(friendFeeEnabled);
         setFriendRentalOperatingFeeRate(friendFeeRate);
         setRedistributeDiscount(false);
+        setDiscountShareLocks({});
         setBillboardPriceOverrides({});
         setUserEditedRentCost(false);
         setContractHydrated(true);
@@ -2037,12 +2040,25 @@ export default function ContractEdit() {
         && sameMoney(saved.includedPrintCost ?? 0,row.includedPrintCost) && sameMoney(saved.includedInstallCost ?? 0,row.includedInstallCost)
         && sameMoney(saved.individualDiscountAmt ?? 0,row.individualDiscountAmt)
         && sameMoney(saved.finalPrice, money(row.totalForBoard - Number(saved.discountPerBillboard ?? 0)));
-      return {...input, savedDiscount: unchanged ? Number(saved.discountPerBillboard ?? 0) : undefined};
+      return {...input, savedDiscount: unchanged ? Number(saved.discountPerBillboard ?? 0) : undefined,
+        lockedDiscount: discountShareLocks[input.billboardId]};
     });
     const results = calculateAllBillboardPrices(inputs, {totalDiscount: selectedDiscountShare, ...pricingOptions});
     return new Map(results.map(row => [row.billboardId,row]));
   }, [selectedPricingInputs, pricingWithoutGeneralDiscount, storedPriceMap, useStoredPrices, redistributeDiscount, selectedDiscountShare,
-    printCostEnabled, includePrintInPrice, installationEnabled, includeInstallationInPrice, freeRental]);
+    printCostEnabled, includePrintInPrice, installationEnabled, includeInstallationInPrice, freeRental, discountShareLocks]);
+
+  // تعديل نصيب لوحة من خصم العقد: تُثبَّت قيمتها ويُعاد توزيع الباقي على اللوحات غير المثبتة.
+  // إن أصبحت كل اللوحات مثبتة تُفك بقية التثبيتات حتى يبقى إجمالي الخصم مغلقاً.
+  const handleUpdateDiscountShare = useCallback((billboardId: string, value: number | null) => {
+    setDiscountShareLocks(prev => {
+      const next = { ...prev };
+      if (value == null) { delete next[billboardId]; return next; }
+      next[billboardId] = value;
+      const eligibleIds = selectedPricingInputs.filter((i: any) => !i.isReplacement).map((i: any) => i.billboardId);
+      return eligibleIds.every((id: string) => id in next) ? { [billboardId]: value } : next;
+    });
+  }, [selectedPricingInputs]);
 
   // ✅ Combined service totals (selected + paused) — derived from the unified pricing source.
   // Used so that print/installation costs of paused billboards are properly:
@@ -3435,7 +3451,7 @@ export default function ContractEdit() {
     }
   };
 
-  const draftFingerprint = JSON.stringify({ redistributeDiscount, customerName, customerId, adType, selected, startDate, endDate,
+  const draftFingerprint = JSON.stringify({ redistributeDiscount, discountShareLocks, customerName, customerId, adType, selected, startDate, endDate,
     pricingMode, durationMonths, durationDays, pricingCategory, use30DayMonth, discountType, discountValue,
     billboardPriceOverrides, individualDiscounts, billboardCustomDates, installments, billboardDesigns,
     printCostEnabled, printPricePerMeter, installationEnabled, installPricingMode, installPricePerMeter, freeRental, includePrintInPrice, includeInstallationInPrice,
@@ -3832,6 +3848,9 @@ export default function ContractEdit() {
               installDatesByBillboard={installDatesByBillboard}
               individualDiscounts={individualDiscounts}
               onUpdateIndividualDiscount={handleUpdateIndividualDiscount}
+              contractDiscountTotal={selectedDiscountShare}
+              lockedDiscountShares={discountShareLocks}
+              onUpdateDiscountShare={handleUpdateDiscountShare}
               startDate={startDate}
               endDate={endDate}
               billboardCustomDates={billboardCustomDates}
@@ -3859,6 +3878,7 @@ export default function ContractEdit() {
                 key={`${contractNumber}-${reloadKey}`}
                 pricingData={pricingData}
                 pricingPeriod={{ mode: pricingMode, months: durationMonths, days: durationDays, exchangeRate }}
+                defaultCategory={pricingCategory}
                 friendBillboards={billboards
                   .filter(b => selected.includes(String((b as any).ID)) && (b as any).friend_company_id)
                   .map(b => ({
@@ -4294,6 +4314,7 @@ export default function ContractEdit() {
               discountDistributionPreserved={useStoredPrices && !redistributeDiscount}
               onRedistributeDiscount={() => {
                 setRedistributeDiscount(true);
+                setDiscountShareLocks({});
                 toast.success('تمت معاينة التوزيع الذكي بالقيم المقفلة. احفظ العقد لتثبيته.');
               }}
               finalTotal={finalTotal}

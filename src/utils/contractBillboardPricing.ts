@@ -20,6 +20,8 @@ export interface BillboardPricingInput {
   replacementAllocation?: number;
   /** Retain an unchanged saved allocation when every row and the total still match. */
   savedDiscount?: number;
+  /** نصيب ثابت يحدده المستخدم يدوياً من خصم العقد لهذه اللوحة؛ الباقي يُعاد توزيعه على البقية */
+  lockedDiscount?: number;
   individualDiscountValue?: number;
   individualDiscountType?: 'percent' | 'amount';
   /** تخفيض المستوى (نسبة من سعر إيجار اللوحة) — يُطبق على هذه اللوحة فقط ويُضاف لخصمها الفردي */
@@ -60,6 +62,84 @@ export interface BillboardPricingResult {
  * Smart rounding to "clean" numbers — re-exported from contractEditMoney.
  */
 
+type DistRow = { baseRentalPrice: number; individualDiscountAmt: number; extraPrintCost: number;
+  extraInstallCost: number; netRentalBeforeDiscount: number };
+
+const cleanStep = (cents: number) => {
+  const v = cents / 100;
+  return (v > 5000 ? 500 : v > 1000 ? 100 : v > 100 ? 50 : 10) * 100;
+};
+
+/**
+ * يوزّع الخصم (بالسنت) على اللوحات: اللوحات المتماثلة (نفس المستوى والمقاس = نفس السعر
+ * والسعة) تأخذ نفس قيمة الخصم دائماً، وتُقفل أسعارها على أرقام نظيفة. إذا تعذّر إغلاق
+ * الإجمالي بأرقام نظيفة، يوضع الفرق الصغير على لوحة واحدة فقط.
+ * الصفوف يجب أن تكون مرتبة ترتيباً ثابتاً (حسب المعرّف).
+ */
+function distributeGroupedCents(rows: DistRow[], totalCents: number, clean: boolean): number[] {
+  const out = new Array<number>(rows.length).fill(0);
+  if (rows.length === 0 || totalCents <= 0) return out;
+  if (!clean) return allocateMoney(totalCents / 100, rows.map(r => r.netRentalBeforeDiscount)).map(v => Math.round(v * 100));
+  const caps = rows.map(r => Math.round(r.netRentalBeforeDiscount * 100));
+  const capTotal = caps.reduce((s, c) => s + c, 0);
+  if (capTotal <= 0) return out;
+  const ceilings = rows.map(r => Math.round(money(r.baseRentalPrice - r.individualDiscountAmt + r.extraPrintCost + r.extraInstallCost) * 100));
+  const groupMap = new Map<string, number[]>();
+  rows.forEach((_, i) => {
+    const key = `${ceilings[i]}|${caps[i]}`;
+    if (!groupMap.has(key)) groupMap.set(key, []);
+    groupMap.get(key)!.push(i);
+  });
+  const groups = [...groupMap.values()].map(idx => {
+    const n = idx.length, ceiling = ceilings[idx[0]], cap = caps[idx[0]];
+    const idealFinal = ceiling - totalCents * cap / capTotal;
+    const step = cleanStep(idealFinal);
+    const final = Math.max(ceiling - cap, Math.floor(idealFinal / step) * step);
+    return { idx, n, ceiling, cap, idealFinal, step, d: Math.max(0, Math.min(cap, ceiling - final)) };
+  });
+  // excess > 0 يعني خصماً أكثر من المطلوب: نرفع أسعار مجموعات كاملة للرقم النظيف التالي
+  let excess = groups.reduce((s, g) => s + g.n * g.d, 0) - totalCents;
+  const nextIncrement = (g: typeof groups[number]) => {
+    const final = g.ceiling - g.d;
+    const next = (Math.floor(final / g.step) + 1) * g.step;
+    return next <= g.ceiling ? next - final : g.d;
+  };
+  const order = [...groups].sort((a, b) =>
+    (b.idealFinal - (b.ceiling - b.d)) / b.step - (a.idealFinal - (a.ceiling - a.d)) / a.step || a.idx[0] - b.idx[0]);
+  for (const g of order) {
+    const inc = nextIncrement(g);
+    if (inc > 0 && g.n * inc <= excess) { g.d -= inc; excess -= g.n * inc; }
+  }
+  // خطوة واحدة إضافية لمجموعة إن كانت تقرّب الإجمالي أكثر (يُسوّى الباقي على لوحة واحدة)
+  for (let guard = 0; excess > 0 && guard < groups.length; guard++) {
+    let best: typeof groups[number] | null = null, bestAbs = excess;
+    for (const g of groups) {
+      const inc = nextIncrement(g);
+      if (inc <= 0) continue;
+      const abs = Math.abs(excess - g.n * inc);
+      if (abs < bestAbs) { best = g; bestAbs = abs; }
+    }
+    if (!best) break;
+    const inc = nextIncrement(best);
+    best.d -= inc; excess -= best.n * inc;
+  }
+  groups.forEach(g => g.idx.forEach(i => { out[i] = g.d; }));
+  // تسوية الباقي على لوحة واحدة (الأعلى سعراً ممن يتسع لها)، وإلا تُوزَّع على أقل عدد ممكن
+  let residual = -excess; // موجب = نحتاج خصماً إضافياً
+  if (residual !== 0) {
+    const room = (i: number) => residual > 0 ? caps[i] - out[i] : out[i];
+    const byPrice = rows.map((_, i) => i).sort((a, b) => ceilings[b] - ceilings[a] || a - b);
+    const single = byPrice.find(i => room(i) >= Math.abs(residual));
+    if (single !== undefined) { out[single] += residual; residual = 0; }
+    for (const i of [...byPrice].sort((a, b) => room(b) - room(a) || a - b)) {
+      if (residual === 0) break;
+      const take = Math.min(room(i), Math.abs(residual)) * Math.sign(residual);
+      out[i] += take; residual -= take;
+    }
+  }
+  return out;
+}
+
 /**
  * Calculate pricing for all billboards at once, with proper discount distribution
  * and rounding that matches the UI cards exactly.
@@ -96,47 +176,36 @@ export function calculateAllBillboardPrices(
     a.billboardId < b.billboardId ? -1 : a.billboardId > b.billboardId ? 1 : 0);
   const capacity = money(eligible.reduce((sum,row) => sum + row.netRentalBeforeDiscount, 0));
   const discount = Math.min(capacity, nonnegative(options.totalDiscount));
-  const canKeepSaved = eligible.every(row => Number.isFinite(row.input.savedDiscount) &&
+  const isLocked = (row: typeof eligible[number]) => row.input.lockedDiscount != null && Number.isFinite(Number(row.input.lockedDiscount));
+  const hasLocks = eligible.some(isLocked);
+  const canKeepSaved = !hasLocks && eligible.every(row => Number.isFinite(row.input.savedDiscount) &&
     row.input.savedDiscount! >= 0 && row.input.savedDiscount! <= row.netRentalBeforeDiscount) &&
     money(eligible.reduce((sum,row) => sum + money(row.input.savedDiscount ?? 0), 0)) === discount;
-  const shares = canKeepSaved ? eligible.map(row => money(row.input.savedDiscount!))
-    : allocateMoney(discount, eligible.map(row => row.netRentalBeforeDiscount));
-  if (!canKeepSaved && discount > 0 && options.roundingMode !== 'proportional') {
-    const candidates = eligible.map((row,index) => {
-      const ceiling = Math.round(money(row.baseRentalPrice - row.individualDiscountAmt + row.extraPrintCost + row.extraInstallCost) * 100);
-      const floor = ceiling - Math.round(row.netRentalBeforeDiscount * 100);
-      const ideal = ceiling - Math.round(shares[index] * 100);
-      const value = ideal / 100;
-      const step = (value > 5000 ? 500 : value > 1000 ? 100 : value > 100 ? 50 : 10) * 100;
-      return { index, ceiling, floor, ideal, step, final: Math.max(floor, Math.floor(ideal / step) * step) };
+  let shares: number[];
+  if (canKeepSaved) {
+    shares = eligible.map(row => money(row.input.savedDiscount!));
+  } else {
+    // 1) خصم ثابت يدوي على لوحات بعينها، والباقي يُوزَّع على اللوحات غير المثبتة
+    const cents = new Array<number>(eligible.length).fill(0);
+    const T = Math.round(discount * 100);
+    let lockedSum = 0;
+    eligible.forEach((row, i) => {
+      if (!isLocked(row)) return;
+      const cap = Math.round(row.netRentalBeforeDiscount * 100);
+      const v = Math.max(0, Math.min(cap, Math.round(nonnegative(Number(row.input.lockedDiscount)) * 100), T - lockedSum));
+      cents[i] = v; lockedSum += v;
     });
-    const target = candidates.reduce((sum,row) => sum + row.ideal, 0);
-    let remaining = target - candidates.reduce((sum,row) => sum + row.final, 0);
-    // Largest fractional remainders get the next clean price first. No combination search.
-    const order = [...candidates].sort((a,b) =>
-      (b.ideal-b.final)/b.step - (a.ideal-a.final)/a.step || a.index-b.index);
-    for (const row of order) {
-      const next = (Math.floor(row.final / row.step) + 1) * row.step;
-      const increment = next-row.final;
-      if (next <= row.ceiling && increment <= remaining) { row.final=next; remaining-=increment; }
+    const freeIdx = eligible.map((row, i) => i).filter(i => !isLocked(eligible[i]));
+    const freeCents = distributeGroupedCents(
+      freeIdx.map(i => eligible[i]), T - lockedSum, options.roundingMode !== 'proportional');
+    freeIdx.forEach((i, k) => { cents[i] = freeCents[k]; });
+    // كل اللوحات مثبتة ولم يكتمل الإجمالي: يُكمَّل الفرق على اللوحات المثبتة حسب السعة
+    let rest = T - cents.reduce((s, v) => s + v, 0);
+    for (let i = 0; rest > 0 && i < eligible.length; i++) {
+      const room = Math.round(eligible[i].netRentalBeforeDiscount * 100) - cents[i];
+      const add = Math.min(room, rest); cents[i] += add; rest -= add;
     }
-    // If the exact total cannot be expressed using clean values, settle the residual
-    // on as few rows as possible, preferring the smallest deviation from the ideal.
-    while (remaining > 0) {
-      const available = candidates.filter(row => row.final < row.ceiling);
-      available.sort((a,b) => {
-        const fitsA = a.ceiling-a.final >= remaining ? 1 : 0;
-        const fitsB = b.ceiling-b.final >= remaining ? 1 : 0;
-        return fitsB-fitsA ||
-          Math.abs(a.final+Math.min(remaining,a.ceiling-a.final)-a.ideal) -
-          Math.abs(b.final+Math.min(remaining,b.ceiling-b.final)-b.ideal) || a.index-b.index;
-      });
-      const row = available[0];
-      if (!row) break;
-      const increment = Math.min(remaining,row.ceiling-row.final);
-      row.final += increment; remaining -= increment;
-    }
-    candidates.forEach(row => { shares[row.index]=(row.ceiling-row.final)/100; });
+    shares = cents.map(c => c / 100);
   }
   const discounts = new Map(eligible.map((row,index) => [row.billboardId,shares[index]]));
   return rows.map(({input,...row}) => {

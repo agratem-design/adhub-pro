@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -37,11 +37,13 @@ interface FriendBillboardsBulkRentalProps {
   onOperatingFeeEnabledChange?: (enabled: boolean) => void;
   onOperatingFeeRateChange?: (rate: number) => void;
   operatingFeeAmount?: number;
+  /** فئة الزبون في العقد (آخر فئة طُبقت عليه): تُستعمل افتراضياً لإيجار الصديق لأنه يؤجرنا بنفس الفئة */
+  defaultCategory?: string;
 }
 
 export function FriendBillboardsBulkRental({ friendBillboards, friendBillboardCosts, onUpdateFriendCost, pricingData = [], pricingPeriod, customerRentalByBillboard, billboardDetails = [],
   includesInstallation, onIncludesInstallationChange, includesPrint = false, onIncludesPrintChange, installationEnabled = true, printEnabled = false, currencySymbol = 'د.ل', operatingFeeEnabled = false,
-  operatingFeeRate = 3, onOperatingFeeEnabledChange, onOperatingFeeRateChange, operatingFeeAmount = 0 }: FriendBillboardsBulkRentalProps) {
+  operatingFeeRate = 3, onOperatingFeeEnabledChange, onOperatingFeeRateChange, operatingFeeAmount = 0, defaultCategory = '' }: FriendBillboardsBulkRentalProps) {
   const [categories, setCategories] = useState<Record<string, string>>({});
   const [manualTotals, setManualTotals] = useState<Record<string, string>>({});
   const costs = new Map(friendBillboardCosts.map(row => [row.billboardId, row]));
@@ -54,6 +56,25 @@ export function FriendBillboardsBulkRental({ friendBillboards, friendBillboardCo
     return Array.from(groups.values());
   }, [friendBillboards]);
   const categoryOptions = Array.from(new Set(pricingData.map(row => row.customer_category).filter((value): value is string => !!value))).sort();
+  const categoryFor = (company: { id: string; boards: FriendRentalBoard[] }) => {
+    if (categories[company.id] != null) return categories[company.id];
+    const saved = Array.from(new Set(company.boards.map(board => costs.get(board.id)?.pricingSnapshot?.category).filter(Boolean)));
+    return saved.length === 1 ? saved[0]! : defaultCategory;
+  };
+  // تطبيق تلقائي لسعر الفئة على اللوحات التي لم تُحدد تكلفتها بعد (لا يمس المحفوظ أو المعدّل يدوياً)
+  useEffect(() => {
+    if (!pricingPeriod || !pricingData.length) return;
+    for (const company of companies) {
+      const category = categoryFor(company);
+      if (!category) continue;
+      for (const board of company.boards) {
+        if (costs.has(board.id)) continue;
+        const quote = quoteFriendRental(pricingData, board, category, pricingPeriod);
+        if (quote) onUpdateFriendCost(board.id, company.id, company.name, quote.cost, quote.snapshot);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [companies, defaultCategory, pricingData, pricingPeriod?.mode, pricingPeriod?.months, pricingPeriod?.days, pricingPeriod?.exchangeRate, friendBillboardCosts.length]);
   const total = money(friendBillboards.reduce((sum, board) => sum + (costs.get(board.id)?.friendRentalCost ?? 0), 0));
   if (!friendBillboards.length) return null;
   return (
@@ -74,8 +95,7 @@ export function FriendBillboardsBulkRental({ friendBillboards, friendBillboardCo
           </div>
         </div>
         {companies.map(company => {
-          const savedCategories = Array.from(new Set(company.boards.map(board => costs.get(board.id)?.pricingSnapshot?.category).filter(Boolean)));
-          const category = categories[company.id] ?? (savedCategories.length === 1 ? savedCategories[0]! : '');
+          const category = categoryFor(company);
           const quotes = company.boards.map(board => pricingPeriod ? quoteFriendRental(pricingData, board, category, pricingPeriod) : null);
           const complete = quotes.every(Boolean);
           const companyTotal = money(company.boards.reduce((sum, board) => sum + (costs.get(board.id)?.friendRentalCost ?? 0), 0));
@@ -84,11 +104,11 @@ export function FriendBillboardsBulkRental({ friendBillboards, friendBillboardCo
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-muted/40 p-4">
               <div><h3 className="font-bold">{company.name}</h3><p className="text-sm text-muted-foreground">{company.boards.length} لوحة · التكلفة الحالية {companyTotal.toLocaleString('ar-LY')} {currencySymbol}</p></div>
               {pricingPeriod && <div className="flex w-full flex-wrap items-end gap-2 lg:w-auto">
-                <div className="min-w-[180px] flex-1"><Label htmlFor={`friend-category-${company.id}`} className="mb-1 block">فئة تكلفة الإيجار</Label>
+                <div className="min-w-[180px] flex-1"><Label htmlFor={`friend-category-${company.id}`} className="mb-1 block">فئة تكلفة الإيجار{defaultCategory && category === defaultCategory && <span className="mr-1 text-xs font-normal text-muted-foreground">(فئة الزبون)</span>}</Label>
                   <select id={`friend-category-${company.id}`} value={category} onChange={event => setCategories(prev => ({ ...prev, [company.id]: event.target.value }))} className="h-11 w-full cursor-pointer rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
                     <option value="">اختر فئة من جدول التسعير</option>
                     {category && !categoryOptions.includes(category) && <option value={category}>{category} (غير متاحة حالياً)</option>}
-                    {categoryOptions.map(value => <option key={value} value={value}>{value}</option>)}
+                    {categoryOptions.map(value => <option key={value} value={value}>{value}{value === defaultCategory ? ' — فئة الزبون' : ''}</option>)}
                   </select>
                 </div>
                 <Button type="button" disabled={!category || !complete} onClick={() => company.boards.forEach((board, index) => {

@@ -78,6 +78,8 @@ export default function OfferEdit() {
   const selectedBillboardsSet = useMemo(() => new Set(selected), [selected]);
   const [singleFaceBillboards, setSingleFaceBillboards] = useState<Set<string>>(new Set());
   const [individualDiscounts, setIndividualDiscounts] = useState<Record<string, { value: number; type: 'amount' | 'percent' }>>({});
+  // أنصبة الخصم العام المثبتة يدوياً لكل لوحة؛ الباقي يُعاد توزيعه تلقائياً
+  const [discountShareLocks, setDiscountShareLocks] = useState<Record<string, number>>({});
   const [pdfOpen, setPdfOpen] = useState(false);
   const [pdfContractData, setPdfContractData] = useState<any>(null);
 
@@ -390,6 +392,11 @@ export default function OfferEdit() {
           const raw = typeof offer.billboard_prices === 'string' ? JSON.parse(offer.billboard_prices) : offer.billboard_prices;
           savedPriceRows = Array.isArray(raw) ? raw : [];
         } catch { savedPriceRows = []; }
+        const savedLocks: Record<string, number> = {};
+        savedPriceRows.forEach((r: any) => {
+          if (r?.discountLocked && r?.billboardId != null) savedLocks[String(r.billboardId)] = Number(r.discountPerBillboard || 0);
+        });
+        setDiscountShareLocks(savedLocks);
         const isNewSchema = savedPriceRows.some((r: any) => r && 'levelDiscountPercent' in r);
         let disc = Number(offer.discount ?? 0);
         if (!isNewSchema && savedPriceRows.length > 0) {
@@ -816,9 +823,21 @@ export default function OfferEdit() {
   const generalDiscountExceedsBase = requestedGeneralDiscount > offerDiscountBase + 0.005;
 
   const unifiedPricingByBillboard = useMemo(() => {
-    const results = calculateAllBillboardPrices(offerPricingInputs, { totalDiscount: generalDiscountAmount, ...offerPricingOptions });
+    const results = calculateAllBillboardPrices(
+      offerPricingInputs.map((input: any) => ({ ...input, lockedDiscount: discountShareLocks[input.billboardId] })),
+      { totalDiscount: generalDiscountAmount, ...offerPricingOptions });
     return new Map(results.map((r) => [r.billboardId, r]));
-  }, [offerPricingInputs, generalDiscountAmount, printCostEnabled, includePrintInPrice, installationEnabled, includeInstallationInPrice]);
+  }, [offerPricingInputs, generalDiscountAmount, printCostEnabled, includePrintInPrice, installationEnabled, includeInstallationInPrice, discountShareLocks]);
+
+  const handleUpdateDiscountShare = useCallback((billboardId: string, value: number | null) => {
+    setDiscountShareLocks(prev => {
+      const next = { ...prev };
+      if (value == null) { delete next[billboardId]; return next; }
+      next[billboardId] = value;
+      const ids = offerPricingInputs.map((i: any) => i.billboardId);
+      return ids.every((id: string) => id in next) ? { [billboardId]: value } : next;
+    });
+  }, [offerPricingInputs]);
 
   // صفوف أسعار اللوحات المحفوظة/المطبوعة — نفس أرقام الكروت بالضبط
   const offerBillboardPriceRows = useMemo(() => Array.from(unifiedPricingByBillboard.values()).map((r) => ({
@@ -830,6 +849,7 @@ export default function OfferEdit() {
     priceBeforeDiscount: money(r.baseRentalPrice + r.extraPrintCost + r.extraInstallCost),
     netRentalBeforeDiscount: money(r.netRentalBeforeDiscount),
     discountPerBillboard: money(r.discountPerBillboard),
+    ...(discountShareLocks[r.billboardId] != null ? { discountLocked: true } : {}),
     individualDiscountValue: individualDiscounts[r.billboardId]?.value || 0,
     individualDiscountType: individualDiscounts[r.billboardId]?.type || 'amount',
     individualDiscountAmt: money(r.individualDiscountAmt || 0),
@@ -844,7 +864,7 @@ export default function OfferEdit() {
     priceAfterDiscount: money(r.totalForBoard),
     finalPrice: money(r.totalForBoard),
     totalBillboardPrice: money(r.totalForBoard),
-  })), [unifiedPricingByBillboard, individualDiscounts, offerPricingInputs, printCostEnabled, installationEnabled]);
+  })), [unifiedPricingByBillboard, individualDiscounts, offerPricingInputs, printCostEnabled, installationEnabled, discountShareLocks]);
 
   const handleUpdatePrintUnitCost = (size: string, newCost: number) => {
     setInstallmentsLoaded(false);
@@ -2019,6 +2039,9 @@ export default function OfferEdit() {
               onToggleSingleFace={toggleSingleFace}
               individualDiscounts={individualDiscounts}
               onUpdateIndividualDiscount={handleUpdateIndividualDiscount}
+              contractDiscountTotal={generalDiscountAmount}
+              lockedDiscountShares={discountShareLocks}
+              onUpdateDiscountShare={handleUpdateDiscountShare}
               pricingByBillboardOverride={unifiedPricingByBillboard}
               onRefresh={handleRecalculateAll}
               printCostDetails={perBillboardPrintCosts}

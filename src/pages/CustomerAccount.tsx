@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
   AlertTriangle, ArrowRight, CalendarClock, ChevronDown, FileText, HandCoins, Loader2, MoreHorizontal, Pencil, Phone,
-  Plus, Printer, Receipt, Send, Trash2, Wallet,
+  Plus, Printer, Receipt, Scale, Send, Trash2, Wallet,
 } from 'lucide-react';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -45,6 +45,7 @@ import { FriendRentalsGroupedSection } from '@/components/billing/FriendRentalsG
 import { CompositeTasksList } from '@/components/composite-tasks/CompositeTasksList';
 import { ContractCard } from '@/components/customer-account/ContractCard';
 import { CustomerBarterCard } from '@/components/customer-account/CustomerBarterCard';
+import { CustomerCategoryAuditDialog } from '@/components/customer-account/CustomerCategoryAuditDialog';
 import { mergeCompositeOperations, operationKeyOf } from '@/lib/compositeCosts';
 import { compositeTaskLabel, formatCompositeContractsLabel, resolveCompositeContractIds } from '@/lib/compositeTaskLabel';
 
@@ -185,6 +186,7 @@ export default function CustomerAccount() {
   const [statementOpen, setStatementOpen] = useState(false);
   const [sendOpen, setSendOpen] = useState(false);
   const [unpaidOpen, setUnpaidOpen] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [printDialog, setPrintDialog] = useState<{ invoice: any | null; preview?: boolean; auto?: boolean; forPrinter?: boolean } | null>(null);
   const [printContracts, setPrintContracts] = useState<string[]>([]);
@@ -410,6 +412,7 @@ export default function CustomerAccount() {
               <DropdownMenuContent align="end" className="w-56 text-right">
                 <DropdownMenuItem onClick={() => setUnpaidOpen(true)}><AlertTriangle className="ml-2 h-4 w-4" />العقود غير المسددة</DropdownMenuItem>
                 <DropdownMenuItem onClick={() => setAlertsOpen(true)}><CalendarClock className="ml-2 h-4 w-4" />التنبيهات والتقويم</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setAuditOpen(true)}><Scale className="ml-2 h-4 w-4" />جرد الفئة السعرية</DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={() => navigate(`/admin/customer-billing?id=${customerId}&name=${encodeURIComponent(c.name || '')}`)}>فتح الصفحة القديمة</DropdownMenuItem>
               </DropdownMenuContent>
@@ -794,6 +797,8 @@ export default function CustomerAccount() {
         getContractPayments={n => contractPaid(data.payments, n)}
         getContractRemaining={ct => round2((Number(ct.Total ?? (ct as any)['Total Rent'] ?? 0) || 0) - contractPaid(data.payments, ct.Contract_Number))}
       />
+      <CustomerCategoryAuditDialog open={auditOpen} onOpenChange={setAuditOpen} customerName={c.name} contracts={data.contracts}
+        friendRentals={data.friendRentals} allContracts={[...data.contracts, ...data.extraContracts]} friendCompanyName={data.friendCompanyName} />
       <CustomerAlertsSyncDialog open={alertsOpen} onOpenChange={setAlertsOpen} customerId={customerId} customerName={c.name} initialEmail={c.email} onEmailUpdated={() => refresh()} />
 
       {printDialog && (

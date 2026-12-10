@@ -142,6 +142,12 @@ interface SelectedBillboardsCardProps {
   previousContractNumber?: number | null;
   individualDiscounts?: Record<string, { value: number; type: 'amount' | 'percent' }>;
   onUpdateIndividualDiscount?: (billboardId: string, value: number, type: 'amount' | 'percent') => void;
+  /** إجمالي خصم العقد الموزع (لإظهار محرر نصيب كل لوحة) */
+  contractDiscountTotal?: number;
+  /** أنصبة الخصم المثبتة يدوياً (id -> المبلغ) */
+  lockedDiscountShares?: Record<string, number>;
+  /** تعديل نصيب لوحة من خصم العقد؛ null = إلغاء التثبيت. يُعاد توزيع الباقي على بقية اللوحات */
+  onUpdateDiscountShare?: (billboardId: string, value: number | null) => void;
   billboardCustomDates?: Record<string, { startDate: string; endDate: string; startDateReason: string }>;
   onUpdateBillboardCustomDates?: (billboardId: string, startDate: string, startDateReason: string) => void;
   customerName?: string;
@@ -152,6 +158,53 @@ interface SelectedBillboardsCardProps {
   pendingSwaps?: PendingBillboardSwap[];
   onQueueSwap?: (swap: PendingBillboardSwap) => void;
   onCancelPendingSwap?: (originalBillboardId: string) => void;
+}
+
+/** محرر نصيب اللوحة من خصم العقد — ظاهر دائماً (حاسوب وهاتف)، ويُعتمد عند الخروج من الحقل أو Enter */
+function DiscountShareEditor({ value, max, locked, currencySymbol, onCommit }: {
+  value: number; max: number; locked: boolean; currencySymbol: string;
+  onCommit: (value: number | null) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+  const [editing, setEditing] = useState(false);
+  useEffect(() => { if (!editing) setDraft(String(value)); }, [value, editing]);
+  const commit = () => {
+    setEditing(false);
+    const n = Number(draft);
+    if (draft.trim() === '' || !Number.isFinite(n)) { setDraft(String(value)); return; }
+    const clamped = Math.max(0, Math.min(max, Math.round(n * 100) / 100));
+    if (clamped !== value) onCommit(clamped); else setDraft(String(value));
+  };
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-destructive/5 px-4 py-2.5" dir="rtl" onClick={(e) => e.stopPropagation()}>
+      <label className="text-xs font-bold text-destructive">
+        نصيبها من خصم العقد
+        {locked && <span className="mr-1.5 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] text-primary">مثبّت</span>}
+      </label>
+      <div className="flex items-center gap-1.5">
+        <Input
+          type="number"
+          inputMode="decimal"
+          min={0}
+          max={max}
+          dir="ltr"
+          value={draft}
+          onFocus={() => setEditing(true)}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+          className="h-10 w-28 text-center font-manrope text-sm font-bold tabular-nums"
+          aria-label="نصيب اللوحة من خصم العقد"
+        />
+        <span className="text-xs text-muted-foreground">{currencySymbol}</span>
+        {locked && (
+          <Button type="button" variant="ghost" size="sm" className="h-10 cursor-pointer px-2 text-xs" title="إلغاء التثبيت وإعادة التوزيع التلقائي" onClick={() => onCommit(null)}>
+            <RefreshCw className="h-3.5 w-3.5" />
+          </Button>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export function SelectedBillboardsCard({
@@ -199,6 +252,9 @@ export function SelectedBillboardsCard({
   previousContractBillboardIds = new Set(),
   individualDiscounts = {},
   onUpdateIndividualDiscount,
+  contractDiscountTotal = 0,
+  lockedDiscountShares = {},
+  onUpdateDiscountShare,
   billboardCustomDates = {},
   onUpdateBillboardCustomDates,
   customerName = '',
@@ -1325,6 +1381,15 @@ export function SelectedBillboardsCard({
                     city={sf.city}
                     priceLabel="السعر النهائي للوحة"
                     price={<>{formatAmount(priceAfterDiscount)} <span className="text-xs font-normal text-muted-foreground">{currencySymbol}</span></>}
+                    footer={onUpdateDiscountShare && contractDiscountTotal > 0 && !replacementsMap.has(billboardId) && netRentalBeforeDiscount > 0 ? (
+                      <DiscountShareEditor
+                        value={Math.round(discountPerBillboard * 100) / 100}
+                        max={Math.min(netRentalBeforeDiscount, contractDiscountTotal)}
+                        locked={lockedDiscountShares[billboardId] != null}
+                        currencySymbol={currencySymbol}
+                        onCommit={(v) => onUpdateDiscountShare(billboardId, v)}
+                      />
+                    ) : undefined}
                     after={
                     <details className="group/details border-t border-border" dir="rtl">
                       <summary className="flex min-h-10 cursor-pointer items-center gap-1.5 px-3 py-2 text-xs font-semibold text-muted-foreground hover:bg-muted/50 hover:text-foreground">تعديل الخصم والتواريخ وتفاصيل التكلفة</summary>
