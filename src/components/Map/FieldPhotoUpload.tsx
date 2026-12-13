@@ -1,7 +1,9 @@
 import { useState, useRef, useCallback } from 'react';
-import { Upload, Camera, X, MapPin, Compass, Clock, Smartphone, Loader2, FolderOpen, Pause, Play, RefreshCw, AlertTriangle, Trash2 } from 'lucide-react';
+import { Upload, Camera, X, MapPin, Compass, Clock, Loader2, FolderOpen, Pause, Play, RefreshCw, AlertTriangle, Trash2, SkipForward, CheckCircle2, XCircle } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
-import { extractExifData } from '@/utils/exifExtractor';
+import { extractExifData, isImageFile, type ExifData } from '@/utils/exifExtractor';
 import { useInsertFieldPhoto } from '@/hooks/useFieldPhotos';
 import { uploadWithAutoFallback } from '@/services/imageUploadService';
 import { supabase } from '@/integrations/supabase/client';
@@ -51,6 +53,8 @@ interface UploadingFile {
   direction?: number | null;
   duplicateId?: string | null;
   replaceRequested?: boolean;
+  /** EXIF read from the ORIGINAL file before any compression */
+  exif?: ExifData;
 }
 
 interface FieldPhotoUploadProps {
@@ -82,7 +86,7 @@ export default function FieldPhotoUpload({ onClose, onUploadComplete }: FieldPho
 
   // ─── File scanning with batched processing ───
   const handleFilesSelected = async (selectedFiles: FileList) => {
-    const imageFiles = Array.from(selectedFiles).filter(f => f.type.startsWith('image/'));
+    const imageFiles = Array.from(selectedFiles).filter(isImageFile);
     if (imageFiles.length === 0) return;
 
     setIsScanning(true);
@@ -99,6 +103,13 @@ export default function FieldPhotoUpload({ onClose, onUploadComplete }: FieldPho
 
       const batchResults = await Promise.all(
         batch.map(async (rawFile) => {
+          // Read EXIF from the original file FIRST — canvas compression strips GPS
+          const exif = await extractExifData(rawFile);
+
+          if (exif.lat === null || exif.lng === null) {
+            return { skipped: true, compressed: false } as const;
+          }
+
           let file = rawFile;
           let wasCompressed = false;
           if (rawFile.size > 2 * 1024 * 1024) {
@@ -106,12 +117,6 @@ export default function FieldPhotoUpload({ onClose, onUploadComplete }: FieldPho
               file = await compressImage(rawFile);
               wasCompressed = true;
             } catch { /* use original */ }
-          }
-
-          const exif = await extractExifData(file);
-
-          if (exif.lat === null || exif.lng === null) {
-            return { skipped: true, compressed: wasCompressed } as const;
           }
 
           return {
@@ -126,6 +131,7 @@ export default function FieldPhotoUpload({ onClose, onUploadComplete }: FieldPho
               capturedAt: exif.capturedAt,
               deviceModel: exif.deviceModel ? `${exif.deviceMake || ''} ${exif.deviceModel}`.trim() : null,
               direction: exif.directionDegrees,
+              exif,
             } satisfies UploadingFile,
           };
         })
@@ -147,7 +153,7 @@ export default function FieldPhotoUpload({ onClose, onUploadComplete }: FieldPho
     setIsScanning(false);
 
     const warnings: string[] = [];
-    if (skippedNoGps > 0) warnings.push(`${skippedNoGps} بدون GPS`);
+    if (skippedNoGps > 0) warnings.push(`${skippedNoGps} صورة بدون إحداثيات GPS (بيانات الموقع محذوفة من الملف)`);
     if (compressedCount > 0) warnings.push(`تم ضغط ${compressedCount} صورة`);
     if (warnings.length) toast.info(warnings.join('، '));
 
@@ -202,7 +208,8 @@ export default function FieldPhotoUpload({ onClose, onUploadComplete }: FieldPho
       }
     }
 
-    const exif = await extractExifData(f.file);
+    // Scanned files may already be compressed (no EXIF left) — prefer the stored original EXIF
+    const exif = f.exif ?? await extractExifData(f.file);
 
     let fileToUpload = f.file;
     try {
@@ -333,67 +340,82 @@ export default function FieldPhotoUpload({ onClose, onUploadComplete }: FieldPho
     setIsPaused(!isPaused);
   };
 
-  const photosWithGps = files.filter(f => f.lat && f.lng).length;
+  const photosWithGps = files.filter(f => f.lat != null && f.lng != null).length;
   const photosWithDirection = files.filter(f => f.direction !== null && f.direction !== undefined).length;
   const progressPercent = uploadProgress.total > 0 ? Math.round((uploadProgress.done / uploadProgress.total) * 100) : 0;
   const scanPercent = scanProgress.total > 0 ? Math.round((scanProgress.done / scanProgress.total) * 100) : 0;
   const hasPendingFiles = files.some(f => f.status === 'pending');
 
+  const busy = isScanning || isUploading;
+  const pendingCount = files.filter(f => f.status === 'pending').length;
+  const doneCount = files.filter(f => f.status === 'done').length;
+  const errorCount = files.filter(f => f.status === 'error').length;
+
+  const sources = [
+    { key: 'camera', icon: Camera, title: 'التقاط مباشر', hint: 'الكاميرا مع الموقع والبوصلة', onClick: () => setShowLiveCamera(true) },
+    { key: 'files', icon: Upload, title: 'اختيار صور', hint: 'JPG · HEIC · PNG', onClick: () => fileInputRef.current?.click() },
+    { key: 'folder', icon: FolderOpen, title: 'مجلد كامل', hint: 'كل الصور داخل المجلد', onClick: () => folderInputRef.current?.click() },
+  ];
+
+  const modes: { value: DuplicateMode; icon: typeof Upload; label: string; hint: string }[] = [
+    { value: 'skip', icon: SkipForward, label: 'تخطي المكرر', hint: 'رفع الصور الجديدة فقط' },
+    { value: 'replace', icon: RefreshCw, label: 'استبدال المكرر', hint: 'الصورة بنفس الاسم تُستبدل' },
+    { value: 'delete_all', icon: Trash2, label: 'حذف الكل ثم الرفع', hint: 'يحذف كل الصور الميدانية السابقة' },
+  ];
+
   return (
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" dir="rtl">
       {showLiveCamera && (
         <LiveCameraCapture onCapture={handleLiveCapture} onClose={() => setShowLiveCamera(false)} />
       )}
-      <div className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="fpu-title"
+        className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
+      >
         {/* Header */}
-        <div className="flex items-center justify-between p-5 border-b border-border bg-gradient-to-l from-amber-500/10 to-transparent">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-500/20 flex items-center justify-center">
-              <Camera className="w-5 h-5 text-amber-500" />
-            </div>
-            <div>
-              <h2 className="text-lg font-bold text-foreground">رفع صور ميدانية</h2>
-              <p className="text-xs text-muted-foreground">يتم ضغط الصور تلقائياً إلى 2MB • يقبل صور GPS فقط</p>
-            </div>
+        <header className="flex items-center gap-3 border-b border-border px-5 py-4">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary-text">
+            <Camera className="h-5 w-5" />
           </div>
-          <button onClick={onClose} className="p-2 rounded-lg hover:bg-accent transition-colors" disabled={isScanning}>
-            <X className="w-5 h-5" />
+          <div className="min-w-0 flex-1">
+            <h2 id="fpu-title" className="text-base font-bold text-foreground">رفع صور ميدانية</h2>
+            <p className="text-xs text-muted-foreground">تُقبل الصور التي تحتوي على موقع فقط، وتُضغط تلقائياً قبل الرفع.</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={isScanning}
+            aria-label="إغلاق"
+            className="rounded-full p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+          >
+            <X className="h-5 w-5" />
           </button>
-        </div>
+        </header>
 
         {/* Content */}
-        <div className="p-5 flex-1 overflow-y-auto">
-          {/* Drop zone */}
-          <div className="flex gap-3">
-            <div
-              onClick={() => !isScanning && !isUploading && setShowLiveCamera(true)}
-              className={`flex-1 border-2 border-dashed border-green-500/30 rounded-xl p-6 text-center cursor-pointer hover:border-green-500/60 hover:bg-green-500/5 transition-all ${isScanning || isUploading ? 'opacity-50 pointer-events-none' : ''}`}
-            >
-              <Camera className="w-8 h-8 mx-auto text-green-500/60 mb-2" />
-              <p className="text-foreground font-medium text-sm">التقاط مباشر</p>
-              <p className="text-[10px] text-muted-foreground mt-1">بالكاميرا مع GPS والبوصلة</p>
-            </div>
-            <div
-              onClick={() => !isScanning && !isUploading && fileInputRef.current?.click()}
-              className={`flex-1 border-2 border-dashed border-amber-500/30 rounded-xl p-6 text-center cursor-pointer hover:border-amber-500/60 hover:bg-amber-500/5 transition-all ${isScanning || isUploading ? 'opacity-50 pointer-events-none' : ''}`}
-            >
-              <Upload className="w-8 h-8 mx-auto text-amber-500/60 mb-2" />
-              <p className="text-foreground font-medium text-sm">اختيار صور</p>
-              <p className="text-[10px] text-muted-foreground mt-1">JPG, PNG, HEIF</p>
-            </div>
-            <div
-              onClick={() => !isScanning && !isUploading && folderInputRef.current?.click()}
-              className={`flex-1 border-2 border-dashed border-blue-500/30 rounded-xl p-6 text-center cursor-pointer hover:border-blue-500/60 hover:bg-blue-500/5 transition-all ${isScanning || isUploading ? 'opacity-50 pointer-events-none' : ''}`}
-            >
-              <FolderOpen className="w-8 h-8 mx-auto text-blue-500/60 mb-2" />
-              <p className="text-foreground font-medium text-sm">رفع مجلد كامل</p>
-              <p className="text-[10px] text-muted-foreground mt-1">جميع الصور في المجلد</p>
-            </div>
+        <div className="flex-1 space-y-4 overflow-y-auto p-5">
+          {/* Sources */}
+          <div className="grid grid-cols-3 gap-3">
+            {sources.map(s => (
+              <button
+                key={s.key}
+                type="button"
+                disabled={busy}
+                onClick={s.onClick}
+                className="flex flex-col items-center gap-2 rounded-xl border border-border bg-muted/30 p-4 text-center transition-colors hover:border-primary hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:pointer-events-none disabled:opacity-50"
+              >
+                <s.icon className="h-6 w-6 text-primary-text" />
+                <span className="text-sm font-bold text-foreground">{s.title}</span>
+                <span className="text-[11px] text-muted-foreground">{s.hint}</span>
+              </button>
+            ))}
           </div>
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/*"
+            accept="image/*,.heic,.heif"
             multiple
             className="hidden"
             onChange={e => { if (e.target.files) handleFilesSelected(e.target.files); e.target.value = ''; }}
@@ -401,7 +423,7 @@ export default function FieldPhotoUpload({ onClose, onUploadComplete }: FieldPho
           <input
             ref={folderInputRef}
             type="file"
-            accept="image/*"
+            accept="image/*,.heic,.heif"
             multiple
             className="hidden"
             {...{ webkitdirectory: '', directory: '' } as any}
@@ -410,188 +432,193 @@ export default function FieldPhotoUpload({ onClose, onUploadComplete }: FieldPho
 
           {/* Scanning progress */}
           {isScanning && (
-            <div className="mt-4 p-4 rounded-xl bg-amber-500/10 border border-amber-500/20 space-y-2">
-              <div className="flex items-center gap-2 text-sm font-medium text-amber-600">
-                <Loader2 className="w-4 h-4 animate-spin" />
-                جاري قراءة الصور واستخراج البيانات...
-              </div>
-              <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>{scanProgress.done} / {scanProgress.total}</span>
-                <span>{scanPercent}%</span>
+            <div className="space-y-2 rounded-xl border border-border bg-muted/30 p-4" role="status">
+              <div className="flex items-center justify-between text-sm font-semibold">
+                <span className="flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin text-primary" /> قراءة مواقع الصور…</span>
+                <span className="font-mono text-xs text-muted-foreground">{scanProgress.done} / {scanProgress.total}</span>
               </div>
               <Progress value={scanPercent} className="h-2" />
             </div>
           )}
 
-          {/* Summary badges */}
+          {files.length === 0 && !isScanning && (
+            <p className="rounded-xl bg-muted/30 p-3 text-xs leading-5 text-muted-foreground">
+              ارفع الصور الأصلية من معرض الجوال. الصور المرسلة عبر واتساب أو تلغرام تفقد موقعها ولن تُقبل.
+            </p>
+          )}
+
+          {/* Summary */}
           {files.length > 0 && !isScanning && (
-            <div className="flex flex-wrap gap-2 mt-4">
-              <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-accent text-xs font-medium">
-                <Camera className="w-3 h-3" /> {files.length} صورة
-              </span>
-              <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-green-500/10 text-green-600 text-xs font-medium">
-                <MapPin className="w-3 h-3" /> {photosWithGps} بإحداثيات
-              </span>
-              <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-blue-500/10 text-blue-600 text-xs font-medium">
-                <Compass className="w-3 h-3" /> {photosWithDirection} باتجاه
-              </span>
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-xl border border-border p-2.5">
+                <p className="font-mono text-lg font-bold">{files.length}</p>
+                <p className="text-[11px] text-muted-foreground">صورة جاهزة</p>
+              </div>
+              <div className="rounded-xl border border-border p-2.5">
+                <p className="font-mono text-lg font-bold text-emerald-700 dark:text-emerald-400">{photosWithGps}</p>
+                <p className="text-[11px] text-muted-foreground">بموقع</p>
+              </div>
+              <div className="rounded-xl border border-border p-2.5">
+                <p className="font-mono text-lg font-bold">{photosWithDirection}</p>
+                <p className="text-[11px] text-muted-foreground">باتجاه بوصلة</p>
+              </div>
             </div>
           )}
 
-          {/* Duplicate mode selector */}
-          {files.length > 0 && !isScanning && !isUploading && (
-            <div className="mt-4 p-3 rounded-xl bg-accent/30 border border-border/50 space-y-2">
-              <p className="text-xs font-semibold text-foreground">وضع الاستبدال:</p>
-              <div className="flex flex-col gap-1.5">
-                {[
-                  { value: 'skip' as DuplicateMode, label: 'رفع الجديدة فقط (تخطي المكرر)', icon: '🆕' },
- { value: 'replace' as DuplicateMode, label: 'استبدال المكررات تلقائياً', icon: '' },
- { value: 'delete_all' as DuplicateMode, label: 'حذف الكل واستبدال', icon: '️' },
-                ].map(opt => (
-                  <label
-                    key={opt.value}
-                    className={`flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer transition-colors text-sm ${
-                      duplicateMode === opt.value
-                        ? 'bg-amber-500/15 border border-amber-500/30 text-foreground font-medium'
-                        : 'hover:bg-accent/50 text-muted-foreground'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="duplicateMode"
-                      value={opt.value}
-                      checked={duplicateMode === opt.value}
-                      onChange={() => setDuplicateMode(opt.value)}
-                      className="accent-amber-500"
-                    />
-                    <span>{opt.icon}</span>
-                    <span>{opt.label}</span>
-                  </label>
-                ))}
+          {/* Duplicate mode */}
+          {files.length > 0 && !busy && (
+            <fieldset className="space-y-2">
+              <legend className="mb-2 text-sm font-bold text-foreground">عند وجود صورة بنفس الاسم</legend>
+              <div className="grid gap-2 sm:grid-cols-3">
+                {modes.map(m => {
+                  const active = duplicateMode === m.value;
+                  const danger = m.value === 'delete_all';
+                  return (
+                    <label
+                      key={m.value}
+                      className={cn(
+                        'flex cursor-pointer items-start gap-2 rounded-xl border p-3 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-primary',
+                        active
+                          ? danger ? 'border-destructive bg-destructive/10' : 'border-primary bg-primary/10'
+                          : 'border-border hover:bg-muted/50'
+                      )}
+                    >
+                      <input
+                        type="radio"
+                        name="duplicateMode"
+                        value={m.value}
+                        checked={active}
+                        onChange={() => setDuplicateMode(m.value)}
+                        className="sr-only"
+                      />
+                      <m.icon className={cn('mt-0.5 h-4 w-4 shrink-0', danger ? 'text-destructive' : 'text-primary-text')} />
+                      <span>
+                        <span className="block text-xs font-bold text-foreground">{m.label}</span>
+                        <span className="block text-[11px] leading-4 text-muted-foreground">{m.hint}</span>
+                      </span>
+                    </label>
+                  );
+                })}
               </div>
               {duplicateMode === 'delete_all' && (
-                <p className="text-[10px] text-red-400 flex items-center gap-1 mt-1">
-                  <AlertTriangle className="w-3 h-3" />
-                  سيتم حذف جميع الصور الميدانية السابقة نهائياً
+                <p className="flex items-center gap-1.5 text-xs font-semibold text-destructive">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  ستُحذف كل الصور الميدانية السابقة نهائياً قبل الرفع.
                 </p>
               )}
-            </div>
+            </fieldset>
           )}
 
-          {/* Upload progress bar */}
+          {/* Upload progress */}
           {isUploading && (
-            <div className="mt-4 space-y-2">
-              <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>{uploadProgress.done} / {uploadProgress.total}</span>
-                <span>{progressPercent}%</span>
+            <div className="space-y-2 rounded-xl border border-border bg-muted/30 p-4" role="status">
+              <div className="flex items-center justify-between text-sm font-semibold">
+                <span>{isPaused ? 'الرفع متوقف مؤقتاً' : 'جارٍ الرفع…'}</span>
+                <span className="font-mono text-xs text-muted-foreground">{uploadProgress.done} / {uploadProgress.total} · {progressPercent}%</span>
               </div>
               <Progress value={progressPercent} className="h-2" />
             </div>
           )}
 
-          {/* Files list — show only first 100 to avoid DOM overload */}
+          {/* Files list — first 100 only to keep the DOM light */}
           {files.length > 0 && !isScanning && (
-            <div className="mt-4 space-y-1.5 max-h-[250px] overflow-y-auto">
+            <div className="space-y-1.5">
               {files.length > 100 && (
-                <p className="text-[10px] text-muted-foreground text-center mb-1">
-                  عرض أول 100 صورة من {files.length}
-                </p>
+                <p className="text-center text-[11px] text-muted-foreground">عرض أول 100 صورة من {files.length}</p>
               )}
-              {files.slice(0, 100).map((f, i) => (
-                <div key={i} className="flex items-center gap-3 p-2.5 rounded-xl bg-accent/30 border border-border/50">
-                  {/* Deferred thumbnail: show placeholder if no preview */}
-                  <div className="w-10 h-10 rounded-lg bg-muted flex-shrink-0 overflow-hidden flex items-center justify-center">
-                    {f.preview ? (
-                      <img src={f.preview} alt="" className="w-full h-full object-cover" />
-                    ) : (
-                      <Camera className="w-4 h-4 text-muted-foreground/50" />
-                    )}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs font-medium truncate">{f.file.name}</p>
-                    <div className="flex flex-wrap gap-1.5 mt-0.5">
-                      {f.lat && f.lng && (
-                        <span className="text-[10px] text-green-600 flex items-center gap-0.5">
-                          <MapPin className="w-2.5 h-2.5" /> {f.lat.toFixed(4)}, {f.lng.toFixed(4)}
-                        </span>
+              <ul className="max-h-[260px] space-y-1.5 overflow-y-auto pe-1">
+                {files.slice(0, 100).map((f, i) => (
+                  <li key={i} className="flex items-center gap-3 rounded-xl border border-border p-2">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted">
+                      {f.preview ? (
+                        <img src={f.preview} alt="" className="h-full w-full object-cover" />
+                      ) : (
+                        <Camera className="h-4 w-4 text-muted-foreground/60" />
                       )}
-                      {f.capturedAt && (
-                        <span className="text-[10px] text-muted-foreground flex items-center gap-0.5">
-                          <Clock className="w-2.5 h-2.5" /> {new Date(f.capturedAt).toLocaleDateString('ar-SA')}
-                        </span>
-                      )}
-                      {f.direction !== null && f.direction !== undefined && (
-                        <span className="text-[10px] text-blue-500 flex items-center gap-0.5">
-                          <Compass className="w-2.5 h-2.5" /> {Math.round(f.direction)}°
-                        </span>
-                      )}
-                      <span className="text-[10px] text-muted-foreground">
-                        {(f.file.size / 1024).toFixed(0)}KB
-                      </span>
                     </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 flex-shrink-0">
-                    {f.status === 'uploading' && <Loader2 className="w-4 h-4 animate-spin text-amber-500" />}
- {f.status === 'done' && <span className="text-green-500 text-sm font-bold"></span>}
- {f.status === 'error' && <span className="text-red-500 text-sm font-bold"></span>}
-                    {f.status === 'duplicate' && <span className="text-yellow-500 text-[10px]">مكررة</span>}
-                    {f.status === 'pending' && !isUploading && (
-                      <button onClick={() => removeFile(i)} className="p-1 rounded hover:bg-destructive/10 transition-colors">
-                        <X className="w-3.5 h-3.5 text-muted-foreground" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-semibold" dir="ltr" style={{ textAlign: 'right' }}>{f.file.name}</p>
+                      <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+                        {f.lat != null && f.lng != null && (
+                          <span className="flex items-center gap-1 font-mono text-emerald-700 dark:text-emerald-400" dir="ltr">
+                            <MapPin className="h-3 w-3" /> {f.lat.toFixed(5)}, {f.lng.toFixed(5)}
+                          </span>
+                        )}
+                        {f.capturedAt && (
+                          <span className="flex items-center gap-1" dir="ltr">
+                            <Clock className="h-3 w-3" /> {new Date(f.capturedAt).toLocaleDateString('en-GB')}
+                          </span>
+                        )}
+                        {f.direction != null && (
+                          <span className="flex items-center gap-1">
+                            <Compass className="h-3 w-3" /> {Math.round(f.direction)}°
+                          </span>
+                        )}
+                        <span className="font-mono">{(f.file.size / 1024).toFixed(0)} KB</span>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center">
+                      {f.status === 'uploading' && <Loader2 className="h-4 w-4 animate-spin text-primary" aria-label="جارٍ الرفع" />}
+                      {f.status === 'done' && <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-label="تم الرفع" />}
+                      {f.status === 'error' && <XCircle className="h-4 w-4 text-destructive" aria-label="فشل الرفع" />}
+                      {f.status === 'duplicate' && <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold">مكررة</span>}
+                      {f.status === 'pending' && !isUploading && (
+                        <button
+                          type="button"
+                          onClick={() => removeFile(i)}
+                          aria-label={`إزالة ${f.file.name}`}
+                          className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
         </div>
 
         {/* Footer */}
         {files.length > 0 && !isScanning && (
-          <div className="p-4 border-t border-border flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-2">
-              <button
+          <footer className="flex flex-wrap items-center gap-2 border-t border-border px-5 py-3">
+            <p className="flex-1 text-xs text-muted-foreground">
+              {isUploading || doneCount || errorCount
+                ? `تم ${doneCount}${errorCount ? ` · فشل ${errorCount}` : ''} · متبقٍ ${pendingCount}`
+                : `${pendingCount} صورة بانتظار الرفع`}
+            </p>
+            {isUploading ? (
+              <Button type="button" variant="outline" size="sm" onClick={togglePause} className="h-9 gap-1.5">
+                {isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+                {isPaused ? 'استئناف' : 'إيقاف مؤقت'}
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-9"
                 onClick={() => {
                   files.forEach(f => { if (f.preview) URL.revokeObjectURL(f.preview); });
                   setFiles([]);
                   setUploadProgress({ done: 0, total: 0 });
                 }}
-                className="text-sm text-muted-foreground hover:text-foreground transition-colors"
-                disabled={isUploading}
               >
-                مسح الكل
-              </button>
-              {isUploading && (
-                <button
-                  onClick={togglePause}
-                  className="px-3 py-1.5 rounded-lg bg-accent text-xs font-medium flex items-center gap-1 hover:bg-accent/80 transition-colors"
-                >
-                  {isPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
-                  {isPaused ? 'استئناف' : 'إيقاف مؤقت'}
-                </button>
-              )}
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => duplicateMode === 'delete_all' ? handleDeleteAllAndUpload() : startUpload()}
-                disabled={isUploading || !hasPendingFiles}
-                className="px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-sm transition-all disabled:opacity-50 flex items-center gap-2"
-              >
-                {isUploading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    جاري الرفع... {progressPercent}%
-                  </>
-                ) : (
-                  <>
-                    <Upload className="w-4 h-4" />
-                    رفع {files.filter(f => f.status === 'pending').length} صورة
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
+                مسح القائمة
+              </Button>
+            )}
+            <Button
+              type="button"
+              onClick={() => (duplicateMode === 'delete_all' ? handleDeleteAllAndUpload() : startUpload())}
+              disabled={isUploading || !hasPendingFiles}
+              variant={duplicateMode === 'delete_all' ? 'destructive' : 'default'}
+              className="h-9 gap-2 px-5 font-bold"
+            >
+              {isUploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+              {isUploading ? `جارٍ الرفع ${progressPercent}%` : `رفع ${pendingCount} صورة`}
+            </Button>
+          </footer>
         )}
       </div>
     </div>
