@@ -1,8 +1,7 @@
 /// <reference types="google.maps" />
 import { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import { toast } from 'sonner';
-import { Map as MapIcon, Globe, MapPin, Camera, X, ExternalLink, CheckSquare, Download, Route, ImageOff, Loader2, Calendar, User, Tag, MapPinned, FileText, Wallet, Trash2, Zap, Plus, PenTool, Pencil, HelpCircle, Info, Lock, Unlock } from 'lucide-react';
-import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover';
+import { Map as MapIcon, Globe, MapPin, Camera, X, ExternalLink, CheckSquare, Download, Route, ImageOff, Loader2, Calendar, User, Tag, MapPinned, FileText, Wallet, Trash2, Zap, Plus, PenTool, Pencil, HelpCircle, Info, Lock, Unlock, Check, Layers } from 'lucide-react';
 import { MarkerClusterer } from '@googlemaps/markerclusterer';
 import L from '@/utils/leafletInit';
 import type { Billboard } from '@/types';
@@ -18,6 +17,7 @@ import MapLegend from './MapLegend';
 import MapControlButtons from './MapControlButtons';
 import MapSearchBar from './MapSearchBar';
 import LiveTrackingMode from './LiveTrackingMode';
+import { MapPortalContext, MapTooltipProvider, MapIconButton, MapControlGroup, MapPanel, MapPanelSection, MapOption, MapSwitchRow, MapChip } from './mapUi';
 import { Button } from '@/components/ui/button';
 import ImageLightbox from './ImageLightbox';
 import { Badge } from '@/components/ui/badge';
@@ -65,6 +65,12 @@ interface GoogleHomeMapProps {
   };
   /** السماح بسحب الدبابيس لتعديل مواقع اللوحات (يُعطّل في صفحات الاختيار) */
   allowLocationEdit?: boolean;
+  /** ارتفاع الخريطة خارج ملء الشاشة (الافتراضي 700px) */
+  mapHeight?: string;
+  /** طلب تركيز الخريطة على لوحة من خارجها؛ غيّر nonce لتكرار الطلب لنفس اللوحة */
+  focusRequest?: { id: number | string; nonce: number } | null;
+  /** وضع مدمج لصفحات العمل: دبابيس مرقمة دون تجميع، ملاءمة تلقائية، وإخفاء الطبقات غير الضرورية */
+  compact?: boolean;
 }
 
 import { parseCoords, getJitteredCoords } from '@/utils/parseCoords';
@@ -118,6 +124,9 @@ export default function GoogleHomeMap({
   onLocationChange,
   selectionActions,
   allowLocationEdit = true,
+  mapHeight,
+  focusRequest,
+  compact = false,
 }: GoogleHomeMapProps) {
 
 
@@ -138,6 +147,7 @@ export default function GoogleHomeMap({
   const googleSmartRouteMarkersRef = useRef<google.maps.Marker[]>([]);
   const prevFilterKeyRef = useRef<string>('');
   const hasFitBoundsRef = useRef(false);
+  const compactFitKeyRef = useRef('');
   const lastLeafletBoundsRef = useRef<L.LatLngBounds | null>(null);
   const pendingFitRef = useRef(false);
   const userMovedMapRef = useRef(false);
@@ -220,6 +230,7 @@ export default function GoogleHomeMap({
   const [searchQuery, setSearchQuery] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showLayers, setShowLayers] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
   const [showFieldPhotos, setShowFieldPhotos] = useState(false);
   const [showPhotoUpload, setShowPhotoUpload] = useState(false);
   const [showOrbitCalibration, setShowOrbitCalibration] = useState(false);
@@ -247,6 +258,8 @@ export default function GoogleHomeMap({
   const [zoomLevel, setZoomLevel] = useState<number>(8);
   const [selectedBillboardForCard, setSelectedBillboardForCard] = useState<Billboard | null>(null);
   const [cardScreenPos, setCardScreenPos] = useState<{ x: number; y: number } | null>(null);
+  const cardInnerRef = useRef<HTMLDivElement>(null);
+  const [cardHeight, setCardHeight] = useState(0);
   const [localStatusFilter, setLocalStatusFilter] = useState<string[]>([]);
 
   // Keep selectedBillboardForCard in sync with updated billboards data
@@ -539,11 +552,30 @@ export default function GoogleHomeMap({
   // Detect mobile
   const [isMobile, setIsMobile] = useState(false);
   useEffect(() => {
-    const checkMobile = () => setIsMobile(window.innerWidth < 768);
+    // الخريطة المضمّنة في عمود ضيق تأخذ تخطيط الجوال أيضاً
+    const checkMobile = () => {
+      const w = containerRef.current?.clientWidth ?? window.innerWidth;
+      setIsMobile(window.innerWidth < 768 || w < 640);
+    };
     checkMobile();
     window.addEventListener('resize', checkMobile);
-    return () => window.removeEventListener('resize', checkMobile);
+    const ro = typeof ResizeObserver !== 'undefined' && containerRef.current ? new ResizeObserver(checkMobile) : null;
+    if (ro && containerRef.current) ro.observe(containerRef.current);
+    return () => { window.removeEventListener('resize', checkMobile); ro?.disconnect(); };
   }, []);
+
+  useEffect(() => {
+    const el = cardInnerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => setCardHeight(el.offsetHeight));
+    ro.observe(el);
+    setCardHeight(el.offsetHeight);
+    return () => ro.disconnect();
+  }, [selectedBillboardForCard]);
+
+  // حاوية التلميحات داخل الخريطة (تظهر في ملء الشاشة أيضاً)
+  const [portalEl, setPortalEl] = useState<HTMLElement | null>(null);
+  useEffect(() => { setPortalEl(containerRef.current); }, []);
 
   // Navigation hook
   const {
@@ -1267,6 +1299,13 @@ export default function GoogleHomeMap({
     }
   }, [mapProvider, onBillboardClick]);
 
+  // External focus request (e.g. a row clicked in a list next to the map)
+  useEffect(() => {
+    if (!focusRequest) return;
+    const target = billboards.find(b => String((b as any).ID ?? (b as any).id) === String(focusRequest.id));
+    if (target) focusOnBillboard(target);
+  }, [focusRequest?.nonce]);
+
 
   const handleZoomIn = useCallback(() => {
     if (mapProvider === 'google' && googleMapInstanceRef.current) {
@@ -1452,8 +1491,8 @@ export default function GoogleHomeMap({
       spiderfyOnMaxZoom: true,
       showCoverageOnHover: false,
       zoomToBoundsOnClick: true,
-      maxClusterRadius: 55,
-      disableClusteringAtZoom: 15,
+      maxClusterRadius: compact ? 16 : 55,
+      disableClusteringAtZoom: compact ? 12 : 15,
       animate: true,
       animateAddingMarkers: false,
       iconCreateFunction: (cluster) => {
@@ -1651,12 +1690,17 @@ export default function GoogleHomeMap({
 
     // ✅ Only fitBounds on initial load, not every re-render
     if (hasMarkers && bounds.isValid()) lastLeafletBoundsRef.current = bounds;
+    // compact: refit whenever the visible set of boards changes (filter, add, remove)
+    if (compact) {
+      const key = filteredBillboards.map(b => (b as any).ID).join(',');
+      if (key !== compactFitKeyRef.current) { compactFitKeyRef.current = key; hasFitBoundsRef.current = false; }
+    }
     if (hasMarkers && bounds.isValid() && !hasFitBoundsRef.current) {
       hasFitBoundsRef.current = true;
       const el = leafletMapRef.current;
       // إذا كانت الخريطة مخفية (عرض صفر) نؤجل الملاءمة حتى تظهر
       if (el && el.clientWidth > 0 && el.clientHeight > 0) {
-        leafletMapInstanceRef.current.fitBounds(bounds, { padding: [60, 60], maxZoom: 13, animate: false });
+        leafletMapInstanceRef.current.fitBounds(bounds, { padding: [60, 60], maxZoom: compact ? 16 : 13, animate: compact });
       } else {
         pendingFitRef.current = true;
       }
@@ -1694,7 +1738,7 @@ export default function GoogleHomeMap({
         map.invalidateSize();
         if ((pendingFitRef.current || !userMovedMapRef.current) && lastLeafletBoundsRef.current?.isValid()) {
           pendingFitRef.current = false;
-          map.fitBounds(lastLeafletBoundsRef.current, { padding: [60, 60], maxZoom: 13, animate: false });
+          map.fitBounds(lastLeafletBoundsRef.current, { padding: [60, 60], maxZoom: compact ? 16 : 13, animate: false });
         }
       });
     });
@@ -3054,6 +3098,18 @@ export default function GoogleHomeMap({
     map.fitBounds(bounds, { top: 100, bottom: 50, left: 50, right: 50 });
   }, [mapProvider]);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || showLayers || showHelp || showOrbitCalibration) return;
+      if (contextMenu) setContextMenu(null);
+      else if (selectedBillboardForCard) setSelectedBillboardForCard(null);
+      else if (detailBillboard) setDetailBillboard(null);
+      else if (isDrawingMode) { setIsDrawingMode(false); setDrawingPoints([]); }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [contextMenu, selectedBillboardForCard, detailBillboard, isDrawingMode, showLayers, showHelp, showOrbitCalibration]);
+
   const outerBB: any = selectedBillboardForCard;
   const isCompareMode = outerBB ? (!!outerBB.comparisonMatch || outerBB.isComparison) : false;
   const cardWidth = isCompareMode ? 940 : 360;
@@ -3063,8 +3119,19 @@ export default function GoogleHomeMap({
   const arrowPointerLeft = activeCardScreenPos
     ? Math.max(18, Math.min(cardWidth - 18, activeCardScreenPos.x - Math.max(12, Math.min(containerW - (cardWidth + 12), activeCardScreenPos.x - halfWidth)))) - 7
     : 0;
-  const mapContainerHeight = isFullscreen ? '100vh' : (isMobile ? '100%' : '700px');
-  const mapContainerMinHeight = isMobile ? '380px' : '700px';
+  // Card placement: above the pin when it fits below the top bar, otherwise below it; always inside the map
+  const CARD_TOP_SAFE = 56;
+  const containerH = containerRef.current?.clientHeight || 700;
+  const cardH = cardHeight || 320;
+  const cardBelow = activeCardScreenPos ? activeCardScreenPos.y - 20 - cardH < CARD_TOP_SAFE : false;
+  const cardTop = activeCardScreenPos
+    ? (cardBelow
+        ? Math.max(CARD_TOP_SAFE, Math.min(containerH - cardH - 12, activeCardScreenPos.y + 14))
+        : activeCardScreenPos.y - 20 - cardH)
+    : 0;
+
+  const mapContainerHeight = isFullscreen ? '100vh' : (mapHeight || (isMobile ? '100%' : '700px'));
+  const mapContainerMinHeight = isFullscreen ? '100vh' : mapHeight ? '320px' : (isMobile ? '380px' : '700px');
 
   const leafletMapStyle: React.CSSProperties = {
     height: mapContainerHeight,
@@ -3081,9 +3148,11 @@ export default function GoogleHomeMap({
   };
 
   return (
-    <div 
+    <MapPortalContext.Provider value={portalEl}>
+    <MapTooltipProvider>
+    <div
       ref={containerRef}
-      className={`relative overflow-hidden rounded-[2rem] border border-amber-500/20 bg-[#0a0a1a] shadow-[0_20px_50px_rgba(0,0,0,0.5)] transition-all duration-300 ${
+      className={`relative overflow-hidden rounded-xl border border-border ${compact ? '' : 'shadow-sm'} bg-muted ${
         isFullscreen ? 'fixed inset-0 z-[9999] rounded-none border-0' : ''
       } ${className || ''}`}
     >
@@ -3104,125 +3173,134 @@ export default function GoogleHomeMap({
 
       {/* ─────────────────────────────────────────────────────────────────
           TOP CONTROLLER BAR
-          Desktop: 3-column grid — left hint | center search | right actions
-          Mobile:  stacked column inside a pill container
+          Desktop: 3 columns — start (count + help) | center (search + chips) | end (tools)
+          Narrow:  row 1 search, row 2 chips + tools
       ──────────────────────────────────────────────────────────────────── */}
-      {!isTracking && (!isMobile || !selectedBillboardForCard) && (
-        <div className={`absolute z-[1000] pointer-events-none ${
-          isMobile
-            ? 'top-2.5 left-2.5 right-2.5'
-            : 'top-4 left-4 right-4'
-        }`}>
-          {/* ── Mobile wrapper ── */}
-          {isMobile ? (
-            <div className="flex flex-col gap-1.5 bg-slate-950/80 backdrop-blur-md border border-amber-500/20 rounded-2xl p-2 shadow-xl pointer-events-auto">
+      {isDraggingPin && (
+        <div className="absolute top-3 left-1/2 z-[3000] -translate-x-1/2 pointer-events-none flex items-center gap-2 rounded-lg border border-border bg-card/95 px-3 py-2 text-xs font-semibold text-card-foreground shadow-md backdrop-blur-sm font-tajawal">
+          <MapPin className="h-4 w-4 text-primary-text" />
+          <span>جاري نقل موقع ({draggingPinName})…</span>
+        </div>
+      )}
+      {!isTracking && (!isMobile || !selectedBillboardForCard) && (() => {
+        const statusChips = (
+          <>
+            {nearbyCount > 0 && (
+              <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-card/95 px-2 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 backdrop-blur-sm">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                {nearbyCount} قريبة
+              </span>
+            )}
+            {(['available', 'rented', 'reserved', 'maintenance'] as const).map(key => (
+              <MapChip
+                key={key}
+                label={STATUS_PALETTE[key].label}
+                dotClass={localStatusFilter.includes(key) ? 'bg-primary-foreground' : STATUS_PALETTE[key].dot}
+                active={localStatusFilter.includes(key)}
+                onClick={() => setLocalStatusFilter(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key])}
+              />
+            ))}
+            <MapChip label="سوسيت" active={effectiveShowSociet} onClick={handleToggleSociet} />
+            {localStatusFilter.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setLocalStatusFilter([])}
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-semibold text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+              >
+                <X className="h-3 w-3" /> مسح التصفية
+              </button>
+            )}
+          </>
+        );
+
+        const toolButtons = (
+          <MapControlGroup orientation="horizontal">
+            {allowLocationEdit && (
+              <MapIconButton
+                side="bottom"
+                label={isPinDragEnabled ? 'قفل المواقع (إيقاف سحب الدبابيس)' : 'السماح بتحريك المواقع بالسحب'}
+                icon={isPinDragEnabled ? <Unlock /> : <Lock />}
+                active={isPinDragEnabled}
+                onClick={() => {
+                  const next = !isPinDragEnabled;
+                  setIsPinDragEnabled(next);
+                  if (next) toast.info('تحريك المواقع مفعّل — اسحب الدبوس لنقله', { duration: 4000 });
+                  else toast.success('تم قفل المواقع');
+                }}
+              />
+            )}
+            <MapIconButton
+              side="bottom"
+              label={isMultiSelectMode ? 'إنهاء التحديد المتعدد' : 'تحديد متعدد'}
+              icon={<CheckSquare />}
+              active={isMultiSelectMode && !isDrawingMode}
+              onClick={() => {
+                setIsMultiSelectMode(!isMultiSelectMode);
+                if (isMultiSelectMode) { setSelectedBillboardIds(new Set()); setIsDrawingMode(false); setDrawingPoints([]); }
+              }}
+            />
+            <MapIconButton
+              side="bottom"
+              label={isDrawingMode ? 'إلغاء التحديد بالرسم' : 'تحديد بالرسم (ارسم منطقة)'}
+              icon={<PenTool />}
+              active={isDrawingMode}
+              onClick={() => {
+                if (isDrawingMode) { setIsDrawingMode(false); setDrawingPoints([]); }
+                else { setIsDrawingMode(true); setDrawingPoints([]); setIsMultiSelectMode(true); }
+              }}
+            />
+            {!compact && (
+              <MapIconButton
+                side="bottom"
+                label="طريقة الاستخدام"
+                icon={<HelpCircle />}
+                active={showHelp}
+                dismissIgnore="help"
+                onClick={() => { setShowHelp(v => !v); setShowLayers(false); }}
+              />
+            )}
+          </MapControlGroup>
+        );
+
+        return isMobile ? (
+          <div className="absolute top-2 left-2 right-2 z-[1000] flex flex-col gap-1.5 pointer-events-none">
+            {!externalSearchQuery && (
+              <div className="pointer-events-auto">
+                <MapSearchBar
+                  value={searchQuery}
+                  onChange={setSearchQuery}
+                  billboards={billboards}
+                  onSelectBillboard={focusOnBillboard}
+                  onNavigateToCoords={navigateToCoords}
+                  placeholder="ابحث عن لوحة أو مكان…"
+                />
+              </div>
+            )}
+            <div className="flex items-start justify-between gap-1.5">
+              <div className="pointer-events-auto flex min-w-0 flex-1 items-center gap-1 overflow-x-auto no-scrollbar py-0.5">
+                <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-border bg-card/95 px-2 text-[11px] font-semibold text-card-foreground backdrop-blur-sm">
+                  <MapPin className="h-3 w-3 text-primary-text" />
+                  <span className="font-manrope">{filteredBillboards.length}</span>
+                </span>
+                {!externalSearchQuery && statusChips}
+              </div>
+              <div className="pointer-events-auto shrink-0">{toolButtons}</div>
+            </div>
+          </div>
+        ) : (
+          <div
+            className="absolute top-3 left-3 right-3 z-[1000] grid items-start gap-3 pointer-events-none"
+            style={{ gridTemplateColumns: 'minmax(0,1fr) minmax(280px,480px) minmax(0,1fr)' }}
+          >
+            {/* Start (right in RTL): count */}
+            <div className="flex items-center justify-start pointer-events-auto">
+              <MapHeader billboardCount={filteredBillboards.length} compact={true} />
+            </div>
+
+            {/* Center: search + chips */}
+            <div className="flex flex-col items-stretch gap-1.5 pointer-events-auto">
               {!externalSearchQuery && (
                 <>
-                  <MapSearchBar
-                    value={searchQuery}
-                    onChange={setSearchQuery}
-                    billboards={billboards}
-                    onSelectBillboard={focusOnBillboard}
-                    onNavigateToCoords={navigateToCoords}
-                    placeholder="بحث..."
-                  />
-                  <div className="flex items-center gap-1.5 overflow-x-auto py-0.5 no-scrollbar">
-                    {nearbyCount > 0 && (
-                      <span className="px-2.5 py-1 rounded-full text-[9px] font-extrabold bg-green-500/10 border border-green-500/20 text-green-400 animate-pulse flex items-center gap-1 shrink-0">
-                        <span className="w-1 h-1 rounded-full bg-green-400" />
-                        {nearbyCount} قريبة
-                      </span>
-                    )}
-                    {[
-                      { key: 'available', label: 'متاح', color: STATUS_PALETTE.available.chip },
-                      { key: 'rented',    label: 'مؤجر', color: STATUS_PALETTE.rented.chip },
-                      { key: 'reserved',  label: 'محجوز', color: STATUS_PALETTE.reserved.chip },
-                      { key: 'maintenance',label:'صيانة', color: STATUS_PALETTE.maintenance.chip },
-                    ].map(chip => {
-                      const isActive = localStatusFilter.includes(chip.key);
-                      return (
-                        <button key={chip.key}
-                          onClick={() => setLocalStatusFilter(prev => prev.includes(chip.key) ? prev.filter(k => k !== chip.key) : [...prev, chip.key])}
-                          className={`px-3 py-1 rounded-full text-[10px] font-bold border transition-all shrink-0 ${ isActive ? 'bg-primary border-primary text-primary-foreground' : `${chip.color} hover:bg-white/5` }`}
-                          style={{ fontFamily: 'Tajawal, sans-serif' }}
-                        >{chip.label}</button>
-                      );
-                    })}
-                    {localStatusFilter.length > 0 && (
-                      <button onClick={() => setLocalStatusFilter([])}
-                        className="px-2 py-1 rounded-full text-[9px] font-bold bg-slate-800 text-slate-400 border border-slate-700 hover:text-white shrink-0"
-                        style={{ fontFamily: 'Tajawal, sans-serif' }}
-                      >إلغاء</button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleToggleSociet}
-                      aria-pressed={effectiveShowSociet}
-                      className={`px-3 py-1 rounded-full text-[10px] font-bold border transition-all shrink-0 ${
-                        effectiveShowSociet
-                          ? 'bg-amber-600 border-amber-500 text-white shadow-md'
-                          : 'bg-slate-900/70 border-white/15 text-slate-300 hover:bg-white/10'
-                      }`}
-                      style={{ fontFamily: 'Tajawal, sans-serif' }}
-                    >سوسيت</button>
-                  </div>
-                </>
-              )}
-            </div>
-          ) : (
-            /* ── Desktop 3-column grid ── */
-            <div className="grid pointer-events-none" style={{ gridTemplateColumns: 'auto 1fr auto', alignItems: 'center', gap: '12px' }}>
-              {isDraggingPin && (
-                <div className="fixed top-24 left-1/2 -translate-x-1/2 z-[9999] bg-gradient-to-r from-amber-600 via-amber-700 to-amber-800 text-white font-extrabold px-6 py-3 rounded-2xl shadow-2xl border-2 border-amber-300 backdrop-blur-xl flex items-center gap-3 animate-pulse pointer-events-none">
-                  <MapPin className="h-6 w-6 text-amber-200 animate-bounce" />
-                  <span className="text-sm">جاري تحريك وسحب الدبوس ({draggingPinName}) للموقع الجديد...</span>
-                </div>
-              )}
-
-              {/* Col-1 LEFT: hint popover */}
-              <div className="flex items-center pointer-events-auto">
-                {!isMultiSelectMode && (
-                  <Popover>
-                    <PopoverTrigger asChild>
-                      <button
-                        className="bg-slate-950/85 backdrop-blur-xl border border-amber-500/30 text-amber-400 hover:text-amber-300 hover:border-amber-500 rounded-2xl px-3.5 py-2.5 shadow-xl flex items-center gap-2 text-xs font-extrabold transition-all cursor-pointer hover:bg-slate-900/90 active:scale-95"
-                        style={{ fontFamily: 'Tajawal, sans-serif' }}
-                      >
-                        <HelpCircle className="w-4 h-4 text-amber-500" />
-                        <span>طريقة الاستخدام</span>
-                      </button>
-                    </PopoverTrigger>
-                    <PopoverContent className="w-72 bg-slate-950/95 backdrop-blur-2xl border border-amber-500/30 text-slate-100 p-3.5 rounded-2xl shadow-2xl space-y-2 text-right z-[9999]" dir="rtl">
-                      <div className="font-extrabold text-amber-500 text-xs border-b border-white/10 pb-1.5 flex items-center gap-2">
-                        <Info className="w-4 h-4 text-amber-500" />
-                        <span style={{ fontFamily: 'Tajawal, sans-serif' }}>تعليمات التحكم في الخريطة</span>
-                      </div>
-                      <div className="space-y-1.5 text-xs" style={{ fontFamily: 'Tajawal, sans-serif' }}>
-                        <div className="flex items-center justify-between py-1 border-b border-white/5">
-                          <span className="text-slate-400 font-medium">عرض التفاصيل والكرت</span>
-                          <span className="font-bold text-white bg-white/5 px-2 py-0.5 rounded-md border border-white/10">نقرة واحدة</span>
-                        </div>
-                        <div className="flex items-center justify-between py-1 border-b border-white/5">
-                          <span className="text-slate-400 font-medium">تحديد متعدد للوحة</span>
-                          <span className="font-bold text-white bg-white/5 px-2 py-0.5 rounded-md border border-white/10">نقرتان متتاليتان</span>
-                        </div>
-                        <div className="flex items-center justify-between py-1 border-b border-white/5">
-                          <span className="text-slate-400 font-medium">تغيير موقع اللوحة</span>
-                          <span className="font-bold text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded-md border border-amber-500/20">سحب وإفلات الدبوس</span>
-                        </div>
-                        <div className="flex items-center justify-between py-1">
-                          <span className="text-slate-400 font-medium">إضافة لوحة جديدة</span>
-                          <span className="font-bold text-white bg-white/5 px-2 py-0.5 rounded-md border border-white/10">نقرتان على الخريطة</span>
-                        </div>
-                      </div>
-                    </PopoverContent>
-                  </Popover>
-                )}
-              </div>
-
-              {/* Col-2 CENTER: search + chips */}
-              {!externalSearchQuery && (
-                <div className="flex flex-col items-center gap-1.5 pointer-events-auto min-w-[320px] max-w-[500px] w-full mx-auto">
                   <MapSearchBar
                     value={searchQuery}
                     onChange={setSearchQuery}
@@ -3230,129 +3308,52 @@ export default function GoogleHomeMap({
                     billboards={billboards}
                     onSelectBillboard={focusOnBillboard}
                     onNavigateToCoords={navigateToCoords}
-                    placeholder="ابحث عن لوحة، شارع، منطقة، معلم..."
+                    placeholder="ابحث عن لوحة، شارع، منطقة، معلم…"
                   />
-                  <div className="flex items-center justify-center gap-1.5 overflow-x-auto py-0.5 no-scrollbar w-full">
-                    {nearbyCount > 0 && (
-                      <span className="px-2.5 py-1 rounded-full text-[9px] font-extrabold bg-green-500/10 border border-green-500/20 text-green-400 animate-pulse flex items-center gap-1 shrink-0">
-                        <span className="w-1 h-1 rounded-full bg-green-400" />
-                        {nearbyCount} قريبة
-                      </span>
-                    )}
-                    {[
-                      { key: 'available',   label: 'متاح',  color: STATUS_PALETTE.available.chip },
-                      { key: 'rented',      label: 'مؤجر',  color: STATUS_PALETTE.rented.chip },
-                      { key: 'reserved',    label: 'محجوز', color: STATUS_PALETTE.reserved.chip },
-                      { key: 'maintenance', label: 'صيانة', color: STATUS_PALETTE.maintenance.chip },
-                    ].map(chip => {
-                      const isActive = localStatusFilter.includes(chip.key);
-                      return (
-                        <button key={chip.key}
-                          onClick={() => setLocalStatusFilter(prev => prev.includes(chip.key) ? prev.filter(k => k !== chip.key) : [...prev, chip.key])}
-                          className={`px-3 py-1 rounded-full text-[10px] font-bold border transition-all shrink-0 cursor-pointer ${ isActive ? 'bg-primary border-primary text-primary-foreground shadow-md' : `${chip.color} hover:bg-white/5` }`}
-                          style={{ fontFamily: 'Tajawal, sans-serif' }}
-                        >{chip.label}</button>
-                      );
-                    })}
-                    {localStatusFilter.length > 0 && (
-                      <button onClick={() => setLocalStatusFilter([])}
-                        className="px-2 py-1 rounded-full text-[9px] font-bold bg-slate-800 text-slate-400 border border-slate-700 hover:text-white shrink-0 cursor-pointer"
-                        style={{ fontFamily: 'Tajawal, sans-serif' }}
-                      >إلغاء</button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleToggleSociet}
-                      aria-pressed={effectiveShowSociet}
-                      className={`px-3 py-1 rounded-full text-[10px] font-bold border transition-all shrink-0 cursor-pointer ${
-                        effectiveShowSociet
-                          ? 'bg-amber-600 border-amber-500 text-white shadow-md'
-                          : 'bg-slate-900/70 border-white/15 text-slate-300 hover:bg-white/10 hover:text-white'
-                      }`}
-                      style={{ fontFamily: 'Tajawal, sans-serif' }}
-                    >سوسيت</button>
-                  </div>
-                </div>
+                  <div className="flex items-center justify-center gap-1 overflow-x-auto no-scrollbar">{statusChips}</div>
+                </>
               )}
-              {externalSearchQuery && <div />/* spacer col-2 */}
-
-              {/* Col-3 RIGHT: action buttons */}
-              <div className="flex items-center justify-end gap-2 pointer-events-auto">
-                {/* Pin Lock/Unlock toggle for movement protection */}
-                {allowLocationEdit && (
-                <button
-                  onClick={() => {
-                    const next = !isPinDragEnabled;
-                    setIsPinDragEnabled(next);
-                    if (next) {
- toast.info(' تم تفعيل وضع تحريك اللوحات — يمكنك سحب وإفلات الدبابيس الآن', { duration: 4000 });
-                    } else {
- toast.success(' تم قفل تحريك اللوحات — المواقع آمنة الآن من أي سحب غير مقصود');
-                    }
-                  }}
-                  className={`flex items-center justify-center gap-1.5 rounded-xl transition-all shadow-md border px-3 py-2 text-xs font-extrabold whitespace-nowrap cursor-pointer ${
-                    isPinDragEnabled
-                      ? 'bg-amber-600 border-amber-500 text-white shadow-[0_0_15px_rgba(245,158,11,0.4)] animate-pulse'
-                      : 'bg-slate-950/85 backdrop-blur-md text-slate-300 border-amber-500/20 hover:border-amber-500/50 hover:text-amber-400'
-                  }`}
-                  style={{ fontFamily: 'Tajawal, sans-serif' }}
-                  title={isPinDragEnabled ? 'انقر لقفل حركة الدبابيس' : 'انقر لتفعيل تحريك وسحب الدبابيس'}
-                >
-                  {isPinDragEnabled ? <Unlock className="w-4 h-4 text-white" /> : <Lock className="w-4 h-4 text-amber-500" />}
-                  <span>{isPinDragEnabled ? 'تعديل المواقع مفعّل' : 'قفل المواقع'}</span>
-                </button>
-                )}
-
-                {/* Multi-select toggle */}
-                <button
-                  onClick={() => {
-                    setIsMultiSelectMode(!isMultiSelectMode);
-                    if (isMultiSelectMode) { setSelectedBillboardIds(new Set()); setIsDrawingMode(false); setDrawingPoints([]); }
-                  }}
-                  className={`flex items-center justify-center gap-1.5 rounded-xl transition-all shadow-md border px-3 py-2 text-xs font-extrabold whitespace-nowrap cursor-pointer ${
-                    isMultiSelectMode
-                      ? 'bg-amber-600 border-amber-500 text-white shadow-[0_0_12px_rgba(245,158,11,0.3)] animate-pulse'
-                      : 'bg-slate-950/80 backdrop-blur-md text-slate-300 border-amber-500/20 hover:border-amber-500/50 hover:text-amber-500'
-                  }`}
-                  style={{ fontFamily: 'Tajawal, sans-serif' }}
-                  title="تحديد متعدد للوحات"
-                >
-                  <CheckSquare className="w-4 h-4" />
-                  تحديد متعدد
-                </button>
-
-                {/* Pen selection drawing tool button */}
-                <button
-                  onClick={() => {
-                    if (isDrawingMode) { setIsDrawingMode(false); setDrawingPoints([]); }
-                    else { setIsDrawingMode(true); setDrawingPoints([]); setIsMultiSelectMode(true); }
-                  }}
-                  className={`flex items-center justify-center gap-1.5 rounded-xl transition-all shadow-md border px-3 py-2 text-xs font-extrabold whitespace-nowrap cursor-pointer ${
-                    isDrawingMode
-                      ? 'bg-indigo-600 border-indigo-500 text-white shadow-[0_0_12px_rgba(99,102,241,0.3)] animate-pulse'
-                      : 'bg-slate-950/80 backdrop-blur-md text-slate-300 border-indigo-500/20 hover:border-indigo-500/50 hover:text-indigo-500'
-                  }`}
-                  style={{ fontFamily: 'Tajawal, sans-serif' }}
-                  title="تحديد بالرسم"
-                >
-                  <PenTool className="w-4 h-4" />
-                  تحديد بالرسم
-                </button>
-
-                {/* Billboard count badge (compact glass badge) */}
-                <MapHeader billboardCount={filteredBillboards.length} compact={true} />
-              </div>
             </div>
-          )}
-        </div>
+
+            {/* End (left in RTL): tools */}
+            <div className="flex items-center justify-end pointer-events-auto">{toolButtons}</div>
+          </div>
+        );
+      })()}
+
+      {/* How-to panel */}
+      {showHelp && !compact && (
+        <MapPanel
+          title="طريقة الاستخدام"
+          icon={<Info />}
+          onClose={() => setShowHelp(false)}
+          ignoreKey="help"
+          className={`absolute z-[2000] ${isMobile ? 'left-2 right-2 bottom-2 max-h-[60%]' : 'top-[60px] left-3 w-72 max-h-[calc(100%-72px)]'}`}
+        >
+          <dl className="space-y-0.5 text-xs">
+            {[
+              ['عرض تفاصيل اللوحة', 'نقرة على الدبوس'],
+              ['تحديد عدة لوحات', 'نقرتان متتاليتان'],
+              ['تغيير موقع لوحة', 'افتح القفل ثم اسحب الدبوس'],
+              ['إضافة لوحة جديدة', 'نقرة يمنى على الخريطة'],
+              ['نسخ إحداثيات نقطة', 'نقرتان على الخريطة'],
+              ['إغلاق أي نافذة', 'Esc أو النقر خارجها'],
+            ].map(([what, how]) => (
+              <div key={what} className="flex items-center justify-between gap-3 rounded-md px-2 py-1.5 odd:bg-muted/50">
+                <dt className="text-muted-foreground">{what}</dt>
+                <dd className="font-semibold text-foreground">{how}</dd>
+              </div>
+            ))}
+          </dl>
+        </MapPanel>
       )}
 
       {/* Filter info banner — appears below top bar without overlapping */}
       {!isTracking && (externalSearchQuery || (externalStatusFilter && externalStatusFilter.length > 0) || (externalCityFilter && externalCityFilter.length > 0) || (externalSizeFilter && externalSizeFilter.length > 0) || (externalMunicipalityFilter && externalMunicipalityFilter.length > 0)) && (
-        <div className={`absolute z-[990] bg-amber-600/95 backdrop-blur-md border border-amber-500/30 text-white shadow-xl pointer-events-none ${
+        <div className={`absolute z-[990] bg-primary text-primary-foreground border border-primary shadow-md pointer-events-none ${
           isMobile
-            ? 'top-[110px] left-2.5 right-2.5 rounded-xl px-3 py-2 text-center'
-            : 'top-[72px] left-1/2 -translate-x-1/2 rounded-xl px-4 py-2'
+            ? 'top-[96px] left-2 right-2 rounded-lg px-3 py-1.5 text-center'
+            : 'top-[86px] left-1/2 -translate-x-1/2 rounded-lg px-3 py-1.5'
         }`} style={{ fontFamily: 'Tajawal, sans-serif' }}>
           <p className={`font-bold ${isMobile ? 'text-[10px]' : 'text-xs'}`}>
             تم تفعيل فلاتر خارجية: {filteredBillboards.length} لوحة مطابقة
@@ -3363,10 +3364,10 @@ export default function GoogleHomeMap({
       {/* Drawing instruction — below top bar */}
       {isDrawingMode && (
         <div className={`absolute z-[2000] pointer-events-auto ${
-          isMobile ? 'top-[110px] left-2.5 right-2.5' : 'top-[72px] left-4 right-auto'
+          isMobile ? 'top-[96px] left-2 right-2' : 'top-[60px] left-3 right-auto'
         }`}>
-          <div className="flex items-center justify-between gap-3 bg-slate-950/95 backdrop-blur-md border border-indigo-500/30 rounded-xl px-4 py-2.5 shadow-lg">
-            <span className="text-white font-bold text-xs" style={{ fontFamily: 'Tajawal, sans-serif' }}>
+          <div className="flex items-center justify-between gap-3 bg-card/95 text-card-foreground backdrop-blur-sm border border-border rounded-lg px-3 py-2 shadow-md">
+            <span className="font-semibold text-xs" style={{ fontFamily: 'Tajawal, sans-serif' }}>
               رسم منطقة التحديد: {drawingPoints.length} نقاط
             </span>
             <div className="flex items-center gap-1.5">
@@ -3397,12 +3398,12 @@ export default function GoogleHomeMap({
                   toast.success(`تم تحديد ${selectedIds.size} لوحة داخل المنطقة المرسومة`);
                 }}
                 disabled={drawingPoints.length < 3}
-                className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-lg px-2.5 py-1 text-xs font-bold transition-all"
+                className="h-8 bg-primary hover:bg-primary/90 disabled:opacity-50 text-primary-foreground rounded-md px-2.5 text-xs font-bold transition-colors"
                 style={{ fontFamily: 'Tajawal, sans-serif' }}
               >تأكيد التحديد</button>
               <button
                 onClick={() => setDrawingPoints([])}
-                className="bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg px-2.5 py-1 text-xs font-bold transition-all"
+                className="h-8 border border-border hover:bg-muted text-foreground rounded-md px-2.5 text-xs font-bold transition-colors"
                 style={{ fontFamily: 'Tajawal, sans-serif' }}
               >مسح النقاط</button>
             </div>
@@ -3413,10 +3414,10 @@ export default function GoogleHomeMap({
       {/* Multi-select instruction banner */}
       {isMultiSelectMode && !isDrawingMode && (
         <div className={`absolute z-[1000] pointer-events-none ${
-          isMobile ? 'top-[110px] left-2.5 right-2.5' : 'top-[72px] left-4 right-auto'
+          isMobile ? 'top-[96px] left-2 right-2' : 'top-[60px] left-3 right-auto'
         }`}>
-          <div className="bg-amber-600/95 backdrop-blur-md border border-amber-500/30 rounded-xl px-4 py-2 shadow-lg">
-            <p className="text-white font-bold text-xs" style={{ fontFamily: 'Tajawal, sans-serif' }}>
+          <div className="bg-primary border border-primary rounded-lg px-3 py-1.5 shadow-md">
+            <p className="text-primary-foreground font-bold text-xs" style={{ fontFamily: 'Tajawal, sans-serif' }}>
               اضغط على الدبابيس لتحديدها • {selectedBillboardIds.size} لوحة محددة حالياً
             </p>
           </div>
@@ -3425,34 +3426,34 @@ export default function GoogleHomeMap({
 
       {/* Stats Overlay Panel inside Map */}
       {showStatsOverlay && (
-        <div className={`absolute z-[1000] pointer-events-auto bg-slate-950/90 backdrop-blur-xl border border-white/10 rounded-2xl p-4 shadow-2xl overflow-y-auto text-right ${
+        <div className={`absolute z-[1000] pointer-events-auto bg-card/95 text-card-foreground backdrop-blur-sm border border-border rounded-lg p-3 shadow-md overflow-y-auto text-right ${
           isMobile
-            ? 'bottom-[60px] left-2.5 right-2.5 max-w-none max-h-[140px]'
+            ? 'bottom-2 left-2 w-[min(240px,calc(100%-64px))] max-h-[35%]'
             : (isMultiSelectMode && selectedBillboardIds.size > 0
-                ? 'bottom-[130px] left-4 max-w-[280px] max-h-[200px]'
-                : 'bottom-[70px] left-4 max-w-[280px] max-h-[200px]')
+                ? 'bottom-[72px] left-3 w-64 max-h-[40%]'
+                : 'bottom-3 left-3 w-64 max-h-[40%]')
         }`} style={{ fontFamily: 'Tajawal, sans-serif' }}>
           {selectedBillboardIds.size > 0 ? (
             <div>
-              <h4 className="text-amber-500 font-extrabold text-xs mb-2 border-b border-white/10 pb-1.5 flex items-center justify-between">
+              <h4 className="text-primary-text font-extrabold text-xs mb-2 border-b border-border pb-1.5 flex items-center justify-between">
                 <button 
                   onClick={() => setSelectedBillboardIds(new Set())}
-                  className="text-[10px] text-red-400 hover:text-red-300 font-normal bg-red-500/10 px-2 py-0.5 rounded-lg border border-red-500/20"
+                  className="text-[10px] text-red-700 dark:text-red-400 hover:text-destructive font-normal bg-red-500/10 px-2 py-0.5 rounded-lg border border-red-500/20"
                 >
                   إلغاء التحديد
                 </button>
                 <span>إحصائيات التحديد ({selectedBillboardIds.size} لوحة)</span>
               </h4>
               <div className="space-y-1.5 text-xs">
-                <div className="flex items-center justify-between text-slate-300 font-bold bg-white/5 p-1.5 rounded-lg">
-                  <span className="text-amber-400">{selectionStats.totalMeters.toLocaleString('en-US', { maximumFractionDigits: 2 })} م²</span>
+                <div className="flex items-center justify-between text-foreground/80 font-bold bg-muted/60 p-1.5 rounded-lg">
+                  <span className="text-primary-text">{selectionStats.totalMeters.toLocaleString('en-US', { maximumFractionDigits: 2 })} م²</span>
                   <span>إجمالي أمتار المحددة:</span>
                 </div>
                 <div className="space-y-1 mt-2">
                   {selectionStats.sizeStats.map(stat => (
-                    <div key={stat.size} className="flex items-center justify-between text-slate-400 text-[11px] border-b border-white/5 pb-1">
+                    <div key={stat.size} className="flex items-center justify-between text-muted-foreground text-[11px] border-b border-border/60 pb-1">
                       <span>{stat.totalMeters.toLocaleString('en-US', { maximumFractionDigits: 2 })} م² ({stat.count})</span>
-                      <span className="font-medium text-slate-300">{stat.size}</span>
+                      <span className="font-medium text-foreground/80">{stat.size}</span>
                     </div>
                   ))}
                 </div>
@@ -3460,17 +3461,17 @@ export default function GoogleHomeMap({
             </div>
           ) : (
             <div>
-              <h4 className="text-slate-300 font-extrabold text-xs mb-2 border-b border-white/10 pb-1.5">إحصائيات اللوحات العامة ({generalStats.totalCount} لوحة)</h4>
+              <h4 className="text-foreground/80 font-extrabold text-xs mb-2 border-b border-border pb-1.5">إحصائيات اللوحات العامة ({generalStats.totalCount} لوحة)</h4>
               <div className="space-y-1.5 text-xs">
-                <div className="flex items-center justify-between text-slate-300 font-bold bg-white/5 p-1.5 rounded-lg">
-                  <span className="text-emerald-400">{generalStats.totalMeters.toLocaleString('en-US', { maximumFractionDigits: 2 })} م²</span>
+                <div className="flex items-center justify-between text-foreground/80 font-bold bg-muted/60 p-1.5 rounded-lg">
+                  <span className="text-emerald-700 dark:text-emerald-400">{generalStats.totalMeters.toLocaleString('en-US', { maximumFractionDigits: 2 })} م²</span>
                   <span>إجمالي الأمتار:</span>
                 </div>
                 <div className="space-y-1 mt-2">
                   {generalStats.sizeStats.map(stat => (
-                    <div key={stat.size} className="flex items-center justify-between text-slate-400 text-[11px] border-b border-white/5 pb-1">
+                    <div key={stat.size} className="flex items-center justify-between text-muted-foreground text-[11px] border-b border-border/60 pb-1">
                       <span>{stat.totalMeters.toLocaleString('en-US', { maximumFractionDigits: 2 })} م² ({stat.count})</span>
-                      <span className="font-medium text-slate-300">{stat.size}</span>
+                      <span className="font-medium text-foreground/80">{stat.size}</span>
                     </div>
                   ))}
                 </div>
@@ -3484,18 +3485,18 @@ export default function GoogleHomeMap({
       {isMultiSelectMode && selectedBillboardIds.size > 0 && (
         <div className={`absolute z-[2000] pointer-events-auto ${
           isMobile
-            ? 'bottom-[160px] left-2.5 right-2.5'
-            : 'bottom-4 left-1/2 -translate-x-1/2'
+            ? 'bottom-2 left-2 right-14'
+            : 'bottom-3 left-1/2 -translate-x-1/2'
         }`}>
-          <div className="flex items-center justify-between gap-3 bg-slate-950/90 backdrop-blur-xl border border-amber-500/30 rounded-2xl px-4 py-3 shadow-2xl">
-            <span className="text-xs font-bold text-amber-500 whitespace-nowrap" style={{ fontFamily: 'Tajawal, sans-serif' }}>
+          <div className="flex items-center justify-between gap-2 bg-card/95 text-card-foreground backdrop-blur-sm border border-border rounded-lg px-2.5 py-2 shadow-md overflow-x-auto no-scrollbar">
+            <span className="text-xs font-bold text-primary-text whitespace-nowrap" style={{ fontFamily: 'Tajawal, sans-serif' }}>
               {selectedBillboardIds.size} لوحة محددة
             </span>
-            <div className="w-px h-6 bg-white/10" />
+            <div className="w-px h-6 bg-muted" />
             <div className="flex items-center gap-2">
               <button
                 onClick={exportSelectedToExcel}
-                className="flex items-center gap-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/20 rounded-xl px-3 py-2 text-xs font-bold transition-all"
+                className="flex items-center gap-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 rounded-xl px-3 py-2 text-xs font-bold transition-all"
                 style={{ fontFamily: 'Tajawal, sans-serif' }}
               >
                 <Download className="w-4 h-4" />
@@ -3503,7 +3504,7 @@ export default function GoogleHomeMap({
               </button>
               <button
                 onClick={openSelectedInGoogleMaps}
-                className="flex items-center gap-1.5 bg-blue-500/10 hover:bg-blue-500/20 text-blue-400 border border-blue-500/20 rounded-xl px-3 py-2 text-xs font-bold transition-all"
+                className="flex items-center gap-1.5 bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-400 border border-blue-500/20 rounded-xl px-3 py-2 text-xs font-bold transition-all"
                 style={{ fontFamily: 'Tajawal, sans-serif' }}
               >
                 <Route className="w-4 h-4" />
@@ -3512,7 +3513,7 @@ export default function GoogleHomeMap({
               {onDeleteSelected && (
                 <button
                   onClick={() => { onDeleteSelected(); setSelectedBillboardIds(new Set()); }}
-                  className="flex items-center gap-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-xl px-3 py-2 text-xs font-bold transition-all"
+                  className="flex items-center gap-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-700 dark:text-red-400 border border-red-500/20 rounded-xl px-3 py-2 text-xs font-bold transition-all"
                   style={{ fontFamily: 'Tajawal, sans-serif' }}
                 >
                   <X className="w-4 h-4" />
@@ -3522,7 +3523,7 @@ export default function GoogleHomeMap({
             </div>
             <button
               onClick={() => { setSelectedBillboardIds(new Set()); }}
-              className="flex items-center justify-center w-8 h-8 rounded-lg text-slate-400 hover:text-red-500 hover:bg-white/5 transition-colors"
+              className="flex items-center justify-center w-8 h-8 rounded-lg text-muted-foreground hover:text-destructive hover:bg-muted transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
@@ -3530,238 +3531,115 @@ export default function GoogleHomeMap({
         </div>
       )}
 
-      {/* Right Control Buttons */}
+      {/* Right control rail: zoom | layers | location | fullscreen */}
       {(!isMobile || !selectedBillboardForCard) && (
         <div className={`absolute z-[1000] pointer-events-auto ${
-          isMobile
-            ? 'bottom-[160px] right-2.5'
-            : isFullscreen ? 'top-[88px] right-5' : 'top-[88px] right-4'
+          isMobile ? 'right-2 bottom-14' : 'right-3 top-[60px]'
         }`}>
-          <div className={`flex flex-col gap-1.5 bg-slate-950/80 backdrop-blur-md border border-amber-500/20 shadow-2xl ${
-            isMobile ? 'rounded-2xl p-1.5' : 'rounded-2xl p-1.5'
-          }`}>
-            {isMobile && (
-              <>
-                {/* Multi-select Toggle */}
-                <button
-                  onClick={() => {
-                    setIsMultiSelectMode(!isMultiSelectMode);
-                    if (isMultiSelectMode) {
-                      setSelectedBillboardIds(new Set());
-                      setIsDrawingMode(false);
-                      setDrawingPoints([]);
-                    }
-                  }}
-                  className={`w-10 h-10 flex items-center justify-center rounded-xl transition-all border cursor-pointer ${
-                    isMultiSelectMode
-                      ? 'bg-amber-600 border-amber-500 text-white shadow-[0_0_12px_rgba(245,158,11,0.3)] animate-pulse'
-                      : 'bg-slate-950/40 text-slate-300 border-transparent hover:text-amber-500'
-                  }`}
-                  title="تحديد متعدد"
-                >
-                  <CheckSquare className="w-5 h-5" />
-                </button>
-                {/* Pen Selection */}
-                <button
-                  onClick={() => {
-                    if (isDrawingMode) {
-                      setIsDrawingMode(false);
-                      setDrawingPoints([]);
-                    } else {
-                      setIsDrawingMode(true);
-                      setDrawingPoints([]);
-                      setIsMultiSelectMode(true);
-                    }
-                  }}
-                  className={`w-10 h-10 flex items-center justify-center rounded-xl transition-all border cursor-pointer ${
-                    isDrawingMode
-                      ? 'bg-indigo-600 border-indigo-500 text-white shadow-[0_0_12px_rgba(99,102,241,0.3)] animate-pulse'
-                      : 'bg-slate-950/40 text-slate-300 border-transparent hover:text-indigo-500'
-                  }`}
-                  title="تحديد بالرسم"
-                >
-                  <PenTool className="w-5 h-5" />
-                </button>
-                <div className="h-px bg-white/10 my-0.5" />
-              </>
-            )}
-            <MapControlButtons
-              isFullscreen={isFullscreen}
-              onToggleFullscreen={toggleFullscreen}
-              onZoomIn={handleZoomIn}
-              onZoomOut={handleZoomOut}
-              onToggleLayers={() => setShowLayers(!showLayers)}
-              onFitAll={fitAllMarkers}
-              onCenterOnUser={selectionActions ? undefined : handleCenterOnUser}
-              isSimpleTracking={isSimpleTracking}
-              onToggleSimpleTracking={selectionActions ? undefined : toggleSimpleTracking}
-              isMobile={isMobile}
-            />
-          </div>
+          <MapControlButtons
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={toggleFullscreen}
+            onZoomIn={handleZoomIn}
+            onZoomOut={handleZoomOut}
+            onToggleLayers={() => { setShowLayers(v => !v); setShowHelp(false); }}
+            layersOpen={showLayers}
+            onFitAll={fitAllMarkers}
+            onCenterOnUser={selectionActions ? undefined : handleCenterOnUser}
+            isSimpleTracking={isSimpleTracking}
+            onToggleSimpleTracking={selectionActions ? undefined : toggleSimpleTracking}
+            isMobile={isMobile && typeof window !== 'undefined' && window.innerWidth < 768}
+          />
         </div>
       )}
 
       {/* Layers Panel */}
       {showLayers && (
-        <div className={`absolute z-[2000] bg-slate-950/95 backdrop-blur-xl border border-amber-500/30 shadow-2xl animate-fade-in pointer-events-auto ${
-          isMobile 
-            ? 'bottom-32 right-2 rounded-2xl p-3 w-36' 
-            : 'top-20 right-20 rounded-2xl p-4 w-56'
-        }`} style={{ fontFamily: 'Tajawal, sans-serif' }}>
-          <h4 className={`text-amber-500 font-extrabold mb-2 text-right border-b border-white/5 pb-1 ${isMobile ? 'text-[10px]' : 'text-xs'}`}>الطبقات والخرائط</h4>
-          <div className="space-y-1">
+        <MapPanel
+          title="الطبقات ونوع الخريطة"
+          icon={<Layers />}
+          onClose={() => setShowLayers(false)}
+          ignoreKey="layers"
+          className={`absolute z-[2000] ${
+            isMobile ? 'left-2 right-2 bottom-2 max-h-[65%]' : 'top-[60px] right-[60px] w-60 max-h-[calc(100%-72px)]'
+          }`}
+        >
+          <MapPanelSection title="نوع الخريطة">
             {[
               { type: 'satellite' as const, label: 'قمر صناعي' },
               { type: 'roadmap' as const, label: 'خريطة عادية' },
               { type: 'styled' as const, label: 'خريطة ذهبية' },
-              { type: 'detailed' as const, label: 'بدون مسميات' }
-            ].map((layer) => (
-              <button
+              { type: 'detailed' as const, label: 'بدون مسميات' },
+            ].map(layer => (
+              <MapOption
                 key={layer.type}
-                onClick={() => { setMapType(layer.type); }}
-                className={`w-full flex items-center justify-end gap-1 rounded-xl transition-all ${
-                  isMobile ? 'px-2 py-1.5 text-[9px]' : 'px-3.5 py-2.5 text-xs'
-                } font-bold ${
-                  mapType === layer.type 
-                    ? 'bg-amber-600 text-white shadow-md' 
-                    : 'bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                {layer.label}
-              </button>
+                label={layer.label}
+                selected={mapType === layer.type}
+                onClick={() => setMapType(layer.type)}
+                trailing={mapType === layer.type ? <Check className="h-3.5 w-3.5" /> : null}
+              />
             ))}
-          </div>
-          
-          {/* Labels toggle */}
-          {mapType === 'satellite' && mapProvider === 'openstreetmap' && (
-            <>
-              <div className="border-t border-white/5 my-2" />
-              <button
-                onClick={() => setShowLabels(!showLabels)}
-                className={`w-full flex items-center justify-between rounded-xl font-bold transition-all ${
-                  isMobile ? 'px-2 py-1.5 text-[9px]' : 'px-3.5 py-2.5 text-xs'
-                } ${
-                  showLabels
-                    ? 'bg-amber-600 text-white'
-                    : 'bg-white/5 text-slate-300 hover:bg-white/10'
-                }`}
-              >
- <span>{showLabels ? ' مفعّل' : 'ملغى'}</span>
-                <span>المسميات</span>
-              </button>
-            </>
-          )}
+          </MapPanelSection>
 
-          {/* Satellite provider selector */}
           {mapType === 'satellite' && mapProvider === 'openstreetmap' && (
-            <>
-              <div className="border-t border-white/5 my-2" />
-              <h5 className="text-amber-500/80 font-bold text-right text-[10px] mb-1.5">مزود صور القمر الصناعي</h5>
-              <div className="space-y-1">
-                {SATELLITE_PROVIDERS.map((p) => (
+            <MapPanelSection title="صور القمر الصناعي">
+              <MapSwitchRow label="إظهار المسميات" checked={showLabels} onChange={() => setShowLabels(!showLabels)} />
+              <div className="grid grid-cols-3 gap-1 px-1 pt-1" role="group" aria-label="مزود صور القمر الصناعي">
+                {SATELLITE_PROVIDERS.map(p => (
                   <button
                     key={p.id}
+                    type="button"
+                    aria-pressed={satelliteProvider === p.id}
                     onClick={() => {
                       setSatelliteProvider(p.id);
-                      localStorage.setItem("osm_satellite_provider", p.id);
+                      localStorage.setItem('osm_satellite_provider', p.id);
                     }}
-                    className={`w-full flex items-center justify-end gap-1 rounded-xl transition-all ${
-                      isMobile ? 'px-2 py-1 text-[8px]' : 'px-3 py-1.5 text-[11px]'
-                    } font-bold ${
+                    className={`h-8 rounded-md border text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                       satelliteProvider === p.id
-                        ? 'bg-amber-600 text-white'
-                        : 'bg-white/5 text-slate-400 hover:bg-white/10 hover:text-white'
+                        ? 'border-primary bg-primary/15 text-primary-text'
+                        : 'border-border text-foreground/80 hover:bg-muted'
                     }`}
                   >
                     {p.labelAr}
                   </button>
                 ))}
               </div>
-            </>
+            </MapPanelSection>
           )}
-          
-          {/* Societ toggle */}
-          <div className="border-t border-white/5 my-2" />
-          <button
-            type="button"
-            onClick={handleToggleSociet}
-            className={`w-full flex items-center justify-between rounded-xl font-bold transition-all cursor-pointer ${
-              isMobile ? 'px-2 py-1.5 text-[9px]' : 'px-3.5 py-2.5 text-xs'
-            } ${
-              effectiveShowSociet
-                ? 'bg-amber-600 text-white'
-                : 'bg-white/5 text-slate-300 hover:bg-white/10'
-            }`}
-          >
-            <span>{effectiveShowSociet ? 'معروض' : 'مخفي'}</span>
-            <span>لوحات سوسيت</span>
-          </button>
 
-          {/* Field Photos toggle */}
-          <div className="border-t border-white/5 my-2" />
-          <button
-            onClick={() => {
-              const next = !showFieldPhotos;
-              if (next) refetchPhotos();
-              setShowFieldPhotos(next);
-            }}
-            className={`w-full flex items-center justify-between rounded-xl font-bold transition-all ${
-              isMobile ? 'px-2 py-1.5 text-[9px]' : 'px-3.5 py-2.5 text-xs'
-            } ${
-              showFieldPhotos
-                ? 'bg-amber-600 text-white'
-                : 'bg-white/5 text-slate-300 hover:bg-white/10'
-            }`}
-          >
- <span>{showFieldPhotos ? '' : ''}</span>
-            <span className="flex items-center gap-1.5"><Camera className="w-3.5 h-3.5" /> صور ميدانية</span>
-          </button>
-          <button
-            onClick={() => setShowPhotoUpload(true)}
-            className={`w-full flex items-center justify-center gap-1.5 rounded-xl font-bold transition-all bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 ${
-              isMobile ? 'px-2 py-1 text-[9px] mt-1' : 'px-3.5 py-2 text-xs mt-1.5'
-            }`}
-          >
-            <Camera className="w-3.5 h-3.5" /> رفع صور ميدانية
-          </button>
-          <button
-            onClick={() => setShowOrbitCalibration(true)}
-            className={`w-full flex items-center justify-center gap-1.5 rounded-xl font-bold transition-all bg-violet-500/10 text-violet-400 hover:bg-violet-500/20 ${
-              isMobile ? 'px-2 py-1 text-[9px] mt-1' : 'px-3.5 py-2 text-xs mt-1.5'
-            }`}
-          >
-            <Target className="w-3.5 h-3.5" /> معايرة مدار الصور
-          </button>
-          
-          <button
-            onClick={() => setShowLayers(false)}
-            className={`w-full mt-2 py-1.5 rounded-xl font-bold bg-white/5 text-slate-400 hover:bg-white/10 hover:text-white transition-all ${
-              isMobile ? 'text-[8px]' : 'text-xs'
-            }`}
-          >
-            إغلاق النافذة
-          </button>
-        </div>
+          <MapPanelSection title="عناصر إضافية">
+            <MapSwitchRow label="لوحات سوسيت" checked={effectiveShowSociet} onChange={handleToggleSociet} />
+            <MapSwitchRow
+              label="صور ميدانية"
+              icon={<Camera />}
+              checked={showFieldPhotos}
+              onChange={() => {
+                const next = !showFieldPhotos;
+                if (next) refetchPhotos();
+                setShowFieldPhotos(next);
+              }}
+            />
+          </MapPanelSection>
+
+          <MapPanelSection title="الصور الميدانية">
+            <MapOption label="رفع صور ميدانية" icon={<Camera />} onClick={() => { setShowLayers(false); setShowPhotoUpload(true); }} />
+            <MapOption label="معايرة مدار الصور" icon={<Target />} onClick={() => { setShowLayers(false); setShowOrbitCalibration(true); }} />
+          </MapPanelSection>
+        </MapPanel>
       )}
 
       {/* Orbit Calibration Panel */}
       {showOrbitCalibration && (
-        <div className={`absolute z-[1100] pointer-events-auto ${
-          isMobile ? 'top-[68px] left-2.5 right-2.5' : 'top-16 left-4 w-80'
-        }`}>
-          <div className="bg-slate-950/95 backdrop-blur-xl border border-violet-500/30 rounded-2xl shadow-2xl p-4 space-y-4" dir="rtl" style={{ fontFamily: 'Tajawal, sans-serif' }}>
-            <div className="flex items-center justify-between">
-              <h3 className="font-extrabold text-sm flex items-center gap-2">
-                <Target className="w-4 h-4 text-violet-400" />
-                معايرة مدار الصور الميدانية
-              </h3>
-              <button onClick={() => setShowOrbitCalibration(false)} className="text-slate-400 hover:text-white text-lg leading-none">&times;</button>
-            </div>
-            
-            <div className="space-y-2.5">
+        <MapPanel
+          title="معايرة مدار الصور الميدانية"
+          icon={<Target />}
+          onClose={() => setShowOrbitCalibration(false)}
+          className={`absolute z-[2000] ${isMobile ? 'left-2 right-2 bottom-2 max-h-[65%]' : 'top-[60px] right-[60px] w-72'}`}
+        >
+          <div className="space-y-3 p-1">
+            <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-400">قطر المدار الحالي</span>
-                <span className="font-extrabold text-violet-400">{calibrationRadius} متر</span>
+                <span className="text-muted-foreground">قطر المدار الحالي</span>
+                <span className="font-manrope font-bold text-primary-text">{calibrationRadius} م</span>
               </div>
               <Slider
                 min={10}
@@ -3773,13 +3651,15 @@ export default function GoogleHomeMap({
                   googlePhotoCirclesRef.current.forEach(c => c.setRadius(val));
                 }}
               />
-              <div className="flex justify-between text-[10px] text-slate-500 font-bold">
+              <div className="flex justify-between font-manrope text-[10px] text-muted-foreground">
                 <span>10م</span><span>250م</span><span>500م</span>
               </div>
             </div>
 
             <div className="flex gap-2">
-              <button
+              <Button
+                size="sm"
+                className="flex-1"
                 onClick={async () => {
                   try {
                     await updateAllOrbit.mutateAsync(calibrationRadius);
@@ -3790,15 +3670,16 @@ export default function GoogleHomeMap({
                       .upsert({ setting_key: 'field_photo_orbit_radius', setting_value: String(calibrationRadius) }, { onConflict: 'setting_key' });
                     toast.success(`تم تطبيق ${calibrationRadius}م على جميع الصور بنجاح`);
                   } catch (e) {
-                    toast.error('فشل تحديث المدار');
+                    toast.error('تعذّر تحديث المدار، حاول مرة أخرى');
                   }
                 }}
                 disabled={updateAllOrbit.isPending}
-                className="flex-1 bg-violet-600 hover:bg-violet-700 text-white rounded-xl py-2 text-xs font-bold transition-all disabled:opacity-50"
               >
-                {updateAllOrbit.isPending ? 'جاري الحفظ...' : `تطبيق على الكل`}
-              </button>
-              <button
+                {updateAllOrbit.isPending ? 'جاري الحفظ…' : 'تطبيق على كل الصور'}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
                 onClick={() => {
                   setGlobalOrbitRadius(calibrationRadius);
                   (window as any).__globalOrbitRadius = calibrationRadius;
@@ -3809,26 +3690,25 @@ export default function GoogleHomeMap({
                   }
                   toast.success(`تم حفظ مدار المعاينة مؤقتاً: ${calibrationRadius}م`);
                 }}
-                className="bg-white/5 hover:bg-white/10 text-slate-300 rounded-xl py-2 px-3 text-xs font-bold transition-colors"
               >
                 معاينة فقط
-              </button>
+              </Button>
             </div>
           </div>
-        </div>
+        </MapPanel>
       )}
 
       {/* Legend */}
-      {!isTracking && (!isMobile || !selectedBillboardForCard) && (
+      {!isTracking && !compact && (!isMobile || !selectedBillboardForCard) && (
         <div className={`absolute z-[1000] pointer-events-auto ${
-          isMobile ? 'bottom-2.5 right-2.5' : 'bottom-4 right-4'
+          isMobile ? 'bottom-2 right-2' : 'bottom-3 right-3'
         }`}>
-          <MapLegend 
-            billboards={billboards} 
-            collapsed={isMobile} 
+          <MapLegend
+            billboards={billboards}
+            collapsed={true}
             activeStatuses={localStatusFilter}
             onToggleStatus={(statusKey) => {
-              setLocalStatusFilter(prev => 
+              setLocalStatusFilter(prev =>
                 prev.includes(statusKey)
                   ? prev.filter(k => k !== statusKey)
                   : [...prev, statusKey]
@@ -3862,24 +3742,13 @@ export default function GoogleHomeMap({
         onSmartRouteChange={handleSmartRouteChange}
       />
 
-      {/* Provider Toggle */}
-      {!isTracking && (
-        <div className={`absolute z-[1000] pointer-events-auto ${
-          isMobile ? 'bottom-2.5 left-2.5' : 'bottom-4 left-4'
-        }`}>
-          <div className={`flex items-center bg-slate-950/80 backdrop-blur-md border border-amber-500/20 shadow-2xl ${
-            isMobile ? 'gap-0 rounded-xl p-0.5' : 'gap-1 rounded-2xl p-1.5'
-          }`}>
-            <div
-              className={`flex items-center gap-1 font-bold bg-amber-600 text-white shadow-md font-extrabold ${
-                isMobile ? 'px-2 py-1.5 rounded-lg text-[9px]' : 'px-4 py-2.5 rounded-xl text-sm gap-2'
-              }`}
-              style={{ fontFamily: 'Tajawal, sans-serif' }}
-            >
-              <Globe className={isMobile ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
-              <span>خريطة OSM الحية</span>
-            </div>
-          </div>
+      {/* Map source label */}
+      {!isTracking && !compact && !isMobile && !showStatsOverlay && (
+        <div className="absolute bottom-3 left-3 z-[1000] pointer-events-none">
+          <span className="inline-flex h-6 items-center gap-1 rounded-md border border-border bg-card/90 px-2 text-[10px] font-semibold text-muted-foreground backdrop-blur-sm font-tajawal">
+            <Globe className="h-3 w-3" />
+            خريطة OSM
+          </span>
         </div>
       )}
 
@@ -3908,19 +3777,19 @@ export default function GoogleHomeMap({
 
       {/* Billboard Detail Panel (Fullscreen Mode) */}
       {detailBillboard && (
-        <div className="absolute top-0 left-0 bottom-0 z-[2000] w-80 max-w-[85vw] bg-slate-950/95 backdrop-blur-xl border-r border-amber-500/20 shadow-2xl overflow-y-auto pointer-events-auto animate-in slide-in-from-left duration-300">
-          <div className="sticky top-0 bg-slate-950/90 backdrop-blur-sm border-b border-white/5 p-4 flex items-center justify-between">
-            <h3 className="font-extrabold text-amber-500 text-sm truncate flex-1" style={{ fontFamily: 'Tajawal, sans-serif' }}>
+        <div className="absolute top-0 left-0 bottom-0 z-[2000] w-80 max-w-[85vw] bg-card text-card-foreground border-r border-border shadow-lg overflow-y-auto pointer-events-auto animate-in slide-in-from-left duration-300">
+          <div className="sticky top-0 bg-card border-b border-border p-3 flex items-center justify-between">
+            <h3 className="font-extrabold text-primary-text text-sm truncate flex-1" style={{ fontFamily: 'Tajawal, sans-serif' }}>
               {(detailBillboard as any).Billboard_Name || detailBillboard.name || 'لوحة إعلانية'}
             </h3>
-            <Button size="icon" variant="ghost" className="w-8 h-8 flex-shrink-0 text-slate-400 hover:text-white rounded-lg hover:bg-white/10" onClick={() => setDetailBillboard(null)}>
+            <Button size="icon" variant="ghost" className="w-8 h-8 flex-shrink-0 text-muted-foreground hover:text-foreground rounded-lg hover:bg-muted" onClick={() => setDetailBillboard(null)}>
               <X className="w-4 h-4" />
             </Button>
           </div>
           <div className="p-4 space-y-4">
             {/* Image */}
             {((detailBillboard as any).Image_URL || detailBillboard.image) && (
-              <div className="relative group overflow-hidden rounded-2xl border border-white/5 shadow-md">
+              <div className="relative group overflow-hidden rounded-2xl border border-border/60 shadow-md">
                 <img 
                   src={(detailBillboard as any).Image_URL || detailBillboard.image} 
                   alt="" 
@@ -3943,9 +3812,9 @@ export default function GoogleHomeMap({
                 ['أقرب نقطة دالة', (detailBillboard as any).Nearest_Landmark],
                 ['العميل', (detailBillboard as any).Customer_Name],
               ].filter(([, v]) => v).map(([label, val]) => (
-                <div key={label as string} className="flex justify-between items-center py-2 border-b border-white/5 last:border-0">
-                  <span className="text-slate-400 font-medium">{label}</span>
-                  <span className="font-bold text-slate-200">{String(val)}</span>
+                <div key={label as string} className="flex justify-between items-center py-2 border-b border-border/60 last:border-0">
+                  <span className="text-muted-foreground font-medium">{label}</span>
+                  <span className="font-bold text-foreground">{String(val)}</span>
                 </div>
               ))}
             </div>
@@ -3953,7 +3822,7 @@ export default function GoogleHomeMap({
             <div className="flex gap-2 pt-2">
               <Button 
                 size="sm" 
-                className="flex-1 gap-1.5 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-xl py-2.5 transition-all shadow-md hover:shadow-amber-500/20"
+                className="flex-1 gap-1.5 text-xs font-bold"
                 onClick={() => {
                   setDetailBillboard(null);
                   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -3973,7 +3842,7 @@ export default function GoogleHomeMap({
         <div
           className={`absolute z-[2500] pointer-events-auto transition-[left,top] duration-150 ease-out ${
             isMobile
-              ? 'bottom-2 left-2 right-2 max-h-[60vh]'
+              ? 'bottom-2 left-2 right-2 max-h-[55%]'
               : !cardScreenPos
                 ? (isCompareMode ? 'bottom-6 right-6 w-[940px]' : 'bottom-6 right-6 w-[360px]')
                 : (isCompareMode ? 'w-[940px]' : 'w-[360px]')
@@ -3982,29 +3851,29 @@ export default function GoogleHomeMap({
             !isMobile && cardScreenPos
               ? {
                   left: Math.max(12, Math.min((containerRef.current?.clientWidth || window.innerWidth) - (cardWidth + 12), cardScreenPos.x - halfWidth)),
-                  top: Math.max(12, cardScreenPos.y - 20),
-                  transform: 'translateY(-100%)',
+                  top: cardTop,
+                  maxWidth: 'calc(100% - 24px)',
                 }
               : undefined
           }
         >
-          <div className={`relative ${isMobile ? 'rounded-xl max-h-[60vh] overflow-y-auto' : 'rounded-xl overflow-hidden'} bg-[#15130f]/95 backdrop-blur-xl border border-white/10 shadow-2xl text-slate-100 animate-in fade-in zoom-in-95 duration-200`} dir="rtl" style={{ fontFamily: 'Tajawal, sans-serif' }}>
-            {/* Arrow pointer to pin */}
-            {!isMobile && cardScreenPos && (
-              <div
-                className="absolute z-20"
-                style={{
-                  left: arrowPointerLeft,
-                  bottom: -7,
-                  width: 14,
-                  height: 14,
-                  background: '#15130f',
-                  borderRight: '1px solid rgba(255,255,255,0.1)',
-                  borderBottom: '1px solid rgba(255,255,255,0.1)',
-                  transform: 'rotate(45deg)',
-                }}
-              />
-            )}
+          {/* Arrow pointer to pin (flips when the card opens below the pin) */}
+          {!isMobile && cardScreenPos && (
+            <div
+              className="absolute z-20"
+              style={{
+                left: arrowPointerLeft,
+                ...(cardBelow ? { top: -6 } : { bottom: -6 }),
+                width: 12,
+                height: 12,
+                background: 'hsl(var(--card))',
+                borderRight: '1px solid hsl(var(--border))',
+                borderBottom: '1px solid hsl(var(--border))',
+                transform: cardBelow ? 'rotate(225deg)' : 'rotate(45deg)',
+              }}
+            />
+          )}
+          <div ref={cardInnerRef} className={`relative ${isMobile ? 'rounded-lg max-h-full overflow-y-auto' : 'rounded-lg overflow-hidden'} bg-card text-card-foreground border border-border shadow-lg animate-in fade-in zoom-in-95 duration-200 motion-reduce:animate-none`} dir="rtl" style={{ fontFamily: 'Tajawal, sans-serif' }}>
             {(() => {
               const bb: any = selectedBillboardForCard;
               const code = bb.code || bb.Code || 'TR-' + String(bb.ID || bb.id || '').padStart(4, '0');
@@ -4012,7 +3881,7 @@ export default function GoogleHomeMap({
               const isHidden = bb.is_visible_in_available === false;
               const statusLabel = bb.isComparison ? 'لوحة مقارنة (خارج التنظيم)' : (isHidden ? 'مخفية' : status.label);
               const statusTone =
-                bb.isComparison ? { dot: 'bg-slate-400', text: 'text-slate-300 animate-pulse', bg: 'bg-slate-500/25', bd: 'border-slate-400/30' } :
+                bb.isComparison ? { dot: 'bg-slate-400', text: 'text-slate-200', bg: 'bg-slate-500/25', bd: 'border-slate-400/30' } :
                 isHidden ? { dot: 'bg-slate-400', text: 'text-slate-300', bg: 'bg-slate-500/15', bd: 'border-slate-400/30' } :
                 statusLabel === 'متاحة' || statusLabel === 'متاح' ? { dot: 'bg-emerald-400', text: 'text-emerald-300', bg: 'bg-emerald-500/15', bd: 'border-emerald-400/30' } :
                 statusLabel === 'محجوزة' || statusLabel === 'محجوز' || statusLabel === 'قريباً' ? { dot: 'bg-amber-400', text: 'text-amber-300', bg: 'bg-amber-500/15', bd: 'border-amber-400/30' } :
@@ -4087,13 +3956,13 @@ export default function GoogleHomeMap({
               const selectionPrice = selectionActions?.priceLabel ? selectionActions.priceLabel(selectedBillboardForCard) : null;
               const selectionOn = selectionActions ? selectionActions.isSelected(selectedBillboardForCard) : false;
               const actionsSection = (
-                <div className="grid grid-cols-5 gap-1.5 pt-2 border-t border-white/5">
+                <div className="grid grid-cols-5 gap-1.5 pt-2 border-t border-border/60">
                   {selectionActions ? (
                     <>
                       {selectionPrice && (
-                        <div className="col-span-5 flex items-center justify-between rounded-lg bg-white/5 px-3 py-1.5 text-xs">
-                          <span className="text-slate-400">السعر للمدة</span>
-                          <span className="font-bold text-[#d6ac40]">{selectionPrice}</span>
+                        <div className="col-span-5 flex items-center justify-between rounded-lg bg-muted/60 px-3 py-1.5 text-xs">
+                          <span className="text-muted-foreground">السعر للمدة</span>
+                          <span className="font-bold text-primary-text">{selectionPrice}</span>
                         </div>
                       )}
                       <button
@@ -4101,7 +3970,7 @@ export default function GoogleHomeMap({
                           selectionActions.onToggle(selectedBillboardForCard);
                           setSelectedBillboardForCard(null);
                         }}
-                        className={`col-span-5 py-2.5 rounded-lg text-xs font-bold border flex items-center justify-center gap-1.5 transition-all cursor-pointer ${selectionOn ? 'bg-rose-500/10 hover:bg-rose-500/20 border-rose-500/30 text-rose-400' : 'bg-[#d6ac40]/20 hover:bg-[#d6ac40]/30 border-[#d6ac40]/50 text-[#f0cf73]'}`}
+                        className={`col-span-5 py-2.5 rounded-lg text-xs font-bold border flex items-center justify-center gap-1.5 transition-all cursor-pointer ${selectionOn ? 'bg-rose-500/10 hover:bg-rose-500/20 border-rose-500/30 text-rose-700 dark:text-rose-400' : 'bg-primary hover:bg-primary/90 border-primary text-primary-foreground'}`}
                       >
                         {selectionOn ? <Trash2 className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
                         <span>{selectionOn ? (selectionActions.removeLabel || 'إزالة من الاختيار') : (selectionActions.addLabel || 'إضافة للاختيار')}</span>
@@ -4115,7 +3984,7 @@ export default function GoogleHomeMap({
                         }
                         setSelectedBillboardForCard(null);
                       }}
-                      className="col-span-5 py-2.5 rounded-lg text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-400 flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                      className="col-span-5 py-2.5 rounded-lg text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-700 dark:text-emerald-400 flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>إضافة إلى قائمة التنظيم</span>
@@ -4138,9 +4007,9 @@ export default function GoogleHomeMap({
                             action();
                           }
                         }}
-                        className="col-span-2 py-2 rounded-lg text-xs font-bold border border-white/10 hover:bg-white/5 text-slate-200 hover:text-white transition-all cursor-pointer flex items-center justify-center gap-1"
+                        className="col-span-2 py-2 rounded-lg text-xs font-bold border border-border hover:bg-muted text-foreground hover:text-foreground transition-all cursor-pointer flex items-center justify-center gap-1"
                       >
-                        <Pencil className="w-3.5 h-3.5 text-[#d6ac40]" />
+                        <Pencil className="w-3.5 h-3.5 text-primary-text" />
                         <span>تعديل</span>
                       </button>
                       <button
@@ -4148,7 +4017,7 @@ export default function GoogleHomeMap({
                           onRemoveFromList(selectedBillboardForCard);
                           setSelectedBillboardForCard(null);
                         }}
-                        className="col-span-3 py-2.5 rounded-lg text-xs font-bold bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-400 flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                        className="col-span-3 py-2.5 rounded-lg text-xs font-bold bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-700 dark:text-rose-400 flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         <span>إزالة من القائمة</span>
@@ -4172,7 +4041,7 @@ export default function GoogleHomeMap({
                             action();
                           }
                         }}
-                        className="py-2 rounded-lg text-[10px] font-extrabold border border-white/10 hover:bg-white/5 text-slate-200 hover:text-white transition-all cursor-pointer"
+                        className="py-2 rounded-lg text-[10px] font-extrabold border border-border hover:bg-muted text-foreground hover:text-foreground transition-all cursor-pointer"
                       >تعديل</button>
                       <button
                         onClick={() => {
@@ -4189,7 +4058,7 @@ export default function GoogleHomeMap({
                             action();
                           }
                         }}
-                        className="py-2 rounded-lg text-[10px] font-extrabold bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-amber-300 transition-all cursor-pointer"
+                        className="py-2 rounded-lg text-[10px] font-extrabold bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-amber-700 dark:text-amber-300 transition-all cursor-pointer"
                       >صيانة</button>
                       <button
                         onClick={() => {
@@ -4199,7 +4068,7 @@ export default function GoogleHomeMap({
                             window.dispatchEvent(new CustomEvent('billboard-mark-torn', { detail: bid }));
                           }
                         }}
-                        className="py-2 rounded-lg text-[10px] font-extrabold bg-red-500/15 hover:bg-red-500/25 border border-red-400/30 text-red-300 transition-all cursor-pointer"
+                        className="py-2 rounded-lg text-[10px] font-extrabold bg-red-500/15 hover:bg-red-500/25 border border-red-400/30 text-red-700 dark:text-red-300 transition-all cursor-pointer"
                       >{tornSet.has(Number(bb.ID || bb.id)) ? 'سليم' : 'تمزق'}</button>
                       <button
                         onClick={async () => {
@@ -4222,8 +4091,8 @@ export default function GoogleHomeMap({
                         }}
                         className={`py-2 rounded-lg text-[10px] font-extrabold border transition-all cursor-pointer ${
                           bb.is_visible_in_available !== false
-                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                            : 'border-red-500/40 bg-red-500/15 text-red-300'
+                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'border-red-500/40 bg-red-500/15 text-red-700 dark:text-red-300'
                         }`}
                       >
                         {bb.is_visible_in_available !== false ? 'إخفاء' : 'إظهار'}
@@ -4237,7 +4106,7 @@ export default function GoogleHomeMap({
                             toast.error('إحداثيات اللوحة غير صالحة');
                           }
                         }}
-                        className="py-2 rounded-lg text-[10px] font-extrabold bg-[#d6ac40] hover:bg-[#f4c25a] text-[#0a0a14] shadow-lg shadow-[#d6ac40]/20 transition-all cursor-pointer"
+                        className="py-2 rounded-lg text-[10px] font-extrabold bg-primary hover:bg-primary/90 text-primary-foreground transition-all cursor-pointer"
                       >توجيه</button>
                     </>
                   )}
@@ -4248,30 +4117,30 @@ export default function GoogleHomeMap({
                 <>
                   {/* Quick facts row */}
                   <div className="grid grid-cols-4 gap-1.5 text-[10px]">
-                    <div className="bg-white/5 border border-white/10 rounded-xl px-2 py-2 text-center">
-                      <div className="text-[9px] text-slate-400 font-bold mb-0.5">المقاس</div>
-                      <div className="text-white font-extrabold" style={{ fontFamily: 'Manrope, sans-serif' }}>{bb.Size || bb.size || '—'}</div>
+                    <div className="bg-muted/60 border border-border rounded-xl px-2 py-2 text-center">
+                      <div className="text-[9px] text-muted-foreground font-bold mb-0.5">المقاس</div>
+                      <div className="text-foreground font-extrabold" style={{ fontFamily: 'Manrope, sans-serif' }}>{bb.Size || bb.size || '—'}</div>
                     </div>
-                    <div className="bg-white/5 border border-white/10 rounded-xl px-2 py-2 text-center">
-                      <div className="text-[9px] text-slate-400 font-bold mb-0.5">البلدية</div>
-                      <div className="text-[#f4c25a] font-extrabold truncate">{bb.Municipality || '—'}</div>
+                    <div className="bg-muted/60 border border-border rounded-xl px-2 py-2 text-center">
+                      <div className="text-[9px] text-muted-foreground font-bold mb-0.5">البلدية</div>
+                      <div className="text-primary-text font-extrabold truncate">{bb.Municipality || '—'}</div>
                     </div>
-                    <div className="bg-white/5 border border-white/10 rounded-xl px-2 py-2 text-center">
-                      <div className="text-[9px] text-slate-400 font-bold mb-0.5">المدينة</div>
-                      <div className="text-white font-extrabold truncate">{bb.City || '—'}</div>
+                    <div className="bg-muted/60 border border-border rounded-xl px-2 py-2 text-center">
+                      <div className="text-[9px] text-muted-foreground font-bold mb-0.5">المدينة</div>
+                      <div className="text-foreground font-extrabold truncate">{bb.City || '—'}</div>
                     </div>
-                    <div className="bg-white/5 border border-white/10 rounded-xl px-2 py-2 text-center">
-                      <div className="text-[9px] text-slate-400 font-bold mb-0.5">نوع الإعلان</div>
-                      <div className="text-white font-extrabold truncate">{adType || '—'}</div>
+                    <div className="bg-muted/60 border border-border rounded-xl px-2 py-2 text-center">
+                      <div className="text-[9px] text-muted-foreground font-bold mb-0.5">نوع الإعلان</div>
+                      <div className="text-foreground font-extrabold truncate">{adType || '—'}</div>
                     </div>
                   </div>
 
                   {/* Location */}
-                  <div className="bg-white/5 border border-white/10 rounded-xl p-2.5 flex items-start gap-2.5">
-                    <MapPinned className="w-4 h-4 text-[#d6ac40] mt-0.5 flex-shrink-0" />
+                  <div className="bg-muted/60 border border-border rounded-xl p-2.5 flex items-start gap-2.5">
+                    <MapPinned className="w-4 h-4 text-primary-text mt-0.5 flex-shrink-0" />
                     <div className="min-w-0 flex-1">
-                      <div className="text-[9px] text-slate-400 font-bold mb-0.5">الموقع / المعلم</div>
-                      <div className="text-white text-[12px] font-bold leading-tight">
+                      <div className="text-[9px] text-muted-foreground font-bold mb-0.5">الموقع / المعلم</div>
+                      <div className="text-foreground text-[12px] font-bold leading-tight">
                         {bb.Municipality ? `${bb.Municipality} — ` : ''}{bb.District ? `${bb.District} — ` : ''}{bb.Nearest_Landmark || 'غير محدد'}
                       </div>
                     </div>
@@ -4280,31 +4149,31 @@ export default function GoogleHomeMap({
                   {/* Price Section */}
                   {isAvailable ? (
                     (bb.Price || bb.price) && Number(bb.Price || bb.price) > 0 ? (
-                      <div className="bg-white/5 border border-white/10 rounded-xl p-2.5 flex items-center justify-between">
+                      <div className="bg-muted/60 border border-border rounded-xl p-2.5 flex items-center justify-between">
                         <div className="flex items-center gap-2">
-                          <Wallet className="w-4 h-4 text-[#d6ac40] flex-shrink-0" />
-                          <span className="text-[10px] text-slate-400 font-bold">سعر الإيجار شهرياً</span>
+                          <Wallet className="w-4 h-4 text-primary-text flex-shrink-0" />
+                          <span className="text-[10px] text-muted-foreground font-bold">سعر الإيجار شهرياً</span>
                         </div>
                         <div className="flex items-baseline gap-0.5">
-                          <span className="font-extrabold text-[14px] text-[#f4c25a] font-manrope">
+                          <span className="font-extrabold text-[14px] text-primary-text font-manrope">
                             {Number(bb.Price || bb.price).toLocaleString()}
                           </span>
-                          <span className="text-[9px] text-slate-400 font-semibold">د.ل/شهرياً</span>
+                          <span className="text-[9px] text-muted-foreground font-semibold">د.ل/شهرياً</span>
                         </div>
                       </div>
                     ) : null
                   ) : (
                     billboardContractPrice && billboardContractPrice > 0 ? (
-                      <div className="bg-white/5 border border-white/10 rounded-xl p-2.5 flex items-center justify-between">
+                      <div className="bg-muted/60 border border-border rounded-xl p-2.5 flex items-center justify-between">
                         <div className="flex items-center gap-2">
-                          <Wallet className="w-4 h-4 text-[#d6ac40] flex-shrink-0" />
-                          <span className="text-[10px] text-slate-400 font-bold">قيمة اللوحة في العقد (بعد الخصم)</span>
+                          <Wallet className="w-4 h-4 text-primary-text flex-shrink-0" />
+                          <span className="text-[10px] text-muted-foreground font-bold">قيمة اللوحة في العقد (بعد الخصم)</span>
                         </div>
                         <div className="flex items-baseline gap-0.5">
-                          <span className="font-extrabold text-[14px] text-emerald-400 font-manrope">
+                          <span className="font-extrabold text-[14px] text-emerald-700 dark:text-emerald-400 font-manrope">
                             {Number(billboardContractPrice).toLocaleString()}
                           </span>
-                          <span className="text-[9px] text-slate-400 font-semibold">د.ل</span>
+                          <span className="text-[9px] text-muted-foreground font-semibold">د.ل</span>
                         </div>
                       </div>
                     ) : null
@@ -4312,42 +4181,42 @@ export default function GoogleHomeMap({
 
                   {/* Rental / Contract block */}
                   {!isAvailable && (contractNum || customer || showRental) && (
-                    <div className="rounded-xl border border-[#d6ac40]/25 bg-gradient-to-br from-[#d6ac40]/8 to-[#d6ac40]/[0.02] p-3 space-y-2.5">
+                    <div className="rounded-xl border border-primary/30 bg-gradient-to-br from-primary/10 to-transparent p-3 space-y-2.5">
                       <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-1.5 text-[10px] font-extrabold text-[#f4c25a]">
+                        <div className="flex items-center gap-1.5 text-[10px] font-extrabold text-primary-text">
                           <FileText className="w-3.5 h-3.5" />
                           بيانات العقد
                         </div>
-                        {contractLoading && <Loader2 className="w-3 h-3 text-[#d6ac40] animate-spin" />}
+                        {contractLoading && <Loader2 className="w-3 h-3 text-primary-text animate-spin" />}
                         {contractNum && (
-                          <span className="text-[10px] font-mono font-bold text-[#d6ac40]">#{contractNum}</span>
+                          <span className="text-[10px] font-mono font-bold text-primary-text">#{contractNum}</span>
                         )}
                       </div>
 
                       {customer && (
                         <div className="flex items-center gap-2 text-[12px]">
-                          <User className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
-                          <span className="text-slate-300 font-bold truncate">{customer}</span>
+                          <User className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />
+                          <span className="text-foreground/80 font-bold truncate">{customer}</span>
                         </div>
                       )}
 
                       {showRental && (
                         <div className="grid grid-cols-3 gap-2 text-[11px]">
                           <div className="bg-black/30 border border-white/5 rounded-lg p-2 text-center">
-                            <div className="text-[9px] text-slate-400 font-bold mb-0.5 flex items-center justify-center gap-1">
+                            <div className="text-[9px] text-muted-foreground font-bold mb-0.5 flex items-center justify-center gap-1">
                               <Calendar className="w-2.5 h-2.5" />البداية
                             </div>
-                            <div className="text-white font-extrabold text-[10.5px] leading-tight">{fmt(startRaw)}</div>
+                            <div className="text-foreground font-extrabold text-[10.5px] leading-tight">{fmt(startRaw)}</div>
                           </div>
                           <div className="bg-black/30 border border-white/5 rounded-lg p-2 text-center">
-                            <div className="text-[9px] text-slate-400 font-bold mb-0.5 flex items-center justify-center gap-1">
+                            <div className="text-[9px] text-muted-foreground font-bold mb-0.5 flex items-center justify-center gap-1">
                               <Calendar className="w-2.5 h-2.5" />النهاية
                             </div>
-                            <div className="text-white font-extrabold text-[10.5px] leading-tight">{fmt(endRaw)}</div>
+                            <div className="text-foreground font-extrabold text-[10.5px] leading-tight">{fmt(endRaw)}</div>
                           </div>
                           <div className="bg-black/30 border border-white/5 rounded-lg p-2 text-center">
-                            <div className="text-[9px] text-slate-400 font-bold mb-0.5">المتبقي</div>
-                            <div className={`font-extrabold text-[12px] leading-tight ${days !== null && days > 0 ? 'text-[#f4c25a]' : 'text-emerald-300'}`}>
+                            <div className="text-[9px] text-muted-foreground font-bold mb-0.5">المتبقي</div>
+                            <div className={`font-extrabold text-[12px] leading-tight ${days !== null && days > 0 ? 'text-primary-text' : 'text-emerald-700 dark:text-emerald-300'}`}>
                               {days !== null && days > 0 ? `${days} يوم` : '—'}
                             </div>
                           </div>
@@ -4355,9 +4224,9 @@ export default function GoogleHomeMap({
                       )}
 
                       {contractTotal ? (
-                        <div className="flex items-center justify-between text-[11px] pt-1 border-t border-white/5">
-                          <span className="text-slate-400 font-bold flex items-center gap-1"><Wallet className="w-3 h-3" /> المجموع المستحق</span>
-                          <span className="text-[#f4c25a] font-extrabold" style={{ fontFamily: 'Manrope, sans-serif' }}>
+                        <div className="flex items-center justify-between text-[11px] pt-1 border-t border-border/60">
+                          <span className="text-muted-foreground font-bold flex items-center gap-1"><Wallet className="w-3 h-3" /> المجموع المستحق</span>
+                          <span className="text-primary-text font-extrabold" style={{ fontFamily: 'Manrope, sans-serif' }}>
                             {Number(contractTotal).toLocaleString('en-US')} د.ل
                           </span>
                         </div>
@@ -4371,39 +4240,39 @@ export default function GoogleHomeMap({
                 if (isMobile) {
                   const dbB = bb.isComparison ? bb : bb.comparisonMatch;
                   return (
-                    <div className="p-4 space-y-4 max-h-[60vh] overflow-y-auto" dir="rtl" style={{ fontFamily: 'Tajawal, sans-serif' }}>
-                      <div className="flex items-center justify-between border-b border-white/5 pb-2">
-                        <h4 className="text-sm font-extrabold text-white flex items-center gap-1.5">
+                    <div className="p-3 space-y-3" dir="rtl" style={{ fontFamily: 'Tajawal, sans-serif' }}>
+                      <div className="flex items-center justify-between border-b border-border/60 pb-2">
+                        <h4 className="text-sm font-extrabold text-foreground flex items-center gap-1.5">
                           <span>مقارنة بيانات اللوحة</span>
-                          <Badge variant="outline" className="bg-[#d6ac40]/10 text-[#f4c25a] border-[#d6ac40]/30 text-[9px] font-black">
+                          <Badge variant="outline" className="bg-primary/10 text-primary-text border-primary/30 text-[9px] font-black">
                             {bb.isComparison ? 'غير مضافة' : 'مطابقة مكانية'}
                           </Badge>
                         </h4>
-                        <button onClick={() => setSelectedBillboardForCard(null)} className="w-6 h-6 rounded-full bg-white/5 flex items-center justify-center text-slate-400 hover:text-white cursor-pointer"><X className="w-3.5 h-3.5" /></button>
+                        <button onClick={() => setSelectedBillboardForCard(null)} className="w-6 h-6 rounded-full bg-muted/60 flex items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer"><X className="w-3.5 h-3.5" /></button>
                       </div>
 
                       {/* Right: In List */}
-                      <div className="border border-white/5 bg-white/[0.02] rounded-xl p-3.5 space-y-2.5">
-                        <div className="text-[10px] font-black text-[#f4c25a]">يمين: في قائمة التنظيم</div>
+                      <div className="border border-border/60 bg-muted/30 rounded-xl p-3.5 space-y-2.5">
+                        <div className="text-[10px] font-black text-primary-text">يمين: في قائمة التنظيم</div>
                         {bb.isComparison ? (
-                          <div className="text-xs text-slate-400 font-bold py-1">غير مضافة للتنظيم الحالي</div>
+                          <div className="text-xs text-muted-foreground font-bold py-1">غير مضافة للتنظيم الحالي</div>
                         ) : (
                           <div className="space-y-2">
                             {/* Image */}
-                            <div className="relative h-24 rounded-lg border border-white/10 bg-slate-900 overflow-hidden cursor-zoom-in" onClick={() => heroSrc && setLightboxImage(heroSrc)}>
+                            <div className="relative h-24 rounded-lg border border-border bg-muted overflow-hidden cursor-zoom-in" onClick={() => heroSrc && setLightboxImage(heroSrc)}>
                               {heroSrc ? (
                                 <img src={heroSrc} alt="" className="absolute inset-0 w-full h-full object-cover" />
                               ) : (
-                                <div className="absolute inset-0 flex flex-col items-center justify-center gap-0.5 text-slate-500">
+                                <div className="absolute inset-0 flex flex-col items-center justify-center gap-0.5 text-muted-foreground">
                                   <ImageOff className="w-5 h-5 opacity-40" />
                                   <span className="text-[8px]">لا توجد صورة</span>
                                 </div>
                               )}
                             </div>
-                            <div className="space-y-1.5 text-xs text-slate-300">
-                              <div>الاسم/التسلسل: <strong className="text-white">لوحة #{bb.ID || bb.sequence_number}</strong></div>
-                              <div>المقاس: <strong className="text-white">{bb.Size || '—'}</strong></div>
-                              <div>الموقع: <strong className="text-white">{bb.City || '—'}</strong></div>
+                            <div className="space-y-1.5 text-xs text-foreground/80">
+                              <div>الاسم/التسلسل: <strong className="text-foreground">لوحة #{bb.ID || bb.sequence_number}</strong></div>
+                              <div>المقاس: <strong className="text-foreground">{bb.Size || '—'}</strong></div>
+                              <div>الموقع: <strong className="text-foreground">{bb.City || '—'}</strong></div>
                             </div>
                           </div>
                         )}
@@ -4411,30 +4280,30 @@ export default function GoogleHomeMap({
 
                       {/* Left: Original DB */}
                       {dbB && (
-                        <div className="border border-white/5 bg-white/[0.02] rounded-xl p-3.5 space-y-2.5">
-                          <div className="text-[10px] font-black text-indigo-400">يسار: اللوحة الأصلية في البلدية</div>
+                        <div className="border border-border/60 bg-muted/30 rounded-xl p-3.5 space-y-2.5">
+                          <div className="text-[10px] font-black text-indigo-700 dark:text-indigo-400">يسار: اللوحة الأصلية في البلدية</div>
                           <div className="space-y-2">
                             {/* Image */}
-                            <div className="relative h-24 rounded-lg border border-white/10 bg-slate-900 overflow-hidden cursor-zoom-in" onClick={() => dbB.Image_URL && setLightboxImage(dbB.Image_URL)}>
+                            <div className="relative h-24 rounded-lg border border-border bg-muted overflow-hidden cursor-zoom-in" onClick={() => dbB.Image_URL && setLightboxImage(dbB.Image_URL)}>
                               {dbB.Image_URL ? (
                                 <img src={dbB.Image_URL} alt="" className="absolute inset-0 w-full h-full object-cover" />
                               ) : (
-                                <div className="absolute inset-0 flex flex-col items-center justify-center gap-0.5 text-slate-500">
+                                <div className="absolute inset-0 flex flex-col items-center justify-center gap-0.5 text-muted-foreground">
                                   <ImageOff className="w-5 h-5 opacity-40" />
                                   <span className="text-[8px]">لا توجد صورة</span>
                                 </div>
                               )}
                             </div>
-                            <div className="space-y-1.5 text-xs text-slate-300">
-                              <div>رقم لوحة البلدية (ID): <strong className="text-white">{dbB.ID}</strong></div>
-                              <div>المقاس الأصلي: <strong className="text-white">{dbB.Size || '—'}</strong></div>
-                              <div>المعلم الأصلي: <strong className="text-white">{dbB.Nearest_Landmark || '—'}</strong></div>
+                            <div className="space-y-1.5 text-xs text-foreground/80">
+                              <div>رقم لوحة البلدية (ID): <strong className="text-foreground">{dbB.ID}</strong></div>
+                              <div>المقاس الأصلي: <strong className="text-foreground">{dbB.Size || '—'}</strong></div>
+                              <div>المعلم الأصلي: <strong className="text-foreground">{dbB.Nearest_Landmark || '—'}</strong></div>
                             </div>
                           </div>
                         </div>
                       )}
 
-                      <div className="pt-2 border-t border-white/5">
+                      <div className="pt-2 border-t border-border/60">
                         {actionsSection}
                       </div>
                     </div>
@@ -4444,11 +4313,11 @@ export default function GoogleHomeMap({
                   return (
                     <div className="flex flex-col min-h-[420px] w-[940px]" dir="rtl" style={{ fontFamily: 'Tajawal, sans-serif' }}>
                       {/* Title / Main Header */}
-                      <div className="flex items-center justify-between px-4 pt-4 pb-2 border-b border-white/5">
+                      <div className="flex items-center justify-between px-4 pt-4 pb-2 border-b border-border/60">
                         <div>
-                          <h3 className="text-base font-extrabold text-white flex items-center gap-2">
+                          <h3 className="text-base font-extrabold text-foreground flex items-center gap-2">
                             <span>مقارنة بيانات اللوحة</span>
-                            <Badge variant="outline" className="bg-[#d6ac40]/10 text-[#f4c25a] border-[#d6ac40]/30 text-[10px] font-black">
+                            <Badge variant="outline" className="bg-primary/10 text-primary-text border-primary/30 text-[10px] font-black">
                               {bb.isComparison ? 'مقارنة: غير مضافة للتنظيم' : 'مقارنة مكانية مطابقة'}
                             </Badge>
                           </h3>
@@ -4465,30 +4334,30 @@ export default function GoogleHomeMap({
                       {/* Grid: 2 Columns */}
                       <div className="grid grid-cols-2 gap-4 p-4 flex-1">
                         {/* Right Column: في قائمة التنظيم */}
-                        <div className="border border-white/5 bg-white/[0.01] rounded-2xl p-3.5 flex flex-col justify-between space-y-3">
+                        <div className="border border-border/60 bg-muted/30 rounded-2xl p-3.5 flex flex-col justify-between space-y-3">
                           <div className="space-y-3">
                             <div className="flex items-center justify-between">
-                              <span className="text-[11px] font-black text-[#f4c25a] bg-[#f4c25a]/10 px-2.5 py-0.5 rounded-full">
+                              <span className="text-[11px] font-black text-primary-text bg-primary/10 px-2.5 py-0.5 rounded-full">
                                 يمين: في قائمة التنظيم
                               </span>
                               {!bb.isComparison && (
-                                <span className="text-xs font-bold text-slate-300">تسلسل #{bb.ID || bb.sequence_number}</span>
+                                <span className="text-xs font-bold text-foreground/80">تسلسل #{bb.ID || bb.sequence_number}</span>
                               )}
                             </div>
 
                             {bb.isComparison ? (
-                              <div className="flex-1 flex flex-col items-center justify-center border-2 border-dashed border-white/10 rounded-xl p-8 text-center min-h-[180px]">
-                                <Plus className="w-8 h-8 text-slate-500 mb-2" />
-                                <p className="text-xs text-slate-400 font-bold">هذه اللوحة من البلدية غير مضافة للتنظيم الحالي</p>
+                              <div className="flex-1 flex flex-col items-center justify-center border-2 border-dashed border-border rounded-xl p-8 text-center min-h-[180px]">
+                                <Plus className="w-8 h-8 text-muted-foreground mb-2" />
+                                <p className="text-xs text-muted-foreground font-bold">هذه اللوحة من البلدية غير مضافة للتنظيم الحالي</p>
                               </div>
                             ) : (
                               <div className="space-y-2.5">
                                 {/* Image */}
-                                <div className="relative h-32 rounded-xl border border-white/10 bg-slate-900 overflow-hidden cursor-zoom-in" onClick={() => heroSrc && setLightboxImage(heroSrc)}>
+                                <div className="relative h-32 rounded-xl border border-border bg-muted overflow-hidden cursor-zoom-in" onClick={() => heroSrc && setLightboxImage(heroSrc)}>
                                   {heroSrc ? (
                                     <img src={heroSrc} alt="" className="absolute inset-0 w-full h-full object-cover" />
                                   ) : (
-                                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-slate-500">
+                                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-muted-foreground">
                                       <ImageOff className="w-6 h-6 opacity-40" />
                                       <span className="text-[9px]">لا توجد صورة للتنظيم</span>
                                     </div>
@@ -4497,11 +4366,11 @@ export default function GoogleHomeMap({
 
                                 {/* Info List */}
                                 <div className="space-y-1.5 text-xs">
-                                  <div className="flex justify-between py-1 border-b border-white/5"><span className="text-slate-400">المقاس:</span><span className="text-white font-bold">{bb.Size || bb.size || '—'}</span></div>
-                                  <div className="flex justify-between py-1 border-b border-white/5"><span className="text-slate-400">الأوجه:</span><span className="text-white font-bold">{bb.Faces_Count === 1 ? 'وجه واحد' : 'وجهين'}</span></div>
-                                  <div className="flex justify-between py-1 border-b border-white/5"><span className="text-slate-400">الموقع:</span><span className="text-white font-bold truncate max-w-[200px]">{bb.City || '—'}</span></div>
-                                  <div className="flex justify-between py-1 border-b border-white/5"><span className="text-slate-400">المعلم الدال:</span><span className="text-white font-bold truncate max-w-[200px]">{bb.Nearest_Landmark || '—'}</span></div>
-                                  <div className="flex justify-between py-1 border-b border-white/5"><span className="text-slate-400">الحالة:</span><span className="text-emerald-400 font-bold">مضافة للتنظيم</span></div>
+                                  <div className="flex justify-between py-1 border-b border-border/60"><span className="text-muted-foreground">المقاس:</span><span className="text-foreground font-bold">{bb.Size || bb.size || '—'}</span></div>
+                                  <div className="flex justify-between py-1 border-b border-border/60"><span className="text-muted-foreground">الأوجه:</span><span className="text-foreground font-bold">{bb.Faces_Count === 1 ? 'وجه واحد' : 'وجهين'}</span></div>
+                                  <div className="flex justify-between py-1 border-b border-border/60"><span className="text-muted-foreground">الموقع:</span><span className="text-foreground font-bold truncate max-w-[200px]">{bb.City || '—'}</span></div>
+                                  <div className="flex justify-between py-1 border-b border-border/60"><span className="text-muted-foreground">المعلم الدال:</span><span className="text-foreground font-bold truncate max-w-[200px]">{bb.Nearest_Landmark || '—'}</span></div>
+                                  <div className="flex justify-between py-1 border-b border-border/60"><span className="text-muted-foreground">الحالة:</span><span className="text-emerald-700 dark:text-emerald-400 font-bold">مضافة للتنظيم</span></div>
                                 </div>
                               </div>
                             )}
@@ -4509,29 +4378,29 @@ export default function GoogleHomeMap({
                         </div>
 
                         {/* Left Column: اللوحة الأصلية في البلدية */}
-                        <div className="border border-white/5 bg-white/[0.01] rounded-2xl p-3.5 flex flex-col justify-between space-y-3">
+                        <div className="border border-border/60 bg-muted/30 rounded-2xl p-3.5 flex flex-col justify-between space-y-3">
                           <div className="space-y-3">
                             <div className="flex items-center justify-between">
-                              <span className="text-[11px] font-black text-indigo-400 bg-indigo-500/10 px-2.5 py-0.5 rounded-full">
+                              <span className="text-[11px] font-black text-indigo-700 dark:text-indigo-400 bg-indigo-500/10 px-2.5 py-0.5 rounded-full">
                                 يسار: اللوحة الأصلية في البلدية
                               </span>
                               {dbB && (
-                                <span className="text-xs font-bold text-slate-300">ID: {dbB.ID}</span>
+                                <span className="text-xs font-bold text-foreground/80">ID: {dbB.ID}</span>
                               )}
                             </div>
 
                             {!dbB ? (
-                              <div className="flex-1 flex flex-col items-center justify-center border-2 border-dashed border-white/10 rounded-xl p-8 text-center min-h-[180px]">
-                                <p className="text-xs text-slate-400 font-bold">لا توجد لوحة مطابقة مسجلة في قاعدة بيانات البلدية</p>
+                              <div className="flex-1 flex flex-col items-center justify-center border-2 border-dashed border-border rounded-xl p-8 text-center min-h-[180px]">
+                                <p className="text-xs text-muted-foreground font-bold">لا توجد لوحة مطابقة مسجلة في قاعدة بيانات البلدية</p>
                               </div>
                             ) : (
                               <div className="space-y-2.5">
                                 {/* Image */}
-                                <div className="relative h-32 rounded-xl border border-white/10 bg-slate-900 overflow-hidden cursor-zoom-in" onClick={() => dbB.Image_URL && setLightboxImage(dbB.Image_URL)}>
+                                <div className="relative h-32 rounded-xl border border-border bg-muted overflow-hidden cursor-zoom-in" onClick={() => dbB.Image_URL && setLightboxImage(dbB.Image_URL)}>
                                   {dbB.Image_URL ? (
                                     <img src={dbB.Image_URL} alt="" className="absolute inset-0 w-full h-full object-cover" />
                                   ) : (
-                                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-slate-500">
+                                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-muted-foreground">
                                       <ImageOff className="w-6 h-6 opacity-40" />
                                       <span className="text-[9px]">لا توجد صورة للبلدية</span>
                                     </div>
@@ -4540,11 +4409,11 @@ export default function GoogleHomeMap({
 
                                 {/* Info List */}
                                 <div className="space-y-1.5 text-xs">
-                                  <div className="flex justify-between py-1 border-b border-white/5"><span className="text-slate-400">المقاس الأصلي:</span><span className="text-white font-bold">{dbB.Size || '—'}</span></div>
-                                  <div className="flex justify-between py-1 border-b border-white/5"><span className="text-slate-400">الأوجه الأصلية:</span><span className="text-white font-bold">{dbB.Faces_Count === 1 ? 'وجه واحد' : 'وجهين'}</span></div>
-                                  <div className="flex justify-between py-1 border-b border-white/5"><span className="text-slate-400">البلدية:</span><span className="text-[#f4c25a] font-bold">{dbB.Municipality || '—'}</span></div>
-                                  <div className="flex justify-between py-1 border-b border-white/5"><span className="text-slate-400">المعلم الأصلي:</span><span className="text-white font-bold truncate max-w-[200px]">{dbB.Nearest_Landmark || '—'}</span></div>
-                                  <div className="flex justify-between py-1 border-b border-white/5"><span className="text-slate-400">حالة قاعدة البيانات:</span><span className="text-indigo-400 font-bold">{dbB.Status || 'متاح'}</span></div>
+                                  <div className="flex justify-between py-1 border-b border-border/60"><span className="text-muted-foreground">المقاس الأصلي:</span><span className="text-foreground font-bold">{dbB.Size || '—'}</span></div>
+                                  <div className="flex justify-between py-1 border-b border-border/60"><span className="text-muted-foreground">الأوجه الأصلية:</span><span className="text-foreground font-bold">{dbB.Faces_Count === 1 ? 'وجه واحد' : 'وجهين'}</span></div>
+                                  <div className="flex justify-between py-1 border-b border-border/60"><span className="text-muted-foreground">البلدية:</span><span className="text-primary-text font-bold">{dbB.Municipality || '—'}</span></div>
+                                  <div className="flex justify-between py-1 border-b border-border/60"><span className="text-muted-foreground">المعلم الأصلي:</span><span className="text-foreground font-bold truncate max-w-[200px]">{dbB.Nearest_Landmark || '—'}</span></div>
+                                  <div className="flex justify-between py-1 border-b border-border/60"><span className="text-muted-foreground">حالة قاعدة البيانات:</span><span className="text-indigo-700 dark:text-indigo-400 font-bold">{dbB.Status || 'متاح'}</span></div>
                                 </div>
                               </div>
                             )}
@@ -4570,9 +4439,9 @@ export default function GoogleHomeMap({
                     return Math.max(0, Math.min(100, Math.round(((Date.now() - s) / (e - s)) * 100)));
                   })();
                   return (
-                    <div className={isMobile ? 'max-h-[60vh] overflow-y-auto' : 'w-[360px]'}>
+                    <div className={isMobile ? '' : 'w-[360px] max-w-full'}>
                       {/* الصورة والحالة */}
-                      <div className="relative h-36 overflow-hidden bg-slate-900">
+                      <div className="relative h-32 overflow-hidden bg-muted">
                         {heroSrc ? (
                           <img
                             src={heroSrc}
@@ -4586,7 +4455,7 @@ export default function GoogleHomeMap({
                           />
                         ) : null}
                         {(cardImageState === 'error' || !heroSrc) && (
-                          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-slate-500">
+                          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-muted-foreground">
                             <ImageOff className="h-7 w-7 opacity-50" strokeWidth={1.5} />
                             <span className="text-xs">لا توجد صورة</span>
                           </div>
@@ -4610,10 +4479,10 @@ export default function GoogleHomeMap({
                         {/* العنوان والموقع */}
                         <div>
                           <div className="flex items-center justify-between gap-2">
-                            <h3 className="truncate text-sm font-bold text-white">{bb.Nearest_Landmark || bb.Billboard_Name || 'لوحة إعلانية'}</h3>
+                            <h3 className="truncate text-sm font-bold text-foreground">{bb.Nearest_Landmark || bb.Billboard_Name || 'لوحة إعلانية'}</h3>
                             <button
                               onClick={() => { navigator.clipboard.writeText(code); toast.success('تم نسخ رمز اللوحة'); }}
-                              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-white/10 px-1.5 py-0.5 font-mono text-xs text-[#f4c25a] hover:bg-white/5"
+                              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border px-1.5 py-0.5 font-mono text-xs text-primary-text hover:bg-muted"
                               title="نسخ الرمز"
                             >
                               {bb.Billboard_Name && bb.Nearest_Landmark ? bb.Billboard_Name : code}
@@ -4621,8 +4490,8 @@ export default function GoogleHomeMap({
                             </button>
                           </div>
                           {loc.length > 0 && (
-                            <p className="mt-1 flex items-center gap-1 text-xs text-slate-400">
-                              <MapPinned className="h-3.5 w-3.5 shrink-0 text-[#d6ac40]" />
+                            <p className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
+                              <MapPinned className="h-3.5 w-3.5 shrink-0 text-primary-text" />
                               <span className="truncate">{loc.join(' · ')}</span>
                             </p>
                           )}
@@ -4630,29 +4499,29 @@ export default function GoogleHomeMap({
 
                         {/* بيانات العقد للوحة المؤجرة */}
                         {!isAvailable && (contractNum || customer || showRental) && (
-                          <div className="space-y-2 rounded-lg border border-white/10 bg-white/[0.03] p-2.5 text-xs">
+                          <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-2.5 text-xs">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="flex min-w-0 items-center gap-1.5 text-slate-200">
-                                <User className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                              <span className="flex min-w-0 items-center gap-1.5 text-foreground">
+                                <User className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                                 <span className="truncate font-semibold">{customer || '—'}</span>
                               </span>
-                              <span className="flex items-center gap-1 font-mono text-[#d6ac40]">
+                              <span className="flex items-center gap-1 font-mono text-primary-text">
                                 {contractLoading && <Loader2 className="h-3 w-3 animate-spin" />}
                                 {contractNum ? `#${contractNum}` : ''}
                               </span>
                             </div>
-                            {adType && <p className="truncate text-slate-400">{adType}</p>}
+                            {adType && <p className="truncate text-muted-foreground">{adType}</p>}
                             {showRental && (
                               <div className="space-y-1">
-                                <div className="flex items-center justify-between text-slate-400">
+                                <div className="flex items-center justify-between text-muted-foreground">
                                   <span>{fmt(startRaw)} ← {fmt(endRaw)}</span>
-                                  <span className={days !== null && days > 0 ? 'font-semibold text-[#f4c25a]' : 'text-slate-500'}>
+                                  <span className={days !== null && days > 0 ? 'font-semibold text-primary-text' : 'text-muted-foreground'}>
                                     {days !== null && days > 0 ? `${days} يوم متبقي` : 'منتهي'}
                                   </span>
                                 </div>
                                 {elapsedPct !== null && (
-                                  <div className="h-1 overflow-hidden rounded-full bg-white/10">
-                                    <div className="h-full rounded-full bg-[#d6ac40]" style={{ width: `${elapsedPct}%` }} />
+                                  <div className="h-1 overflow-hidden rounded-full bg-muted">
+                                    <div className="h-full rounded-full bg-primary" style={{ width: `${elapsedPct}%` }} />
                                   </div>
                                 )}
                               </div>
@@ -4662,9 +4531,9 @@ export default function GoogleHomeMap({
 
                         {/* السعر */}
                         {priceValue > 0 && !selectionActions && (
-                          <div className="flex items-center justify-between rounded-lg bg-white/[0.04] px-2.5 py-1.5 text-xs">
-                            <span className="text-slate-400">{isAvailable ? 'الإيجار الشهري' : 'قيمة اللوحة في العقد'}</span>
-                            <span className="font-manrope font-bold text-[#f4c25a]">{priceValue.toLocaleString('en-US')} د.ل</span>
+                          <div className="flex items-center justify-between rounded-lg bg-muted/50 px-2.5 py-1.5 text-xs">
+                            <span className="text-muted-foreground">{isAvailable ? 'الإيجار الشهري' : 'قيمة اللوحة في العقد'}</span>
+                            <span className="font-manrope font-bold text-primary-text">{priceValue.toLocaleString('en-US')} د.ل</span>
                           </div>
                         )}
 
@@ -4673,10 +4542,10 @@ export default function GoogleHomeMap({
                           <button
                             type="button"
                             onClick={() => setLightboxImage(bb.design_face_a)}
-                            className="flex w-full cursor-zoom-in items-center gap-2 rounded-lg border border-white/10 p-1.5 text-right hover:bg-white/5"
+                            className="flex w-full cursor-zoom-in items-center gap-2 rounded-lg border border-border p-1.5 text-right hover:bg-muted"
                           >
                             <img src={bb.design_face_a} alt="" className="h-10 w-16 shrink-0 rounded object-cover" referrerPolicy="no-referrer" />
-                            <span className="text-xs text-slate-300">التصميم الحالي — اضغط للتكبير</span>
+                            <span className="text-xs text-foreground/80">التصميم الحالي — اضغط للتكبير</span>
                           </button>
                         )}
 
@@ -4693,7 +4562,7 @@ export default function GoogleHomeMap({
       {/* Custom Context Menu */}
       {contextMenu && (
         <div
-          className="absolute z-[9999] bg-slate-950/95 backdrop-blur-md border border-amber-500/20 rounded-xl shadow-2xl p-1.5 min-w-[180px] animate-in fade-in zoom-in-95 duration-100 flex flex-col gap-1 text-right"
+          className="absolute z-[9999] bg-popover text-popover-foreground border border-border rounded-lg shadow-lg p-1 min-w-[190px] animate-in fade-in zoom-in-95 duration-100 flex flex-col gap-1 text-right"
           style={{
             top: contextMenu.y,
             left: contextMenu.x,
@@ -4702,9 +4571,9 @@ export default function GoogleHomeMap({
         >
           {enableQuickAdd ? (
             <>
-              <div className="px-3 py-1.5 text-[10px] font-bold text-amber-500/60 border-b border-amber-500/10 mb-1 select-none flex items-center justify-end gap-1.5">
+              <div className="px-3 py-1.5 text-[10px] font-bold text-muted-foreground border-b border-border mb-1 select-none flex items-center justify-end gap-1.5">
                 <span style={{ fontFamily: 'Tajawal, sans-serif' }}>إضافة لوحة بهذا الإحداثي</span>
-                <MapPin className="h-3 w-3 text-amber-500" />
+                <MapPin className="h-3 w-3 text-primary-text" />
               </div>
               <button
                 onClick={() => {
@@ -4713,13 +4582,13 @@ export default function GoogleHomeMap({
                   }
                   setContextMenu(null);
                 }}
-                className="flex items-center justify-end gap-2 w-full px-3 py-2 text-xs font-bold text-slate-200 hover:bg-amber-500/10 hover:text-amber-500 rounded-lg transition-colors cursor-pointer text-right group animate-in slide-in-from-right-2 duration-200"
+                className="flex items-center justify-end gap-2 w-full px-3 py-2 text-xs font-bold text-foreground hover:bg-muted rounded-lg transition-colors cursor-pointer text-right group animate-in slide-in-from-right-2 duration-200"
               >
                 <div className="flex flex-col items-end">
                   <span style={{ fontFamily: 'Tajawal, sans-serif' }}>إضافة سريعة</span>
-                  <span className="text-[9px] text-slate-400 font-normal group-hover:text-amber-500/80" style={{ fontFamily: 'Tajawal, sans-serif' }}>من آخر لوحة مضافة</span>
+                  <span className="text-[9px] text-muted-foreground font-normal " style={{ fontFamily: 'Tajawal, sans-serif' }}>من آخر لوحة مضافة</span>
                 </div>
-                <Zap className="h-4 w-4 text-amber-500" />
+                <Zap className="h-4 w-4 text-primary-text" />
               </button>
               <button
                 onClick={() => {
@@ -4728,13 +4597,13 @@ export default function GoogleHomeMap({
                   }
                   setContextMenu(null);
                 }}
-                className="flex items-center justify-end gap-2 w-full px-3 py-2 text-xs font-bold text-slate-200 hover:bg-amber-500/10 hover:text-amber-500 rounded-lg transition-colors cursor-pointer text-right group animate-in slide-in-from-right-2 duration-300"
+                className="flex items-center justify-end gap-2 w-full px-3 py-2 text-xs font-bold text-foreground hover:bg-muted rounded-lg transition-colors cursor-pointer text-right group animate-in slide-in-from-right-2 duration-300"
               >
                 <div className="flex flex-col items-end">
                   <span style={{ fontFamily: 'Tajawal, sans-serif' }}>إضافة كاملة</span>
-                  <span className="text-[9px] text-slate-400 font-normal group-hover:text-amber-500/80" style={{ fontFamily: 'Tajawal, sans-serif' }}>تعبئة البيانات يدوياً</span>
+                  <span className="text-[9px] text-muted-foreground font-normal " style={{ fontFamily: 'Tajawal, sans-serif' }}>تعبئة البيانات يدوياً</span>
                 </div>
-                <Plus className="h-4 w-4 text-amber-500" />
+                <Plus className="h-4 w-4 text-primary-text" />
               </button>
             </>
           ) : (
@@ -4750,15 +4619,17 @@ export default function GoogleHomeMap({
                 }
                 setContextMenu(null);
               }}
-              className="flex items-center justify-end gap-2 w-full px-3 py-2 text-xs font-bold text-slate-200 hover:bg-amber-500/10 hover:text-amber-500 rounded-lg transition-colors cursor-pointer text-right"
+              className="flex items-center justify-end gap-2 w-full px-3 py-2 text-xs font-bold text-foreground hover:bg-muted rounded-lg transition-colors cursor-pointer text-right"
             >
               <span style={{ fontFamily: 'Tajawal, sans-serif' }}>إضافة لوحة هنا</span>
-              <MapPin className="h-3.5 w-3.5 text-amber-500" />
+              <MapPin className="h-3.5 w-3.5 text-primary-text" />
             </button>
           )}
         </div>
       )}
     </div>
+    </MapTooltipProvider>
+    </MapPortalContext.Provider>
   );
 }
 

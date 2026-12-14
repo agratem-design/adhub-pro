@@ -13,6 +13,9 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 
+export type DiscountBasis = 'rental' | 'install' | 'print' | 'all';
+export const isDiscountBasis = (v: unknown): v is DiscountBasis => v === 'rental' || v === 'install' || v === 'print' || v === 'all';
+
 interface CostSummaryCardProps {
   estimatedTotal: number;
   rentCost: number;
@@ -25,6 +28,9 @@ interface CostSummaryCardProps {
   baseTotal: number;
   discountAmount: number;
   activeDiscountBase?: number;
+  /** أساس نسبة الخصم المحفوظ مع العقد/العرض */
+  discountBasis?: DiscountBasis;
+  onDiscountBasisChange?: (basis: DiscountBasis) => void;
   discountDistributionPreserved?: boolean;
   onRedistributeDiscount?: () => void;
   finalTotal: number;
@@ -92,6 +98,8 @@ export function CostSummaryCard({
   baseTotal,
   discountAmount,
   activeDiscountBase,
+  discountBasis: discountBasisProp,
+  onDiscountBasisChange,
   discountDistributionPreserved = false,
   onRedistributeDiscount,
   finalTotal,
@@ -159,6 +167,29 @@ export function CostSummaryCard({
   const combinedDiscountAmount = React.useMemo(() => {
     return discountAmount || 0;
   }, [discountAmount]);
+
+  // ✅ أساس نسبة الخصم: الإيجار فقط أو شاملاً التركيب و/أو الطباعة (للعرض وللإدخال بالنسبة)
+  const [discountBasisLocal, setDiscountBasisLocal] = useState<DiscountBasis>('rental');
+  const discountBasis = discountBasisProp ?? discountBasisLocal;
+  const setDiscountBasis = (b: DiscountBasis) => { setDiscountBasisLocal(b); onDiscountBasisChange?.(b); };
+  const [percentDraft, setPercentDraft] = useState<string | null>(null);
+  const basisInstall = installationEnabled ? Math.max(0, Number(installationCost) || 0) : 0;
+  const basisPrint = printCostEnabled ? Math.max(0, Number(printCost) || 0) : 0;
+  const basisOptions = [
+    { key: 'rental' as const, label: 'الإيجار فقط', base: eligibleDiscountBase, show: true },
+    { key: 'install' as const, label: 'مع التركيب', base: eligibleDiscountBase + basisInstall, show: basisInstall > 0 },
+    { key: 'print' as const, label: 'مع الطباعة', base: eligibleDiscountBase + basisPrint, show: basisPrint > 0 },
+    { key: 'all' as const, label: 'مع التركيب والطباعة', base: eligibleDiscountBase + basisInstall + basisPrint, show: basisInstall > 0 && basisPrint > 0 },
+  ].filter(o => o.show);
+  const activeBasis = basisOptions.find(o => o.key === discountBasis) ?? basisOptions[0];
+  // الخصم العام على اللوحات المختارة (بدون الخصم التاريخي للموقوفة)
+  const generalDiscountOnSelected = Math.max(0, (discountAmount || 0) - pausedDiscountSum);
+  const percentOf = (base: number) => (base > 0 ? (generalDiscountOnSelected / base) * 100 : 0);
+  const percentInputValue = percentDraft ?? (
+    discountType === 'percent' && activeBasis.key === 'rental'
+      ? discountValue
+      : Math.round(percentOf(activeBasis.base) * 100) / 100
+  );
 
   // الإيجار بعد الخصم العام وبعد خصم الإيقاف (للعرض وللإجمالي النهائي للعميل)
   // = (الإجمالي قبل الخصم) − (خصم الإيقاف الديناميكي) − (الخصم العام)
@@ -332,6 +363,29 @@ export function CostSummaryCard({
             <Percent className="h-4 w-4" />
             الخصم
           </label>
+          {basisOptions.length > 1 && (
+            <div className="space-y-1">
+              <span id="discount-basis-label" className="text-xs text-muted-foreground">احسب النسبة على</span>
+              <div role="radiogroup" aria-labelledby="discount-basis-label" className="flex flex-wrap gap-1.5">
+                {basisOptions.map(o => (
+                  <button
+                    key={o.key}
+                    type="button"
+                    role="radio"
+                    aria-checked={activeBasis.key === o.key}
+                    onClick={() => { setDiscountBasis(o.key); setPercentDraft(null); }}
+                    className={`min-h-9 rounded-lg border px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                      activeBasis.key === o.key
+                        ? 'border-red-500/50 bg-red-500/15 text-red-600 dark:text-red-400'
+                        : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {o.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
               <label className="text-xs text-muted-foreground">القيمة ({currencySymbol})</label>
@@ -348,18 +402,26 @@ export function CostSummaryCard({
               />
             </div>
             <div className="space-y-1">
-              <label className="text-xs text-muted-foreground">النسبة (%)</label>
+              <label className="text-xs text-muted-foreground">النسبة (%) — {activeBasis.label}</label>
               <Input
                 type="number"
                 min="0"
                 max="100"
                 step="0.1"
-                value={discountType === 'percent' ? discountValue : (eligibleDiscountBase > 0 ? (Math.max(0, discountValue - pausedDiscountSum) / eligibleDiscountBase * 100).toFixed(2) : 0)}
+                value={percentInputValue}
                 onChange={(e) => {
-                  const val = Number(e.target.value) || 0;
-                  setDiscountType('percent');
-                  setDiscountValue(Math.min(100, val));
+                  setPercentDraft(e.target.value);
+                  const val = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                  if (activeBasis.key === 'rental') {
+                    setDiscountType('percent');
+                    setDiscountValue(val);
+                  } else {
+                    // النسبة من (الإيجار + الخدمات) تتحول إلى مبلغ يُخصم من الإيجار فقط
+                    setDiscountType('amount');
+                    setDiscountValue(Math.round((activeBasis.base * val / 100 + pausedDiscountSum) * 100) / 100);
+                  }
                 }}
+                onBlur={() => setPercentDraft(null)}
                 placeholder="0"
                 className="h-11 bg-background"
               />
@@ -382,10 +444,19 @@ export function CostSummaryCard({
             <RefreshCw className="h-4 w-4 ml-2" /> توزيع ذكي بقيم مقفلة
           </Button>}
           {discountAmount > combinedBaseTotal && <p role="alert" className="text-xs text-destructive">الخصم أكبر من الإيجار المتاح. خفّضه قبل الحفظ.</p>}
-          {combinedDiscountAmount > 0 && (
-            <p className="text-xs text-green-600 dark:text-green-400">
-              خصم {combinedBaseTotal > 0 ? ((combinedDiscountAmount / combinedBaseTotal) * 100).toFixed(1) : 0}% = {combinedDiscountAmount.toLocaleString('ar-LY')} {currencySymbol}
-            </p>
+          {generalDiscountOnSelected > 0 && (
+            <div className="overflow-hidden rounded-lg border border-green-500/25 text-xs">
+              <div className="flex items-center justify-between bg-green-500/10 px-3 py-1.5 font-semibold text-green-700 dark:text-green-400">
+                <span>نسبة الخصم</span>
+                <span className="tabular-nums">{generalDiscountOnSelected.toLocaleString('ar-LY')} {currencySymbol}</span>
+              </div>
+              {basisOptions.map(o => (
+                <div key={o.key} className={`flex items-center justify-between border-t border-green-500/15 px-3 py-1.5 ${activeBasis.key === o.key ? 'font-bold text-foreground' : 'text-muted-foreground'}`}>
+                  <span>{o.label} <span className="tabular-nums">({o.base.toLocaleString('ar-LY')})</span></span>
+                  <span className="tabular-nums" dir="ltr">{percentOf(o.base).toFixed(2)}%</span>
+                </div>
+              ))}
+            </div>
           )}
         </div>
 

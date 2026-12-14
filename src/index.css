@@ -1662,3 +1662,27 @@ body[data-scroll-locked] [data-radix-dialog-content] {
 }
 
 }
+
+/* ── Leaflet controls: same size and tokens as the unified map controls (mapUi.tsx) ── */
+.leaflet-bar {
+  border: 1px solid hsl(var(--border)) !important;
+  border-radius: 0.5rem !important;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.12) !important;
+  background: hsl(var(--card) / 0.95);
+  overflow: hidden;
+  padding: 2px;
+}
+.leaflet-bar a,
+.leaflet-bar a:hover {
+  width: 36px !important;
+  height: 36px !important;
+  line-height: 36px !important;
+  font-size: 18px !important;
+  border: 0 !important;
+  border-radius: 0.375rem !important;
+  background: transparent;
+  color: hsl(var(--foreground) / 0.8);
+}
+.leaflet-bar a:hover { background: hsl(var(--muted)); color: hsl(var(--foreground)); }
+.leaflet-bar a:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: -2px; }
+.leaflet-bar a.leaflet-disabled { opacity: 0.4; background: transparent; }

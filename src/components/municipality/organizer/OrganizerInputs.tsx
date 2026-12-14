@@ -140,16 +140,11 @@ export const DimensionInput = ({
       <PopoverTrigger asChild>
         <button
           type="button"
-          className={`inline-flex items-center justify-between gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black border border-primary/20 bg-primary/5 hover:bg-primary/10 text-primary transition-all hover:scale-105 shadow-xs cursor-pointer ${className}`}
+          className={`inline-flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold border border-primary/20 bg-primary/5 hover:bg-primary/10 text-primary-text transition-colors cursor-pointer whitespace-nowrap ${className}`}
         >
           <span className="flex items-center gap-1.5 font-mono">
             <SlidersHorizontal className="h-3.5 w-3.5 text-primary shrink-0" />
             <span className="font-bold">{formattedDisplay}</span>
-            {numericBadge && (
-              <span className="text-[10px] opacity-75 font-normal bg-primary/10 px-1.5 py-0.5 rounded-md dir-ltr">
-                ({numericBadge})
-              </span>
-            )}
           </span>
           <ChevronDown className="h-3 w-3 opacity-60 shrink-0" />
         </button>

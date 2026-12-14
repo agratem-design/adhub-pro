@@ -44,7 +44,7 @@ import { CustomerInfoForm } from '@/components/contracts/edit/CustomerInfoForm';
 import { ContractDatesForm } from '@/components/contracts/edit/ContractDatesForm';
 import { InstallmentsManager } from '@/components/contracts/edit/InstallmentsManager';
 import { LevelDiscountsCard } from '@/components/contracts/edit/LevelDiscountsCard';
-import { CostSummaryCard } from '@/components/contracts/edit/CostSummaryCard';
+import { CostSummaryCard, isDiscountBasis, type DiscountBasis } from '@/components/contracts/edit/CostSummaryCard';
 import SelectableGoogleHomeMap from '@/components/Map/SelectableGoogleHomeMap';
 import { ContractPDFDialog } from '@/components/Contract';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
@@ -140,6 +140,8 @@ export default function OfferEdit() {
   const [pendingMaintenanceBillboard, setPendingMaintenanceBillboard] = useState<Billboard | null>(null);
   const [discountType, setDiscountType] = useState<'percent' | 'amount'>('percent');
   const [discountValue, setDiscountValue] = useState<number>(0);
+  // أساس نسبة الخصم — يُحفظ داخل billboard_prices
+  const [discountBasis, setDiscountBasis] = useState<DiscountBasis>('rental');
 
   // Level-based discounts
   const [levelDiscounts, setLevelDiscounts] = useState<Record<string, number>>({});
@@ -397,6 +399,8 @@ export default function OfferEdit() {
           if (r?.discountLocked && r?.billboardId != null) savedLocks[String(r.billboardId)] = Number(r.discountPerBillboard || 0);
         });
         setDiscountShareLocks(savedLocks);
+        const savedBasisRow = savedPriceRows.find((r: any) => isDiscountBasis(r?.discountBasis));
+        setDiscountBasis(savedBasisRow ? savedBasisRow.discountBasis : 'rental');
         const isNewSchema = savedPriceRows.some((r: any) => r && 'levelDiscountPercent' in r);
         let disc = Number(offer.discount ?? 0);
         if (!isNewSchema && savedPriceRows.length > 0) {
@@ -864,7 +868,8 @@ export default function OfferEdit() {
     priceAfterDiscount: money(r.totalForBoard),
     finalPrice: money(r.totalForBoard),
     totalBillboardPrice: money(r.totalForBoard),
-  })), [unifiedPricingByBillboard, individualDiscounts, offerPricingInputs, printCostEnabled, installationEnabled, discountShareLocks]);
+    discountBasis,
+  })), [discountBasis, unifiedPricingByBillboard, individualDiscounts, offerPricingInputs, printCostEnabled, installationEnabled, discountShareLocks]);
 
   const handleUpdatePrintUnitCost = (size: string, newCost: number) => {
     setInstallmentsLoaded(false);
@@ -2487,7 +2492,11 @@ export default function OfferEdit() {
               discountValue={discountValue}
               setDiscountValue={setDiscountValue}
               baseTotal={baseTotal}
-              discountAmount={discountAmount}
+              // الخصم العام فقط (الخصومات الفردية مطبقة على أسعار اللوحات) حتى لا يُحتسب الفردي مرتين عند تعديل القيمة
+              discountAmount={generalDiscountAmount}
+              activeDiscountBase={offerDiscountBase}
+              discountBasis={discountBasis}
+              onDiscountBasisChange={setDiscountBasis}
               finalTotal={finalTotal}
               installationCost={actualInstallationCost}
               rentalCostOnly={rentalCostOnly}

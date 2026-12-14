@@ -71,7 +71,7 @@ import { AvailableBillboardsGrid } from '@/components/contracts/edit/AvailableBi
 import { CustomerInfoForm } from '@/components/contracts/edit/CustomerInfoForm';
 import { ContractDatesForm } from '@/components/contracts/edit/ContractDatesForm';
 import { InstallmentsManager } from '@/components/contracts/edit/InstallmentsManager';
-import { CostSummaryCard } from '@/components/contracts/edit/CostSummaryCard';
+import { CostSummaryCard, isDiscountBasis, type DiscountBasis } from '@/components/contracts/edit/CostSummaryCard';
 import { DesignManager } from '@/components/contracts/DesignManager';
 import { PartnershipBillboardsInfo } from '@/components/contracts/PartnershipBillboardsInfo';
 import { FriendBillboardsBulkRental } from '@/components/contracts/edit/FriendBillboardsBulkRental';
@@ -551,6 +551,8 @@ export default function ContractEdit() {
   const [originalTotal, setOriginalTotal] = useState<number>(0);
   const [discountType, setDiscountType] = useState<'percent' | 'amount'>('percent');
   const [discountValue, setDiscountValue] = useState<number>(0);
+  // أساس نسبة الخصم (إيجار فقط / مع التركيب / مع الطباعة / مع الاثنين) — يُحفظ داخل billboard_prices
+  const [discountBasis, setDiscountBasis] = useState<DiscountBasis>('rental');
 
   // Installments
   const [installments, setInstallments] = useState<Array<{ 
@@ -924,6 +926,8 @@ export default function ContractEdit() {
         const savedFriendRentalIncludesInstallation = c.friend_rental_includes_installation ?? true;
         setFriendRentalIncludesInstallation(savedFriendRentalIncludesInstallation);
         setFriendRentalIncludesPrint(parsePriceSnapshot(c.billboard_prices).some(row => row.friendRentalIncludesPrint === true));
+        const savedBasis = parsePriceSnapshot(c.billboard_prices).find(row => isDiscountBasis((row as any).discountBasis)) as any;
+        setDiscountBasis(savedBasis ? savedBasis.discountBasis : 'rental');
 
         // ✅ NEW: Load operating fee rate from contract
         const savedOperatingFeeRate = Number(c.operating_fee_rate ?? 3);
@@ -2244,10 +2248,11 @@ export default function ContractEdit() {
           startDate: billboardCustomDates[r.billboardId]?.startDate || '',
           endDate: billboardCustomDates[r.billboardId]?.endDate || '',
           startDateReason: billboardCustomDates[r.billboardId]?.startDateReason || '',
+          discountBasis,
         };
       })
       .filter(Boolean);
-  }, [selected, unifiedPricingByBillboard, storedPriceMap, pricingCategory, pricingMode, durationMonths, durationDays, individualDiscounts, levelDiscounts, billboardCustomDates, contractCurrency, exchangeRate, singleFaceBillboards, billboards, printCostEnabled, installationEnabled, validFriendCosts, friendRentalIncludesPrint]);
+  }, [discountBasis, selected, unifiedPricingByBillboard, storedPriceMap, pricingCategory, pricingMode, durationMonths, durationDays, individualDiscounts, levelDiscounts, billboardCustomDates, contractCurrency, exchangeRate, singleFaceBillboards, billboards, printCostEnabled, installationEnabled, validFriendCosts, friendRentalIncludesPrint]);
 
   // Historical prices are loaded once and shared by the display and save.
   const pausedTotals = pausedPricingFirst.totals;
@@ -3456,7 +3461,7 @@ export default function ContractEdit() {
     billboardPriceOverrides, individualDiscounts, billboardCustomDates, installments, billboardDesigns,
     printCostEnabled, printPricePerMeter, installationEnabled, installPricingMode, installPricePerMeter, freeRental, includePrintInPrice, includeInstallationInPrice,
     contractCurrency, exchangeRate, operatingFeeRate, partnershipOperatingFeeRate, friendBillboardCosts, friendRentalIncludesInstallation, friendRentalIncludesPrint,
-    singleFaceBillboards: Array.from(singleFaceBillboards), useStoredPrices, useFactorsPricing, levelDiscounts });
+    singleFaceBillboards: Array.from(singleFaceBillboards), useStoredPrices, useFactorsPricing, levelDiscounts, discountBasis });
   useEffect(() => { if (contractHydrated && draftBaseline === null) setDraftBaseline(draftFingerprint); }, [contractHydrated, draftBaseline, draftFingerprint]);
   useEffect(() => {
     if (contractHydrated && billboardBaseline === null) setBillboardBaseline({ ids: [...selected], total: finalTotal });
@@ -4311,6 +4316,8 @@ export default function ContractEdit() {
               baseTotal={baseTotal}
               discountAmount={discountAmount}
               activeDiscountBase={activeDiscountBase}
+              discountBasis={discountBasis}
+              onDiscountBasisChange={setDiscountBasis}
               discountDistributionPreserved={useStoredPrices && !redistributeDiscount}
               onRedistributeDiscount={() => {
                 setRedistributeDiscount(true);

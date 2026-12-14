@@ -1,7 +1,8 @@
-import { memo, useEffect, useMemo, useState } from 'react';
-import { Building2, ChevronDown, ChevronUp } from 'lucide-react';
-import { getSizeColor } from '@/hooks/useMapMarkers';
+import { memo, useEffect, useRef, useState } from 'react';
+import { Building2, ChevronDown, ListFilter } from 'lucide-react';
 import type { Billboard } from '@/types';
+import { STATUS_PALETTE } from '@/lib/billboardStatusPalette';
+import { MAP_SURFACE, useMapDismiss } from './mapUi';
 
 interface MapLegendProps {
   billboards: Billboard[];
@@ -11,148 +12,106 @@ interface MapLegendProps {
   onToggleStatus?: (statusKey: string) => void;
 }
 
-// الحالات الثابتة المحسنة مع تأثيرات التوهج المتطابقة مع نظام التصميم
-const STATUS_ITEMS = [
-  { label: 'متاح', color: '#16a34a', glow: 'rgba(22,163,74,0.4)', key: 'available' },
-  { label: 'مؤجر', color: '#dc2626', glow: 'rgba(220,38,38,0.4)', key: 'rented' },
-  { label: 'محجوز', color: '#d97706', glow: 'rgba(217,119,6,0.4)', key: 'reserved' },
-  { label: 'صيانة', color: '#64748b', glow: 'rgba(100,116,139,0.4)', key: 'maintenance' },
-];
+const STATUS_ITEMS = (['available', 'rented', 'reserved', 'maintenance'] as const).map(key => ({
+  key,
+  label: STATUS_PALETTE[key].label,
+  color: STATUS_PALETTE[key].hex,
+}));
 
-const MapLegend = memo(function MapLegend({ 
-  billboards, 
-  className = '', 
+/** دليل الخريطة: زر صغير يفتح لوحة تصفية بالحالة؛ يُغلق بـ Escape أو بالنقر خارجه */
+const MapLegend = memo(function MapLegend({
+  billboards,
+  className = '',
   collapsed: initialCollapsed = true,
   activeStatuses,
-  onToggleStatus
+  onToggleStatus,
 }: MapLegendProps) {
   const [isCollapsed, setIsCollapsed] = useState(initialCollapsed);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setIsCollapsed(initialCollapsed);
   }, [initialCollapsed]);
-  
-  const sizes = useMemo(() => {
-    const sizeSet = new Set<string>();
-    billboards.forEach(b => {
-      const size = (b as any).Size || (b as any).size;
-      if (size) sizeSet.add(size);
-    });
-    return Array.from(sizeSet).sort((a, b) => {
-      const getArea = (s: string) => {
-        const nums = s.match(/\d+/g);
-        if (nums && nums.length >= 2) return parseInt(nums[0]) * parseInt(nums[1]);
-        if (nums && nums.length === 1) return parseInt(nums[0]);
-        return 0;
-      };
-      return getArea(b) - getArea(a);
-    });
-  }, [billboards]);
 
-  const hasComparison = useMemo(() => {
-    return billboards.some(b => (b as any).isComparison || (b as any).isFaded);
-  }, [billboards]);
+  useMapDismiss(panelRef, () => setIsCollapsed(true), !isCollapsed, 'legend');
 
-  // النسخة المطوية - أنيقة للغاية وبشكل زر ذهبي زجاجي
+  const hasComparison = billboards.some(b => (b as any).isComparison || (b as any).isFaded);
+  const isFiltered = Boolean(activeStatuses && activeStatuses.length > 0);
+
   if (isCollapsed) {
     return (
-      <button 
+      <button
+        type="button"
         onClick={() => setIsCollapsed(false)}
-        className={`bg-slate-950/90 backdrop-blur-xl border border-amber-500/30 text-slate-200 hover:text-white hover:border-amber-500 rounded-2xl shadow-2xl px-3.5 py-2 flex items-center gap-2 transition-all active:scale-95 text-xs font-extrabold cursor-pointer ${className}`}
-        style={{ fontFamily: 'Tajawal, sans-serif' }}
-        title="عرض دليل الخريطة"
+        data-dismiss-ignore="legend"
+        aria-expanded={false}
+        aria-label="عرض دليل الخريطة"
+        className={`${MAP_SURFACE} inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg px-2.5 text-xs font-semibold font-tajawal transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${className}`}
       >
-        <Building2 className="w-4 h-4 text-amber-500" />
+        <ListFilter className="h-4 w-4 text-primary-text" />
         <span>دليل الخريطة</span>
-        <div className="flex gap-1 mr-1">
-          {STATUS_ITEMS.slice(0, 3).map((item) => (
-            <div 
-              key={item.label}
-              className="w-2 h-2 rounded-full animate-pulse" 
-              style={{ 
-                background: item.color,
-                boxShadow: `0 0 6px ${item.glow}`
-              }}
-            />
+        <span className="flex gap-0.5" aria-hidden>
+          {STATUS_ITEMS.map(item => (
+            <span key={item.key} className="h-1.5 w-1.5 rounded-full" style={{ background: item.color }} />
           ))}
-        </div>
-        <ChevronUp className="w-3.5 h-3.5 text-amber-500 mr-0.5" />
+        </span>
+        {isFiltered && <span className="rounded bg-primary px-1 font-manrope text-[10px] text-primary-foreground">{activeStatuses!.length}</span>}
       </button>
     );
   }
 
-  const isFiltered = activeStatuses && activeStatuses.length > 0;
-
   return (
-    <div className={`bg-slate-950/85 backdrop-blur-xl border border-amber-500/20 rounded-[1.25rem] shadow-2xl p-3 min-w-[125px] max-w-[145px] animate-in fade-in slide-in-from-bottom-2 duration-300 ${className}`}>
-      {/* Header with collapse button */}
-      <div className="flex items-center justify-between mb-2 pb-1 border-b border-white/5">
-        <button 
+    <div
+      ref={panelRef}
+      role="dialog"
+      aria-label="دليل الخريطة"
+      dir="rtl"
+      className={`${MAP_SURFACE} w-44 rounded-lg p-1.5 font-tajawal animate-in fade-in-0 zoom-in-95 duration-150 motion-reduce:animate-none ${className}`}
+    >
+      <div className="mb-1 flex items-center justify-between border-b border-border px-1.5 pb-1.5">
+        <span className="text-xs font-bold">دليل الخريطة</span>
+        <button
+          type="button"
           onClick={() => setIsCollapsed(true)}
-          className="p-1 hover:bg-white/10 rounded-lg transition-all text-muted-foreground hover:text-foreground"
+          aria-label="طي الدليل"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <ChevronDown className="w-3.5 h-3.5" />
+          <ChevronDown className="h-4 w-4" />
         </button>
-        <h4 className="text-amber-500 text-[10px] font-extrabold tracking-wide font-manrope">دليل الخريطة</h4>
-      </div>
-      
-      {/* حالة اللوحة */}
-      <div className="mb-2.5">
-        <div className="space-y-1.5">
-          {STATUS_ITEMS.map((item) => {
-            const isActive = isFiltered ? activeStatuses.includes(item.key) : true;
-            return (
-              <button
-                key={item.label}
-                onClick={() => onToggleStatus?.(item.key)}
-                className={`w-full flex items-center justify-end gap-2 text-right transition-all duration-200 cursor-pointer ${
-                  isActive ? 'opacity-100' : 'opacity-30 hover:opacity-60'
-                }`}
-                title={isActive ? `تصفية حسب ${item.label}` : `إلغاء تصفية ${item.label}`}
-              >
-                <span className="text-[9px] text-slate-300 font-bold">{item.label}</span>
-                <div 
-                  className="w-2 h-2 rounded-full relative flex-shrink-0" 
-                  style={{ 
-                    background: item.color,
-                    boxShadow: isActive ? `0 0 8px ${item.glow}` : 'none'
-                  }} 
-                >
-                  
-                </div>
-              </button>
-            );
-          })}
-          {hasComparison && (
-            <div className="w-full flex items-center justify-end gap-2 text-right opacity-60 pt-1 border-t border-white/5">
-              <span className="text-[8.5px] text-slate-300 font-bold">لوحة مقارنة</span>
-              <div 
-                className="w-2 h-2 rounded-full relative flex-shrink-0 bg-slate-400 border border-slate-300 opacity-40" 
-                title="لوحة مقارنة خارج القائمة المنظمة"
-              />
-            </div>
-          )}
-        </div>
       </div>
 
-      {/* رموز المعالم الهامة */}
-      <div className="border-t border-white/5 pt-2 mt-2">
-        <div className="space-y-1">
-          <div className="flex items-center justify-end gap-2">
-            <span className="text-[8px] text-slate-300 font-semibold">مقر الشركة</span>
-            <div className="w-5 h-5 rounded-md bg-amber-500/10 border border-amber-500/30 flex items-center justify-center p-0.5">
-              <Building2 className="w-3.5 h-3.5 text-amber-500" />
-            </div>
+      <div className="space-y-0.5">
+        {STATUS_ITEMS.map(item => {
+          const isActive = isFiltered ? activeStatuses!.includes(item.key) : false;
+          const dim = isFiltered && !isActive;
+          return (
+            <button
+              type="button"
+              key={item.key}
+              onClick={() => onToggleStatus?.(item.key)}
+              aria-pressed={isActive}
+              className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-right text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                isActive ? 'bg-primary/15 font-bold text-primary-text' : 'hover:bg-muted'
+              } ${dim ? 'opacity-50' : ''}`}
+            >
+              <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: item.color }} />
+              <span className="flex-1">{item.label}</span>
+            </button>
+          );
+        })}
+        {hasComparison && (
+          <div className="flex h-8 items-center gap-2 px-2 text-xs text-muted-foreground">
+            <span className="h-2.5 w-2.5 shrink-0 rounded-full border border-muted-foreground/60 bg-muted-foreground/30" />
+            <span>لوحة مقارنة</span>
           </div>
-        </div>
+        )}
       </div>
 
-      <style>{`
-        .custom-scrollbar::-webkit-scrollbar { width: 3px; }
-        .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
-        .custom-scrollbar::-webkit-scrollbar-thumb { background: rgba(245,158,11,0.25); border-radius: 4px; }
-        .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: rgba(245,158,11,0.5); }
-      `}</style>
+      <div className="mt-1 flex items-center gap-2 border-t border-border px-2 pt-1.5 text-xs text-muted-foreground">
+        <Building2 className="h-3.5 w-3.5 text-primary-text" />
+        <span>مقر الشركة</span>
+      </div>
+      <p className="px-2 pt-1 text-[10px] text-muted-foreground">اضغط على حالة لتصفية الدبابيس</p>
     </div>
   );
 });

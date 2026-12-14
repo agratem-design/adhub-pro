@@ -1798,9 +1798,26 @@ export function SelectedBillboardsCard({
                             {totalDiscount > 0 && grossPrice > 0 && (
                               <div className="flex items-center justify-between border-t border-border bg-rose-500/5 px-3 py-1.5">
                                 <span className="font-semibold text-rose-500">إجمالي الخصم</span>
-                                <span className="font-bold tabular-nums text-rose-500"><span dir="ltr">−{formatAmount(totalDiscount)}</span> · {Math.round((totalDiscount / grossPrice) * 100)}%</span>
+                                <span className="font-bold tabular-nums text-rose-500" dir="ltr">−{formatAmount(totalDiscount)}</span>
                               </div>
                             )}
+                            {totalDiscount > 0 && grossPrice > 0 && (() => {
+                              const boardInstall = includedInstallCost + extraInstallCost;
+                              const boardPrint = includedPrintCost + extraPrintCost;
+                              const rentalOnly = Math.max(0, grossPrice - boardInstall - boardPrint);
+                              const pctRows = [
+                                { label: 'من الإيجار فقط', base: rentalOnly, show: true },
+                                { label: 'مع التركيب', base: rentalOnly + boardInstall, show: boardInstall > 0 },
+                                { label: 'مع الطباعة', base: rentalOnly + boardPrint, show: boardPrint > 0 },
+                                { label: 'مع التركيب والطباعة', base: grossPrice, show: boardInstall > 0 && boardPrint > 0 },
+                              ].filter(r => r.show && r.base > 0);
+                              return pctRows.map(r => (
+                                <div key={r.label} className="flex items-center justify-between border-t border-border px-3 py-1 text-muted-foreground">
+                                  <span>نسبة الخصم {r.label}</span>
+                                  <span className="tabular-nums text-rose-500" dir="ltr">{((totalDiscount / r.base) * 100).toFixed(1)}%</span>
+                                </div>
+                              ));
+                            })()}
                           </div>
                         );
                       })()}

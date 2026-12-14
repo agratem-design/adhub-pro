@@ -985,11 +985,12 @@ function ContractPDFDialogContent({ open, onOpenChange, contract, liveBillboardP
           if (priceItem) {
             const rawBefore = Number(priceItem.priceBeforeDiscount ?? priceItem.basePriceBeforeDiscount ?? 0);
             const itemDiscount = getItemDiscountAmount(priceItem);
-            if (rawBefore > 0 && (!priceNum || rawBefore > priceNum)) {
-              origPriceNumResolved = rawBefore;
-            } else if (itemDiscount > 0 && priceNum > 0) {
-              // السعر المعروض قد يشمل الطباعة/التركيب، لذا نضيف الخصم عليه مباشرة
+            if (itemDiscount > 0 && priceNum > 0) {
+              // ✅ السعر قبل الخصم = السعر المعروض (شاملاً الطباعة/التركيب غير المشمولة) + خصم هذه اللوحة.
+              // priceBeforeDiscount المحفوظ هو الإيجار فقط، فاستخدامه هنا كان يُظهر فرقاً أقل من الخصم الفعلي.
               origPriceNumResolved = priceNum + itemDiscount;
+            } else if (rawBefore > 0 && (!priceNum || rawBefore > priceNum)) {
+              origPriceNumResolved = rawBefore;
             }
             if (priceItem.startDate) customStartDate = priceItem.startDate;
             if (priceItem.endDate) {

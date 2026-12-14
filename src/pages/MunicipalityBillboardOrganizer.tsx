@@ -24,7 +24,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Slider } from '@/components/ui/slider';
 import { ImageViewer } from '@/components/shared/ImageViewer';
-import { Plus, Trash2, Save, Printer, MapPin, ArrowUp, ArrowDown, ArrowUpDown, Search, Edit2, FolderOpen, Upload, Building2, Settings2, GripVertical, ArrowLeftRight, Replace, Filter, Sticker, LayoutGrid, List, FileSpreadsheet, Camera, ImageIcon, Loader2, CheckCircle2, AlertTriangle, Sparkles, X as XIcon, XIcon as XIcon2, Info, RefreshCw, RotateCcw, Eye, Check, SlidersHorizontal, ChevronDown, Wrench, Clock, Ban, Clipboard, Maximize2, ZoomIn, ZoomOut, ExternalLink, Download, PenTool, FileText, Layers, Tag, Copy, Files, Calendar, BookOpen, CornerDownLeft } from 'lucide-react';
+import { Plus, Trash2, Save, Printer, MapPin, ArrowUp, ArrowDown, ArrowUpDown, Search, Edit2, FolderOpen, Upload, Building2, Settings2, GripVertical, ArrowLeftRight, Replace, Filter, Sticker, LayoutGrid, List, FileSpreadsheet, Camera, ImageIcon, Loader2, CheckCircle2, AlertTriangle, Sparkles, X as XIcon, XIcon as XIcon2, Info, RefreshCw, RotateCcw, Eye, Check, SlidersHorizontal, ChevronDown, Wrench, Clock, Ban, Clipboard, Maximize2, ZoomIn, ZoomOut, ExternalLink, Download, PenTool, FileText, Layers, Tag, Copy, Files, Calendar, BookOpen, CornerDownLeft, Columns } from 'lucide-react';
 import { extractExifData } from '@/utils/exifExtractor';
 import { uploadImage } from '@/services/imageUploadService';
 import { compressLossless } from '@/utils/imageCompressor';
@@ -110,6 +110,8 @@ interface Collection {
 import { normalizeMuniName, parseDimensions, parseSizeDimensions, formatDimensions, formatSizeForPrint, generatePrintedSizeHtml } from '@/components/municipality/organizer/organizerHelpers';
 import { STATUS_PRESETS, StatusQuickSelector, DimensionInput, isShortGoogleMapsUrl, parseGoogleMapsUrl, expandShortGoogleMapsUrl } from '@/components/municipality/organizer/OrganizerInputs';
 import { useOrganizerReferenceData } from '@/components/municipality/organizer/useOrganizerReferenceData';
+import { QuickNamingDialog, type QuickNamingChanges } from '@/components/municipality/organizer/QuickNamingDialog';
+import { OrganizerItemList } from '@/components/municipality/organizer/OrganizerItemList';
 
 export default function MunicipalityBillboardOrganizer() {
   const [currentCollection, setCurrentCollection] = useState<Collection>({ name: '', municipality_name: '', items: [] });
@@ -171,6 +173,16 @@ export default function MunicipalityBillboardOrganizer() {
   const [numberingClicks, setNumberingClicks] = useState<number[]>([]);
   const [mapMunicipality, setMapMunicipality] = useState('all');
   const [colorByMunicipality, setColorByMunicipality] = useState(true);
+  const [showQuickNaming, setShowQuickNaming] = useState(false);
+  const [quickNamingStart, setQuickNamingStart] = useState<number | null>(null);
+  // Workspace: list beside the map (split) or the full table above the map
+  const [layoutMode, setLayoutModeState] = useState<'split' | 'full'>(
+    () => (typeof localStorage !== 'undefined' && localStorage.getItem('organizer.layout') === 'full' ? 'full' : 'split')
+  );
+  const setLayoutMode = (m: 'split' | 'full') => { setLayoutModeState(m); try { localStorage.setItem('organizer.layout', m); } catch { /* ignore */ } };
+  const [activeSeq, setActiveSeq] = useState<number | null>(null);
+  const [mapFocus, setMapFocus] = useState<{ id: number; nonce: number } | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(true);
   // A draft is tied to the exact collection version on which clicking started.
   useEffect(() => {
     setNumberingClicks([]);
@@ -1114,6 +1126,7 @@ export default function MunicipalityBillboardOrganizer() {
         const updatePayload: Record<string, any> = {};
         if (details.location_text !== undefined) updatePayload.location_text = details.location_text;
         if (details.nearest_landmark !== undefined) updatePayload.nearest_landmark = details.nearest_landmark;
+        if (details.billboard_name !== undefined) updatePayload.billboard_name = details.billboard_name;
         if (details.size !== undefined) updatePayload.size = details.size;
         if (details.municipality !== undefined) updatePayload.municipality = details.municipality;
         if (details.latitude !== undefined) updatePayload.latitude = details.latitude;
@@ -1132,6 +1145,34 @@ export default function MunicipalityBillboardOrganizer() {
     }
   };
 
+
+  useEffect(() => {
+    if (currentCollection.id) setSettingsOpen(false);
+  }, [currentCollection.id]);
+
+  const activateItem = (item: { sequence_number: number; latitude: number | null; longitude: number | null }) => {
+    setActiveSeq(item.sequence_number);
+    if (item.latitude != null && item.longitude != null) setMapFocus({ id: item.sequence_number, nonce: Date.now() });
+    else toast.info('هذه اللوحة بلا إحداثيات');
+  };
+
+  // Quick naming: save one billboard; optionally mirror the landmark to the linked billboards record
+  // (the organizer re-syncs Nearest_Landmark from that record on load, which would undo the edit)
+  const handleQuickNamingSave = async (seq: number, changes: QuickNamingChanges, syncOriginal: boolean) => {
+    await handleUpdateItemDetails(seq, changes);
+    if (!syncOriginal) return;
+    const item = currentCollection.items.find(i => i.sequence_number === seq);
+    if (!item?.billboard_id) return;
+    const { error } = await supabase
+      .from('billboards')
+      .update({ Nearest_Landmark: changes.nearest_landmark })
+      .eq('ID', item.billboard_id);
+    if (error) {
+      toast.error(`حُفظ في المجموعة، وتعذّر تحديث السجل الأصلي: ${error.message}`);
+      return;
+    }
+    setAllBillboards(prev => prev.map(b => (String(b.ID) === String(item.billboard_id) ? { ...b, Nearest_Landmark: changes.nearest_landmark } : b)));
+  };
 
   // Load saved collections
   useEffect(() => {
@@ -3133,7 +3174,7 @@ export default function MunicipalityBillboardOrganizer() {
   const mapMunicipalities = useMemo(() => {
     const counts = new Map<string, number>();
     mapBillboards.forEach(b => counts.set(b.Municipality || 'غير محددة', (counts.get(b.Municipality || 'غير محددة') || 0) + 1));
-    return [...counts].sort(([a], [b]) => a.localeCompare(b, 'ar'));
+    return [...counts].sort(([a, ca], [b, cb]) => cb - ca || a.localeCompare(b, 'ar'));
   }, [mapBillboards]);
   useEffect(() => {
     if (mapMunicipality !== 'all' && !mapMunicipalities.some(([name]) => name === mapMunicipality)) setMapMunicipality('all');
@@ -4128,12 +4169,30 @@ export default function MunicipalityBillboardOrganizer() {
         {/* Collection name & Binding (Municipality + City + Default Size) */}
         <Card className="border border-border/15 bg-gradient-to-br from-card/60 to-card/30 backdrop-blur-md rounded-2xl shadow-sm overflow-hidden relative group">
           <div className="absolute top-0 left-0 w-full h-[2px] bg-gradient-to-r from-primary/40 via-primary/40 to-transparent opacity-70" />
-          <CardHeader className="pb-3 pt-5">
-            <CardTitle className="text-sm font-semibold flex items-center gap-2 text-muted-foreground">
-              <Settings2 className="h-4 w-4 text-primary" />
-              تكوين المجموعة وربط البيانات
-            </CardTitle>
+          <CardHeader className={settingsOpen ? 'pb-3 pt-5' : 'py-3'}>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(o => !o)}
+              aria-expanded={settingsOpen}
+              className="flex w-full items-center gap-2 text-start"
+            >
+              <Settings2 className="h-4 w-4 shrink-0 text-primary" />
+              <CardTitle className="text-sm font-semibold text-muted-foreground">تكوين المجموعة وربط البيانات</CardTitle>
+              {!settingsOpen && (
+                <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-xs">
+                  <span className="truncate font-bold text-foreground">{collectionName || 'بدون اسم'}</span>
+                  {municipalityName && <Badge variant="secondary" className="gap-1 rounded-md"><Building2 className="h-3 w-3" />{municipalityName}</Badge>}
+                  {cityName && <Badge variant="secondary" className="rounded-md">{cityName}</Badge>}
+                  {defaultSize && <Badge variant="secondary" className="rounded-md">المقاس: {defaultSize}</Badge>}
+                </span>
+              )}
+              <span className="ms-auto flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                {settingsOpen ? 'إخفاء' : 'تعديل'}
+                <ChevronDown className={`h-4 w-4 transition-transform ${settingsOpen ? 'rotate-180' : ''}`} />
+              </span>
+            </button>
           </CardHeader>
+          {settingsOpen && (
           <CardContent className="pb-5">
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="space-y-1.5">
@@ -4274,6 +4333,7 @@ export default function MunicipalityBillboardOrganizer() {
               </div>
             )}
           </CardContent>
+          )}
         </Card>
 
         {/* Selected Items stats */}
@@ -4323,7 +4383,7 @@ export default function MunicipalityBillboardOrganizer() {
         )}
 
         {/* ─── Action Toolbar ─── */}
-        <div className="flex items-center gap-2 flex-wrap p-3 rounded-2xl bg-slate-900/80 border border-slate-800 backdrop-blur-md shadow-lg">
+        <div className="flex items-center gap-2 flex-wrap p-3 rounded-2xl bg-card border border-border shadow-sm">
           {/* Group: Add/Import */}
           <div className="flex items-center gap-1.5">
             <Button
@@ -4346,7 +4406,7 @@ export default function MunicipalityBillboardOrganizer() {
               onClick={() => batchPhotoInputRef.current?.click()}
               size="sm"
               variant="outline"
-              className="h-9 rounded-xl border-slate-700 bg-slate-950 text-amber-400 hover:bg-slate-800 gap-1.5 font-bold"
+              className="h-9 rounded-xl border-primary/30 text-primary-text hover:bg-primary/10 gap-1.5 font-bold"
               title="استيراد صورة ميدانية واستخراج إحداثياتها تلقائياً"
             >
               <Camera className="h-4 w-4" />
@@ -4396,6 +4456,17 @@ export default function MunicipalityBillboardOrganizer() {
             >
               <Sparkles className="h-4 w-4" />
               تراكب ومقياس اللوحات
+            </Button>
+            <Button
+              onClick={() => { setQuickNamingStart(null); setShowQuickNaming(true); }}
+              disabled={currentCollection.items.length === 0}
+              size="sm"
+              variant="outline"
+              className="h-9 rounded-xl border-primary/30 text-primary-text hover:bg-primary/10 gap-1.5 font-bold"
+              title="المرور على اللوحات واحدة تلو الأخرى وتسميتها من الخريطة"
+            >
+              <Tag className="h-4 w-4" />
+              تسمية سريعة
             </Button>
           </div>
 
@@ -4451,6 +4522,75 @@ export default function MunicipalityBillboardOrganizer() {
           </Button>
         </div>
 
+        {/* Workspace: list + map */}
+        <div className={layoutMode === 'split' ? 'grid items-start gap-4 xl:grid-cols-[minmax(380px,5fr)_minmax(0,7fr)]' : 'space-y-6'}>
+        {layoutMode === 'split' ? (
+        <Card className="flex flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-sm xl:sticky xl:top-4 xl:h-[calc(100vh-2rem)]">
+          <div className="space-y-2.5 border-b border-border p-3" dir="rtl">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="flex items-center gap-2 text-base font-bold">
+                اللوحات
+                <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-normal tabular-nums text-muted-foreground">{currentCollection.items.length}</span>
+              </h2>
+              {(() => {
+                const missing = currentCollection.items.filter(i => !(i.location_text || i.billboard_name)?.trim() || !i.nearest_landmark?.trim()).length;
+                return missing > 0 ? (
+                  <button type="button" onClick={() => { setQuickNamingStart(null); setShowQuickNaming(true); }}
+                    className="rounded-full bg-amber-500/10 px-2.5 py-0.5 text-xs font-semibold text-amber-700 hover:bg-amber-500/20 dark:text-amber-400">
+                    {missing} بدون اسم أو نقطة دالة
+                  </button>
+                ) : null;
+              })()}
+              <div className="ms-auto flex items-center gap-1 rounded-lg bg-muted/60 p-0.5">
+                <Button size="sm" variant="secondary" className="h-7 gap-1 px-2 text-xs shadow-sm" aria-pressed="true">
+                  <Columns className="h-3.5 w-3.5" />قائمة + خريطة
+                </Button>
+                <Button size="sm" variant="ghost" className="h-7 gap-1 px-2 text-xs text-muted-foreground" onClick={() => setLayoutMode('full')}>
+                  <List className="h-3.5 w-3.5" />جدول كامل
+                </Button>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input value={searchItems} onChange={e => setSearchItems(e.target.value)} placeholder="بحث بالاسم أو النقطة الدالة أو الرقم…"
+                  aria-label="بحث في اللوحات" className="h-9 pr-8 text-sm" />
+              </div>
+              <Checkbox
+                aria-label="تحديد الكل"
+                checked={selectedItems.size > 0 && selectedItems.size === currentCollection.items.length}
+                onCheckedChange={v => setSelectedItems(v === true ? new Set(currentCollection.items.map(i => i.sequence_number)) : new Set())}
+              />
+              <span className="text-xs text-muted-foreground">الكل</span>
+            </div>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto max-xl:max-h-[60vh]">
+            {currentCollection.items.length === 0 ? (
+              <div className="flex flex-col items-center gap-2 p-10 text-center text-sm text-muted-foreground">
+                <MapPin className="h-8 w-8 opacity-40" />
+                لا توجد لوحات بعد — أضف لوحة أو اجلب لوحات بلدية من الشريط أعلاه.
+              </div>
+            ) : sortedItems.length === 0 ? (
+              <p className="p-8 text-center text-sm text-muted-foreground">لا نتائج للبحث «{searchItems}»</p>
+            ) : (
+              <OrganizerItemList
+                items={sortedItems}
+                activeSeq={activeSeq}
+                selected={selectedItems}
+                onActivate={activateItem}
+                onToggleSelect={(seq, checked) => setSelectedItems(prev => { const n = new Set(prev); if (checked) n.add(seq); else n.delete(seq); return n; })}
+                onEdit={item => setEditingItem(item as CollectionItem)}
+                onQuickName={seq => { setQuickNamingStart(seq); setShowQuickNaming(true); }}
+                onRemove={removeItem}
+                drag={{ onDragStart: handleDragStart, onDragEnter: handleDragEnter, onDragEnd: handleDragEnd, onDrop: handleDrop, isDragging: () => dragItem.current !== null }}
+                municipalityColor={colorByMunicipality ? municipalityColor : undefined}
+              />
+            )}
+          </div>
+        </Card>
+
+        ) : (
+        <>
         {/* Items Organizer */}
         <Card className="border border-border/15 bg-gradient-to-br from-card/50 to-card/25 backdrop-blur-md rounded-2xl shadow-sm overflow-hidden">
           <CardHeader className="pb-3 pt-5 border-b border-border/10">
@@ -4472,6 +4612,10 @@ export default function MunicipalityBillboardOrganizer() {
 
               {/* View Switcher & Search & Bulk Status */}
               <div className="flex items-center gap-2.5 flex-wrap">
+                <Button size="sm" variant="outline" className="h-8 gap-1.5 rounded-xl text-xs" onClick={() => setLayoutMode('split')}
+                  title="عرض القائمة بجانب الخريطة">
+                  <Columns className="h-3.5 w-3.5" />قائمة + خريطة
+                </Button>
                 {/* View Mode Switcher */}
                 <div className="bg-muted/60 p-1 rounded-xl flex items-center gap-1">
                   <Button
@@ -4712,17 +4856,17 @@ export default function MunicipalityBillboardOrganizer() {
                           }}
                         />
                       </th>
-                      <th className="p-3 text-center w-28 font-semibold">رقم الترتيب</th>
-                      <th className="p-3 text-right font-semibold">الموقع / اسم اللوحة</th>
+                      <th className="p-2 text-center w-20 font-semibold">الترتيب</th>
+                      <th className="p-3 text-right font-semibold min-w-[170px]">الموقع / اسم اللوحة</th>
                       {showCompanyColumn && (
                         <th className="p-3 text-center font-semibold min-w-[130px]">الشركة</th>
                       )}
-                      <th className="p-3 text-right font-semibold">أقرب نقطة دالة</th>
-                      <th className="p-3 text-center w-[220px] font-semibold">المقاس</th>
-                      <th className="p-3 text-center font-semibold">الأوجه</th>
+                      <th className="p-3 text-right font-semibold min-w-[240px]">أقرب نقطة دالة</th>
+                      <th className="p-2 text-center font-semibold whitespace-nowrap">المقاس</th>
+                      <th className="p-2 text-center font-semibold whitespace-nowrap">الأوجه</th>
                       <th className="p-3 text-center font-semibold">الإحداثيات</th>
                       <th className="p-3 text-center w-32 font-semibold">حالة اللوحة</th>
-                      <th className="p-3 text-center w-44 font-semibold">صورة اللوحة</th>
+                      <th className="p-2 text-center w-32 font-semibold">الصورة</th>
                       <th className="p-3 text-center w-40 font-semibold">إجراءات</th>
                     </tr>
                   </thead>
@@ -4852,7 +4996,7 @@ export default function MunicipalityBillboardOrganizer() {
                             onClick={(e) => { e.stopPropagation(); setInlineEditingCell({ seq: item.sequence_number, field: 'landmark' }); }}
                           >
                             <div className="flex items-center justify-between gap-2 text-xs">
-                              <span className="text-muted-foreground">{item.nearest_landmark || '—'}</span>
+                              <span className="line-clamp-2 leading-5 text-muted-foreground" title={item.nearest_landmark || ''}>{item.nearest_landmark || '—'}</span>
                               <button
                                 type="button"
                                 className="opacity-0 group-hover/cell:opacity-100 p-1 text-muted-foreground hover:text-primary transition-all rounded-md hover:bg-primary/10"
@@ -4863,7 +5007,7 @@ export default function MunicipalityBillboardOrganizer() {
                             </div>
                           </td>
                         )}
-                        <td className="p-3 text-center" onClick={(e) => e.stopPropagation()}>
+                        <td className="p-2 text-center" onClick={(e) => e.stopPropagation()}>
                           <DimensionInput
                             value={item.size}
                             onChange={newSize => updateItem(item.sequence_number, { size: newSize })}
@@ -4875,7 +5019,7 @@ export default function MunicipalityBillboardOrganizer() {
                             value={item.faces_count || 'وجهين'}
                             onValueChange={v => updateItem(item.sequence_number, { faces_count: v })}
                           >
-                            <SelectTrigger className="h-8 w-24 mx-auto rounded-lg text-xs border-border/15 bg-background/50 font-medium">
+                            <SelectTrigger className="h-8 w-[5.5rem] mx-auto rounded-lg text-xs border-border bg-background/50 font-medium">
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent className="rounded-xl border-border/15 bg-popover/95 backdrop-blur-md">
@@ -4894,13 +5038,13 @@ export default function MunicipalityBillboardOrganizer() {
                           />
                         </td>
                         <td className="p-2.5" onClick={(e) => e.stopPropagation()}>
-                          <div className="w-40 mx-auto">
+                          <div className="w-28 mx-auto">
                             {item.image_url ? (
                               <div className="relative group overflow-hidden rounded-lg border border-border/15 shadow-sm cursor-pointer" onClick={() => setZoomImageModalUrl(item.image_url || null)}>
                                 <img
                                   src={item.image_url}
                                   alt="صورة اللوحة"
-                                  className="w-full h-12.5 object-cover transition-transform duration-300 group-hover:scale-105"
+                                  className="w-full h-14 object-cover transition-transform duration-300 group-hover:scale-105"
                                   onError={(e) => { (e.target as HTMLImageElement).src = '/placeholder.svg'; }}
                                 />
                                 <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">
@@ -5189,69 +5333,81 @@ export default function MunicipalityBillboardOrganizer() {
           </CardContent>
         </Card>
 
+        </>
+        )}
         {/* Map */}
-        <Card className="border border-border/15 bg-gradient-to-br from-card/50 to-card/25 backdrop-blur-md rounded-2xl shadow-sm overflow-hidden relative">
-          <CardHeader className="pb-3 pt-5 border-b border-border/10">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-              <CardTitle className="text-base font-bold flex items-center gap-2">
-                <MapPin className="h-4.5 w-4.5 text-primary" />
+        <Card className={`overflow-hidden rounded-2xl border border-border bg-card shadow-sm ${layoutMode === 'split' ? 'xl:sticky xl:top-4' : ''}`}>
+          <CardHeader className="space-y-3 border-b border-border p-4" dir="rtl">
+            <div className="flex flex-wrap items-center gap-3">
+              <CardTitle className="flex min-w-0 flex-1 items-center gap-2 text-base font-bold">
+                <MapPin className="h-5 w-5 text-primary-text" />
                 <span>خريطة توزع اللوحات</span>
-                <span className="text-xs text-muted-foreground font-normal bg-muted px-2 py-0.5 rounded-md">
-                  {mapBillboards.length} معرّفة الإحداثيات
+                <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-normal text-muted-foreground tabular-nums">
+                  {mapBillboards.length} بإحداثيات
                 </span>
               </CardTitle>
-              <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
-                {comparisonMunicipality && comparisonMunicipality !== 'none' && (
-                  <Badge variant="outline" className="bg-rose-500/10 text-rose-400 border-rose-500/30 animate-pulse text-[10px] font-bold px-2 py-0.5 whitespace-nowrap">
-                    فروقات غير متوفرة: {comparisonDifferenceCount} لوحة
-                  </Badge>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" className="h-9 gap-1.5" disabled={!currentCollection.items.length || mapNumbering}
+                  onClick={() => { setQuickNamingStart(null); setShowQuickNaming(true); }}
+                  title="المرور على اللوحات بالترتيب وتسميتها من أسماء الأماكن على الخريطة">
+                  <Tag className="h-4 w-4" />تسمية سريعة
+                </Button>
+                {!mapNumbering && (
+                  <Button size="sm" variant="outline" className="h-9 gap-1.5" disabled={!currentCollection.items.length}
+                    onClick={() => { setNumberingClicks([]); setNumberingStart('1'); setNumberingDirection(1); setMapNumbering(true); }}>
+                    <ArrowUpDown className="h-4 w-4" />إعادة الترقيم بالنقر
+                  </Button>
                 )}
-                <Label htmlFor="compare-municipality" className="text-xs font-bold text-muted-foreground whitespace-nowrap">
-                  مقارنة مع بلدية:
-                </Label>
-                <Select
-                  value={comparisonMunicipality}
-                  onValueChange={setComparisonMunicipality}
-                >
-                  <SelectTrigger id="compare-municipality" className="h-8 rounded-lg border-border/20 bg-background/50 text-xs w-48 font-bold">
-                    <SelectValue placeholder="اختر بلدية للمقارنة" />
+              </div>
+            </div>
+
+            {/* Municipality filter — most billboards first */}
+            <div className="flex items-center gap-2">
+              <Building2 className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto pb-1" role="group" aria-label="تصفية حسب البلدية">
+                <button type="button" aria-pressed={mapMunicipality === 'all'} onClick={() => setMapMunicipality('all')}
+                  className={`flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${mapMunicipality === 'all' ? 'border-primary bg-primary text-primary-foreground' : 'border-border hover:bg-muted'}`}>
+                  الكل <span className="tabular-nums opacity-80">{mapBillboards.length}</span>
+                </button>
+                {mapMunicipalities.map(([name, count]) => (
+                  <button key={name} type="button" aria-pressed={mapMunicipality === name} onClick={() => setMapMunicipality(name)}
+                    className={`flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${mapMunicipality === name ? 'border-primary bg-primary/15 text-foreground' : 'border-border hover:bg-muted'}`}>
+                    {colorByMunicipality && <span className="h-2.5 w-2.5 rounded-full ring-1 ring-black/20" style={{ backgroundColor: municipalityColor(name) }} />}
+                    {name} <span className="tabular-nums text-muted-foreground">{count}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+              <div className="flex items-center gap-2">
+                <Switch id="municipality-colors" checked={colorByMunicipality} onCheckedChange={setColorByMunicipality} className="cursor-pointer" />
+                <Label htmlFor="municipality-colors" className="cursor-pointer text-xs">تلوين حسب البلدية <span className="text-muted-foreground">(وإلا حسب المقاس)</span></Label>
+              </div>
+              <div className="flex items-center gap-2">
+                <Label htmlFor="compare-municipality" className="whitespace-nowrap text-xs">مقارنة مع بلدية</Label>
+                <Select value={comparisonMunicipality} onValueChange={setComparisonMunicipality}>
+                  <SelectTrigger id="compare-municipality" className="h-8 w-44 text-xs">
+                    <SelectValue placeholder="بدون مقارنة" />
                   </SelectTrigger>
-                  <SelectContent className="rounded-xl border-border/15 bg-popover/95 backdrop-blur-md">
-                    <SelectItem value="none" className="font-bold text-xs">بدون مقارنة</SelectItem>
+                  <SelectContent>
+                    <SelectItem value="none" className="text-xs">بدون مقارنة</SelectItem>
                     {municipalities.map(m => (
-                      <SelectItem key={m} value={m} className="font-bold text-xs">{m}</SelectItem>
+                      <SelectItem key={m} value={m} className="text-xs">{m}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
+                {comparisonMunicipality && comparisonMunicipality !== 'none' && (
+                  <Badge variant="outline" className="border-rose-500/30 bg-rose-500/10 text-[11px] font-bold text-rose-600 dark:text-rose-400">
+                    فروقات: {comparisonDifferenceCount} لوحة
+                  </Badge>
+                )}
               </div>
             </div>
           </CardHeader>
           <CardContent className="p-0">
-            <div className="rounded-b-[20px] overflow-hidden relative">
-              <div className="space-y-3 border-b border-border bg-card p-3 sm:p-4" dir="rtl">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Building2 className="h-4 w-4 text-primary" />
-                  <Button size="sm" variant={mapMunicipality === 'all' ? 'default' : 'outline'} className="cursor-pointer transition-all duration-200"
-                    onClick={() => setMapMunicipality('all')}>كل البلديات ({mapBillboards.length})</Button>
-                  {mapMunicipalities.map(([name, count]) => (
-                    <Button key={name} size="sm" variant={mapMunicipality === name ? 'default' : 'outline'}
-                      aria-pressed={mapMunicipality === name} className="gap-2 cursor-pointer transition-all duration-200"
-                      onClick={() => setMapMunicipality(name)}>
-                      {colorByMunicipality && <span className="h-3 w-3 rounded-full border border-white/60" style={{ backgroundColor: municipalityColor(name) }} />}
-                      {name} <span className="tabular-nums">{count}</span>
-                    </Button>
-                  ))}
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <Switch id="municipality-colors" checked={colorByMunicipality} onCheckedChange={setColorByMunicipality} className="cursor-pointer" />
-                    <Label htmlFor="municipality-colors" className="cursor-pointer text-xs">ألوان حسب البلدية (عند الإيقاف: حسب المقاس)</Label>
-                  </div>
-                  {!mapNumbering && <Button size="sm" className="gap-2 cursor-pointer transition-all duration-200"
-                    disabled={!currentCollection.items.length} onClick={() => {
-                      setNumberingClicks([]); setNumberingStart('1'); setNumberingDirection(1); setMapNumbering(true);
-                    }}><ArrowUpDown className="h-4 w-4" />إعادة الترقيم بالنقر</Button>}
-                </div>
+            <div className="relative overflow-hidden">
+              <div className="space-y-3 bg-card p-3 sm:p-4 empty:hidden" dir="rtl">
                 {mapNumbering && <div className="space-y-3 rounded-xl border border-primary/40 bg-primary/5 p-3">
                   <p className="text-sm font-semibold">انقر الدبابيس بالترتيب المطلوب؛ تظهر الأرقام الجديدة على الخريطة مباشرة.</p>
                   <p className="text-xs text-muted-foreground">تتحرك بقية اللوحات تلقائياً، بما فيها المخفية بالتصفية أو بدون إحداثيات. أرقام لوحات المقارنة لا تتغير.</p>
@@ -5300,6 +5456,14 @@ export default function MunicipalityBillboardOrganizer() {
               <div className="relative">
               <GoogleHomeMap
                 billboards={mapBillboards}
+                mapHeight={layoutMode === 'split' ? 'max(420px, calc(100vh - 2rem - 210px))' : undefined}
+                focusRequest={mapFocus}
+                compact
+                onBillboardClick={b => {
+                  if ((b as any).isComparison) return;
+                  const seq = Number(b.ID);
+                  if (currentCollection.items.some(i => i.sequence_number === seq)) setActiveSeq(seq);
+                }}
                 externalMunicipalityFilter={mapMunicipality === 'all' ? undefined : [mapMunicipality]}
                 directMarkerClick={mapNumbering ? handleNumberingClick : undefined}
                 onMapRightClick={(lat, lng) => {
@@ -5320,7 +5484,7 @@ export default function MunicipalityBillboardOrganizer() {
                 onAddToList={handleAddComparisonToList}
                 onSelectionChange={setSelectedItems}
                 externalSelectedIds={selectedItems}
-                showStatsOverlay={true}
+                showStatsOverlay={layoutMode !== 'split'}
                 calcMetersByFaces={customSettings.calc_meters_by_faces === 'true'}
                 onLocationChange={handleBillboardLocationChange}
                 onDeleteSelected={() => {
@@ -5337,9 +5501,19 @@ export default function MunicipalityBillboardOrganizer() {
             </div>
           </CardContent>
         </Card>
+        </div>
       </div>
 
       {/* ===== DIALOGS ===== */}
+
+      {/* Quick sequential naming from the map */}
+      <QuickNamingDialog
+        open={showQuickNaming}
+        onOpenChange={setShowQuickNaming}
+        items={currentCollection.items}
+        startSequence={quickNamingStart}
+        onSave={handleQuickNamingSave}
+      />
 
       {/* Interactive Photo Overlay & Scale Editor */}
       <BillboardPhotoOverlayEditor

@@ -12,6 +12,16 @@ export async function addExtraSheets(wb: XLSX.WorkBook): Promise<void> {
   await addCitiesSheet(wb);
   await addCompaniesSheet(wb);
   await addSlidesSheet(wb);
+  setArabicWorkbookView(wb);
+}
+
+/**
+ * عرض عربي للملف: كل الصفحات من اليمين لليسار، وتفتح على الصفحة الأولى (اللوحات).
+ * لا يغيّر البيانات ولا أسماء الصفحات، فلا يتأثر الموقع الذي يقرأ الملف.
+ */
+export function setArabicWorkbookView(wb: XLSX.WorkBook): void {
+  if (!wb.Workbook) wb.Workbook = {};
+  wb.Workbook.Views = [{ ...(wb.Workbook.Views?.[0] || {}), RTL: true }];
 }
 
 /** الفئة الافتراضية لأسعار التصدير إن لم يُحدَّد غيرها. */

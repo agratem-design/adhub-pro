@@ -1,7 +1,7 @@
 import { memo, useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import { Search, Crosshair, MapPin, Navigation, Hash, Landmark, Globe, X, Loader2, Compass } from 'lucide-react';
 import { Input } from '@/components/ui/input';
-import { Button } from '@/components/ui/button';
+import { MapIconButton } from './mapUi';
 import type { Billboard } from '@/types';
 import { parseCoords } from '@/utils/parseCoords';
 
@@ -435,8 +435,8 @@ const MapSearchBar = memo(function MapSearchBar({
 
   const getIcon = (type: string) => {
     switch (type) {
-      case 'billboard': return <MapPin className="w-4 h-4 text-amber-400" />;
-      case 'landmark': return <Landmark className="w-4 h-4 text-amber-400" />;
+      case 'billboard': return <MapPin className="w-4 h-4 text-primary-text" />;
+      case 'landmark': return <Landmark className="w-4 h-4 text-primary-text" />;
       case 'district': return <Hash className="w-4 h-4 text-emerald-400" />;
       case 'coordinates': return <Navigation className="w-4 h-4 text-blue-400" />;
       case 'place': return <Globe className="w-4 h-4 text-violet-400" />;
@@ -459,24 +459,20 @@ const MapSearchBar = memo(function MapSearchBar({
     <div ref={containerRef} className={`relative w-full ${className}`} style={{ fontFamily: 'Tajawal, sans-serif' }}>
       <div className="flex items-center gap-2">
         {onRequestLocation && (
-          <Button
-            size="icon"
-            variant="ghost"
+          <MapIconButton
+            label="تحديد موقعي الحالي على الخريطة"
+            icon={<Crosshair />}
             onClick={onRequestLocation}
-            className="w-10 h-10 rounded-xl bg-slate-950/90 hover:bg-slate-900 border border-amber-500/30 text-slate-200 hover:text-amber-400 hover:border-amber-500/60 hover:shadow-[0_0_15px_rgba(245,158,11,0.25)] transition-all shadow-xl backdrop-blur-xl flex-shrink-0 cursor-pointer"
-            title="تحديد موقعي الحالي على الخريطة"
-          >
-            <Crosshair className="w-5 h-5 text-amber-500 animate-pulse" />
-          </Button>
+            side="bottom"
+            className="border border-border bg-card/95 shadow-md backdrop-blur-sm"
+          />
         )}
 
-        <div className={`relative flex-1 transition-all duration-300 ${isFocused ? 'scale-[1.005]' : ''}`}>
-          <div className={`flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-950/90 backdrop-blur-xl border transition-all shadow-xl ${
-            isFocused 
-              ? 'border-amber-500 shadow-[0_0_20px_rgba(245,158,11,0.2)] bg-slate-950' 
-              : 'border-amber-500/30 hover:border-amber-500/50'
+        <div className="relative flex-1 min-w-0">
+          <div className={`flex h-10 sm:h-9 items-center gap-2 px-3 rounded-lg bg-card/95 text-card-foreground backdrop-blur-sm border shadow-md transition-colors ${
+            isFocused ? 'border-ring ring-2 ring-ring/30' : 'border-border hover:border-foreground/25'
           }`}>
-            <Search className="w-4 h-4 text-amber-500 flex-shrink-0" />
+            <Search className="w-4 h-4 text-muted-foreground flex-shrink-0" />
             
             <Input
               type="text"
@@ -484,7 +480,9 @@ const MapSearchBar = memo(function MapSearchBar({
               onChange={handleChange}
               onFocus={() => { setIsFocused(true); setShowDropdown(true); }}
               placeholder={placeholder}
-              className="border-0 bg-transparent p-0 h-8 text-slate-100 placeholder:text-slate-400/60 focus-visible:ring-0 focus-visible:ring-offset-0 text-right font-bold text-xs"
+              onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setShowDropdown(false); (e.target as HTMLInputElement).blur(); } }}
+              aria-label="بحث في الخريطة"
+              className="border-0 bg-transparent p-0 h-8 text-foreground placeholder:text-muted-foreground focus-visible:ring-0 focus-visible:ring-offset-0 text-right font-semibold text-xs"
               dir="rtl"
             />
 
@@ -495,8 +493,9 @@ const MapSearchBar = memo(function MapSearchBar({
             {value && (
               <button
                 onClick={() => { onChange(''); setPlaceSuggestions([]); }}
-                className="p-1 rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition-colors flex-shrink-0 cursor-pointer"
+                className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors flex-shrink-0 cursor-pointer"
                 title="مسح البحث"
+                aria-label="مسح البحث"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -507,31 +506,31 @@ const MapSearchBar = memo(function MapSearchBar({
 
       {/* قائمة اقتراحات البحث المنسدلة الذكية */}
       {showDropdown && suggestionsGrouped.totalCount > 0 && (
-        <div className="absolute top-full left-0 right-0 mt-2 bg-slate-950/95 backdrop-blur-2xl border border-amber-500/30 rounded-2xl shadow-2xl z-[2500] max-h-96 overflow-y-auto custom-scrollbar animate-in fade-in slide-in-from-top-2 duration-200" dir="rtl">
+        <div className="absolute top-full left-0 right-0 mt-1.5 bg-popover text-popover-foreground border border-border rounded-lg shadow-lg z-[2500] max-h-[min(24rem,60vh)] overflow-y-auto animate-in fade-in slide-in-from-top-2 duration-200" dir="rtl">
           
           {/* قسم الأماكن والشوارع من الخريطة (Geocoding) */}
           {suggestionsGrouped.places.length > 0 && (
-            <div className="border-b border-white/5 last:border-0">
-              <div className="px-3.5 py-1.5 bg-amber-500/10 text-[#f4c25a] font-extrabold text-[10px] flex items-center gap-1.5 border-b border-amber-500/15">
-                <Globe className="w-3 h-3 text-amber-400" />
+            <div className="border-b border-border/60 last:border-0">
+              <div className="px-3 py-1.5 bg-muted/60 text-muted-foreground font-semibold text-[11px] flex items-center gap-1.5 border-b border-border">
+                <Globe className="w-3 h-3 text-primary-text" />
                 <span>مواقف وشوارع على الخريطة (Search Map Places)</span>
               </div>
               {suggestionsGrouped.places.map((s, i) => (
                 <button
                   key={`place-${i}`}
-                  className="w-full flex items-center gap-3 px-3.5 py-2.5 hover:bg-amber-500/15 hover:text-white transition-all text-right border-b border-white/5 last:border-0 group cursor-pointer"
+                  className="w-full flex items-center gap-3 px-3 py-2 hover:bg-muted transition-colors text-right border-b border-border/60 last:border-0 group cursor-pointer"
                   onMouseDown={(e) => { e.preventDefault(); handleSelect(s); }}
                 >
-                  <div className="w-7 h-7 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-center flex-shrink-0 group-hover:bg-amber-500 group-hover:text-black transition-colors">
-                    <Compass className="w-3.5 h-3.5 text-amber-400 group-hover:text-slate-950" />
+                  <div className="w-7 h-7 rounded-md bg-primary/10 border border-primary/20 flex items-center justify-center flex-shrink-0 ">
+                    <Compass className="w-3.5 h-3.5 text-primary-text " />
                   </div>
                   <div className="flex-1 min-w-0 text-right">
-                    <p className="text-xs font-bold text-slate-100 truncate group-hover:text-amber-300">{s.label}</p>
+                    <p className="text-xs font-bold text-foreground truncate ">{s.label}</p>
                     {s.sublabel && (
-                      <p className="text-[10px] text-slate-400 truncate mt-0.5">{s.sublabel}</p>
+                      <p className="text-[10px] text-muted-foreground truncate mt-0.5">{s.sublabel}</p>
                     )}
                   </div>
-                  <span className="text-[9px] font-extrabold text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded-md flex-shrink-0 border border-amber-500/20">
+                  <span className="text-[9px] font-semibold text-primary-text bg-primary/10 px-2 py-0.5 rounded-md flex-shrink-0 border border-primary/20">
                     انتقال للموقع
                   </span>
                 </button>
@@ -541,27 +540,27 @@ const MapSearchBar = memo(function MapSearchBar({
 
           {/* قسم اللوحات الإعلانية المطابقة */}
           {suggestionsGrouped.billboards.length > 0 && (
-            <div className="border-b border-white/5 last:border-0">
-              <div className="px-3.5 py-1.5 bg-slate-900/90 text-amber-400 font-extrabold text-[10px] flex items-center gap-1.5 border-b border-white/5">
-                <MapPin className="w-3 h-3 text-amber-400" />
+            <div className="border-b border-border/60 last:border-0">
+              <div className="px-3 py-1.5 bg-muted/60 text-muted-foreground font-semibold text-[11px] flex items-center gap-1.5 border-b border-border">
+                <MapPin className="w-3 h-3 text-primary-text" />
                 <span>اللوحات الإعلانية المطابقة ({suggestionsGrouped.billboards.length})</span>
               </div>
               {suggestionsGrouped.billboards.map((s, i) => (
                 <button
                   key={`bb-${i}`}
-                  className="w-full flex items-center gap-3 px-3.5 py-2.5 hover:bg-amber-500/10 hover:text-amber-300 transition-all text-right border-b border-white/5 last:border-0 group cursor-pointer"
+                  className="w-full flex items-center gap-3 px-3 py-2 hover:bg-muted transition-colors text-right border-b border-border/60 last:border-0 group cursor-pointer"
                   onMouseDown={(e) => { e.preventDefault(); handleSelect(s); }}
                 >
-                  <div className="w-7 h-7 rounded-lg bg-slate-900 border border-white/10 flex items-center justify-center flex-shrink-0 group-hover:border-amber-500/50">
-                    <MapPin className="w-3.5 h-3.5 text-amber-400" />
+                  <div className="w-7 h-7 rounded-md bg-muted border border-border flex items-center justify-center flex-shrink-0 ">
+                    <MapPin className="w-3.5 h-3.5 text-primary-text" />
                   </div>
                   <div className="flex-1 min-w-0 text-right">
-                    <p className="text-xs font-bold text-slate-100 truncate group-hover:text-amber-300">{s.label}</p>
+                    <p className="text-xs font-bold text-foreground truncate ">{s.label}</p>
                     {s.sublabel && (
-                      <p className="text-[10px] text-slate-400 truncate mt-0.5">{s.sublabel}</p>
+                      <p className="text-[10px] text-muted-foreground truncate mt-0.5">{s.sublabel}</p>
                     )}
                   </div>
-                  <span className="text-[9px] font-extrabold text-slate-300 bg-white/5 px-2 py-0.5 rounded-md flex-shrink-0 border border-white/10">
+                  <span className="text-[9px] font-semibold text-foreground/80 bg-muted px-2 py-0.5 rounded-md flex-shrink-0 border border-border">
                     لوحة
                   </span>
                 </button>
@@ -571,27 +570,27 @@ const MapSearchBar = memo(function MapSearchBar({
 
           {/* قسم المناطق والبلديات والمعالم */}
           {suggestionsGrouped.districts.length > 0 && (
-            <div className="border-b border-white/5 last:border-0">
-              <div className="px-3.5 py-1.5 bg-slate-900/90 text-emerald-400 font-extrabold text-[10px] flex items-center gap-1.5 border-b border-white/5">
-                <Landmark className="w-3 h-3 text-emerald-400" />
+            <div className="border-b border-border/60 last:border-0">
+              <div className="px-3 py-1.5 bg-muted/60 text-muted-foreground font-semibold text-[11px] flex items-center gap-1.5 border-b border-border">
+                <Landmark className="w-3 h-3 text-emerald-700 dark:text-emerald-400" />
                 <span>المناطق والبلديات</span>
               </div>
               {suggestionsGrouped.districts.map((s, i) => (
                 <button
                   key={`dist-${i}`}
-                  className="w-full flex items-center gap-3 px-3.5 py-2.5 hover:bg-emerald-500/10 hover:text-emerald-300 transition-all text-right border-b border-white/5 last:border-0 group cursor-pointer"
+                  className="w-full flex items-center gap-3 px-3 py-2 hover:bg-muted transition-colors text-right border-b border-border/60 last:border-0 group cursor-pointer"
                   onMouseDown={(e) => { e.preventDefault(); handleSelect(s); }}
                 >
-                  <div className="w-7 h-7 rounded-lg bg-slate-900 border border-white/10 flex items-center justify-center flex-shrink-0">
-                    <Hash className="w-3.5 h-3.5 text-emerald-400" />
+                  <div className="w-7 h-7 rounded-md bg-muted border border-border flex items-center justify-center flex-shrink-0">
+                    <Hash className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
                   </div>
                   <div className="flex-1 min-w-0 text-right">
-                    <p className="text-xs font-bold text-slate-100 truncate group-hover:text-emerald-300">{s.label}</p>
+                    <p className="text-xs font-bold text-foreground truncate ">{s.label}</p>
                     {s.sublabel && (
-                      <p className="text-[10px] text-slate-400 truncate mt-0.5">{s.sublabel}</p>
+                      <p className="text-[10px] text-muted-foreground truncate mt-0.5">{s.sublabel}</p>
                     )}
                   </div>
-                  <span className="text-[9px] font-extrabold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md flex-shrink-0 border border-emerald-500/20">
+                  <span className="text-[9px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md flex-shrink-0 border border-emerald-500/20">
                     منطقة
                   </span>
                 </button>
@@ -605,19 +604,19 @@ const MapSearchBar = memo(function MapSearchBar({
               {suggestionsGrouped.coords.map((s, i) => (
                 <button
                   key={`coord-${i}`}
-                  className="w-full flex items-center gap-3 px-3.5 py-2.5 hover:bg-blue-500/10 hover:text-blue-300 transition-all text-right border-b border-white/5 last:border-0 group cursor-pointer"
+                  className="w-full flex items-center gap-3 px-3 py-2 hover:bg-muted transition-colors text-right border-b border-border/60 last:border-0 group cursor-pointer"
                   onMouseDown={(e) => { e.preventDefault(); handleSelect(s); }}
                 >
-                  <div className="w-7 h-7 rounded-lg bg-slate-900 border border-white/10 flex items-center justify-center flex-shrink-0">
-                    <Navigation className="w-3.5 h-3.5 text-blue-400" />
+                  <div className="w-7 h-7 rounded-md bg-muted border border-border flex items-center justify-center flex-shrink-0">
+                    <Navigation className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
                   </div>
                   <div className="flex-1 min-w-0 text-right">
-                    <p className="text-xs font-bold text-slate-100 truncate group-hover:text-blue-300">{s.label}</p>
+                    <p className="text-xs font-bold text-foreground truncate ">{s.label}</p>
                     {s.sublabel && (
-                      <p className="text-[10px] text-slate-400 truncate mt-0.5">{s.sublabel}</p>
+                      <p className="text-[10px] text-muted-foreground truncate mt-0.5">{s.sublabel}</p>
                     )}
                   </div>
-                  <span className="text-[9px] font-extrabold text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded-md flex-shrink-0 border border-blue-500/20">
+                  <span className="text-[9px] font-semibold text-blue-700 dark:text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded-md flex-shrink-0 border border-blue-500/20">
                     إحداثيات
                   </span>
                 </button>
