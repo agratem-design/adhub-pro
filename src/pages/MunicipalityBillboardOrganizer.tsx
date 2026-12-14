@@ -113,6 +113,7 @@ import { useOrganizerReferenceData } from '@/components/municipality/organizer/u
 import { QuickNamingDialog, type QuickNamingChanges } from '@/components/municipality/organizer/QuickNamingDialog';
 import { OrganizerItemList } from '@/components/municipality/organizer/OrganizerItemList';
 import { ItemImageCell } from '@/components/municipality/organizer/ItemImageCell';
+import { SelectionBulkBar } from '@/components/municipality/organizer/SelectionBulkBar';
 
 export default function MunicipalityBillboardOrganizer() {
   const [currentCollection, setCurrentCollection] = useState<Collection>({ name: '', municipality_name: '', items: [] });
@@ -4337,50 +4338,36 @@ export default function MunicipalityBillboardOrganizer() {
           )}
         </Card>
 
-        {/* Selected Items stats */}
+        {/* Bulk edit for the selected boards */}
         {selectedItems.size > 0 && (
-          <div className="border border-amber-500/30 bg-amber-500/[0.04] rounded-3xl p-5 space-y-4 animate-in slide-in-from-top-4 duration-300">
-            <div className="flex items-center justify-between border-b border-amber-500/20 pb-3">
-              <h3 className="text-sm font-bold text-amber-400 flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
-                ملخص اللوحات المحددة ({selectedItems.size} لوحة)
-              </h3>
-              <Button 
-                variant="ghost" 
-                size="sm" 
-                onClick={() => setSelectedItems(new Set())}
-                className="h-8 rounded-lg text-xs text-slate-400 hover:bg-slate-800 hover:text-white"
-              >
-                إلغاء التحديد
-              </Button>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
-              <Card className="border border-amber-500/20 bg-slate-900/90 rounded-2xl shadow-sm p-4 flex flex-col justify-between">
-                <span className="text-[10px] text-amber-400 font-bold uppercase tracking-wider">اللوحات المحددة</span>
-                <span className="text-2xl font-black text-amber-400 mt-1">{selectedItemsStats.totalCount}</span>
-                <span className="text-[10px] text-slate-400 mt-1">لوحة محددة</span>
-              </Card>
-              <Card className="border border-amber-500/20 bg-slate-900/90 rounded-2xl shadow-sm p-4 flex flex-col justify-between">
-                <span className="text-[10px] text-amber-400 font-bold uppercase tracking-wider">مساحة المحددة</span>
-                <span className="text-2xl font-black text-amber-400 mt-1">
-                  {selectedItemsStats.totalArea.toLocaleString('en-US', { maximumFractionDigits: 2 })} م²
-                </span>
-                <span className="text-[10px] text-slate-400 mt-1">
-                  {customSettings.calc_meters_by_faces === 'true' ? 'محتسباً بعدد الأوجه' : 'مساحة الوجه الواحد'}
-                </span>
-              </Card>
-              {selectedItemsStats.sizeStats.map(stat => (
-                <Card key={stat.size} className="border border-slate-800 bg-slate-900/90 rounded-2xl shadow-sm p-4 flex flex-col justify-between relative overflow-hidden">
-                  <div className="absolute top-0 left-0 w-full h-[2px] bg-amber-500/40" />
-                  <span className="text-[10px] text-slate-400 font-bold truncate" title={stat.size}>{stat.size}</span>
-                  <span className="text-xl font-bold text-slate-100 mt-1">{stat.count} <span className="text-xs font-normal text-slate-400">لوحات</span></span>
-                  <span className="text-[11px] text-amber-400 font-semibold mt-1">
-                    {stat.totalMeters.toLocaleString('en-US', { maximumFractionDigits: 2 })} م²
-                  </span>
-                </Card>
-              ))}
-            </div>
-          </div>
+          <SelectionBulkBar
+            count={selectedItems.size}
+            totalArea={selectedItemsStats.totalArea}
+            sizeStats={selectedItemsStats.sizeStats}
+            sizes={Array.from(new Set([...(dbSizes || []), ...currentCollection.items.map(i => i.size).filter(Boolean)]))}
+            municipalities={Array.from(new Set([...(municipalities || []), ...currentCollection.items.map(i => i.municipality || '').filter(Boolean)]))}
+            statuses={STATUS_PRESETS}
+            onApply={updates => {
+              const n = selectedItems.size;
+              setCurrentCollection(prev => ({
+                ...prev,
+                items: prev.items.map(i => (selectedItems.has(i.sequence_number) ? { ...i, ...updates } : i)),
+              }));
+              const what = updates.size ? `المقاس ${updates.size}` : updates.faces_count ? `الأوجه: ${updates.faces_count}` : updates.status ? `الحالة: ${updates.status}` : `البلدية: ${updates.municipality}`;
+              toast.success(`تم تطبيق ${what} على ${n} لوحة — لا تنسَ الحفظ`);
+            }}
+            onRemove={() => {
+              const n = selectedItems.size;
+              if (!window.confirm(`حذف ${n} لوحة محددة من هذه المجموعة؟ (لا تُحذف من قاعدة اللوحات)`)) return;
+              setCurrentCollection(prev => ({
+                ...prev,
+                items: prev.items.filter(i => !selectedItems.has(i.sequence_number)).map((item, idx) => ({ ...item, sequence_number: idx + 1 })),
+              }));
+              setSelectedItems(new Set());
+              toast.success(`تم حذف ${n} لوحة من المجموعة`);
+            }}
+            onClear={() => setSelectedItems(new Set())}
+          />
         )}
 
         {/* ─── Action Toolbar ─── */}
@@ -4390,7 +4377,7 @@ export default function MunicipalityBillboardOrganizer() {
             <Button
               onClick={openAddDialog}
               size="sm"
-              className="h-9 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black shadow-lg shadow-amber-500/20 gap-2"
+              className="h-9 rounded-lg gap-1.5 px-3.5 text-xs font-bold shadow-sm"
             >
               <Plus className="h-4 w-4" />
               إضافة لوحة
@@ -4407,7 +4394,7 @@ export default function MunicipalityBillboardOrganizer() {
               onClick={() => batchPhotoInputRef.current?.click()}
               size="sm"
               variant="outline"
-              className="h-9 rounded-xl border-primary/30 text-primary-text hover:bg-primary/10 gap-1.5 font-bold"
+              className="h-9 rounded-lg gap-1.5 border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted hover:text-foreground cursor-pointer"
               title="استيراد صورة ميدانية واستخراج إحداثياتها تلقائياً"
             >
               <Camera className="h-4 w-4" />
@@ -4434,7 +4421,7 @@ export default function MunicipalityBillboardOrganizer() {
               }}
               size="sm"
               variant="outline"
-              className="h-9 rounded-xl border-emerald-500/30 bg-emerald-500/8 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/15 hover:border-emerald-500/50 gap-1.5 font-bold"
+              className="h-9 rounded-lg gap-1.5 border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted hover:text-foreground cursor-pointer"
               title="إضافة لوحة عبر رابط قوقل ماب — يُستخرج الإحداثي والموقع تلقائياً"
             >
               <MapPin className="h-4 w-4" />
@@ -4452,7 +4439,7 @@ export default function MunicipalityBillboardOrganizer() {
               }}
               size="sm"
               variant="outline"
-              className="h-9 rounded-xl border-amber-500/25 bg-amber-500/8 text-amber-600 dark:text-amber-400 hover:bg-amber-500/15 hover:border-amber-500/40 gap-1.5 font-semibold"
+              className="h-9 rounded-lg gap-1.5 border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted hover:text-foreground cursor-pointer"
               title="فتح محرر التراكب الواقعي والمقياس المرجعي لصور اللوحات"
             >
               <Sparkles className="h-4 w-4" />
@@ -4463,7 +4450,7 @@ export default function MunicipalityBillboardOrganizer() {
               disabled={currentCollection.items.length === 0}
               size="sm"
               variant="outline"
-              className="h-9 rounded-xl border-primary/30 text-primary-text hover:bg-primary/10 gap-1.5 font-bold"
+              className="h-9 rounded-lg gap-1.5 border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted hover:text-foreground cursor-pointer"
               title="المرور على اللوحات واحدة تلو الأخرى وتسميتها من الخريطة"
             >
               <Tag className="h-4 w-4" />
@@ -4475,8 +4462,8 @@ export default function MunicipalityBillboardOrganizer() {
 
           {/* Group: System import */}
           <div className="flex items-center gap-1.5">
-            <Button onClick={() => setShowImportDialog(true)} variant="outline" size="sm" className="h-9 rounded-xl border-border/15 bg-background/50 hover:bg-primary/5 hover:border-primary/20 gap-1.5 text-xs">
-              <Search className="h-3.5 w-3.5 text-primary" />
+            <Button onClick={() => setShowImportDialog(true)} variant="outline" size="sm" className="h-9 rounded-lg gap-1.5 border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted hover:text-foreground cursor-pointer">
+              <Search className="h-3.5 w-3.5 text-muted-foreground" />
               جلب لوحات موجودة
             </Button>
             <Button
@@ -4488,15 +4475,15 @@ export default function MunicipalityBillboardOrganizer() {
               }}
               variant="outline"
               size="sm"
-              className="h-9 rounded-xl border-primary/25 bg-primary/8 text-primary hover:bg-primary/15 hover:border-primary/40 gap-1.5 text-xs font-bold transition-all duration-200 cursor-pointer shadow-xs"
+              className="h-9 rounded-lg gap-1.5 border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted hover:text-foreground cursor-pointer"
               title="جلب لوحات بلدية كاملة مع اختيار الشركة المالكة وتصنيف اللوحات المخفية"
             >
-              <Building2 className="h-4 w-4 text-primary" />
+              <Building2 className="h-4 w-4 text-muted-foreground" />
               <span>جلب بلدية كاملة</span>
             </Button>
             <label className="cursor-pointer">
-              <span className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-border/15 bg-background/50 text-xs font-medium hover:bg-primary/5 hover:border-primary/20 cursor-pointer transition-colors">
-                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-500" />
+              <span className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-border bg-background text-xs font-medium hover:bg-muted cursor-pointer transition-colors">
+                <FileSpreadsheet className="h-3.5 w-3.5 text-muted-foreground" />
                 Excel
               </span>
               <input type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleExcelImport} />
@@ -4505,10 +4492,10 @@ export default function MunicipalityBillboardOrganizer() {
               onClick={handleReconcileWithDatabase}
               variant="outline"
               size="sm"
-              className="h-9 rounded-xl border-emerald-500/25 bg-emerald-500/8 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/15 hover:border-emerald-500/40 gap-1.5 text-xs font-bold transition-all duration-200 cursor-pointer shadow-xs"
+              className="h-9 rounded-lg gap-1.5 border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted hover:text-foreground cursor-pointer"
               title="تدقيق ومزامنة إحداثيات ومعالم اللوحات تلقائياً مع السجلات الرسمية لقاعدة البيانات"
             >
-              <RotateCcw className="h-3.5 w-3.5 text-emerald-500" />
+              <RotateCcw className="h-3.5 w-3.5 text-muted-foreground" />
               <span>مزامنة وتدقيق</span>
             </Button>
           </div>
@@ -4517,7 +4504,7 @@ export default function MunicipalityBillboardOrganizer() {
           <div className="flex-1" />
 
           {/* Group: Danger */}
-          <Button onClick={clearAllItems} variant="outline" size="sm" className="h-9 rounded-xl border-destructive/20 bg-destructive/5 text-destructive hover:bg-destructive/10 gap-1.5 text-xs">
+          <Button onClick={clearAllItems} variant="outline" size="sm" className="h-9 rounded-lg gap-1.5 border-border bg-background px-3 text-xs font-medium text-destructive hover:bg-destructive/10 hover:text-destructive cursor-pointer">
             <Trash2 className="h-3.5 w-3.5" />
             مسح الكل
           </Button>

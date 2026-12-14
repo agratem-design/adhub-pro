@@ -124,10 +124,18 @@ export const OrganizerItemList: React.FC<OrganizerItemListProps> = ({
               <p className={cn('truncate text-xs', item.nearest_landmark ? 'text-muted-foreground' : 'italic text-amber-600 dark:text-amber-400')} title={item.nearest_landmark}>
                 {item.nearest_landmark || 'بدون نقطة دالة'}
               </p>
+              {(item.municipality || (item.billboard_name && item.billboard_name !== name)) && (
+                <p className="truncate text-[11px] text-muted-foreground/80">
+                  {[item.billboard_name && item.billboard_name !== name ? item.billboard_name : '', item.municipality].filter(Boolean).join(' · ')}
+                </p>
+              )}
             </div>
 
             <div className="hidden shrink-0 flex-col items-end gap-0.5 md:flex">
-              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] font-semibold">{item.size || '—'}</span>
+              <span className="flex items-center gap-1">
+                <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] font-semibold">{item.size || '—'}</span>
+                {item.faces_count && <span className="text-[11px] text-muted-foreground">{item.faces_count === 'وجه' ? 'وجه' : 'وجهين'}</span>}
+              </span>
               {item.status && <span className="max-w-[6rem] truncate text-[11px] text-muted-foreground">{item.status}</span>}
             </div>
 
