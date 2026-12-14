@@ -34,6 +34,8 @@ interface OrganizerItemListProps {
     isDragging: () => boolean;
   };
   municipalityColor?: (name: string) => string;
+  /** custom image tile (e.g. click to add/replace) */
+  renderImage?: (item: OrganizerListItem) => React.ReactNode;
 }
 
 /**
@@ -41,7 +43,7 @@ interface OrganizerItemListProps {
  * Click a row to show it on the map; edit, name or remove from the row actions.
  */
 export const OrganizerItemList: React.FC<OrganizerItemListProps> = ({
-  items, activeSeq, selected, onActivate, onToggleSelect, onEdit, onQuickName, onRemove, drag, municipalityColor,
+  items, activeSeq, selected, onActivate, onToggleSelect, onEdit, onQuickName, onRemove, drag, municipalityColor, renderImage,
 }) => {
   const activeRef = useRef<HTMLLIElement>(null);
 
@@ -105,7 +107,7 @@ export const OrganizerItemList: React.FC<OrganizerItemListProps> = ({
               {item.sequence_number}
             </span>
 
-            <div className="h-10 w-14 shrink-0 overflow-hidden rounded-md bg-muted">
+            {renderImage ? <span onClick={e => e.stopPropagation()} className="flex">{renderImage(item)}</span> : <div className="h-10 w-14 shrink-0 overflow-hidden rounded-md bg-muted">
               {item.image_url ? (
                 <img src={item.image_url} alt="" loading="lazy" className="h-full w-full object-cover" />
               ) : (
@@ -113,7 +115,7 @@ export const OrganizerItemList: React.FC<OrganizerItemListProps> = ({
                   <ImageIcon className="h-4 w-4" />
                 </div>
               )}
-            </div>
+            </div>}
 
             <div className="min-w-0 flex-1">
               <p className={cn('truncate text-sm font-semibold', !name && 'italic text-muted-foreground')} title={name}>

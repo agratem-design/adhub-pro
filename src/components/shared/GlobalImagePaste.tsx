@@ -6,7 +6,9 @@ import { acceptsImageInput, clipboardImageFiles, pasteImagesIntoInput, readClipb
 
 const SELECTOR = 'input[type="file"]';
 const isEnabled = (input: HTMLInputElement) => !input.disabled && !input.closest('fieldset[disabled]');
-const imageInputs = (root: ParentNode) => Array.from(root.querySelectorAll<HTMLInputElement>(SELECTOR)).filter(acceptsImageInput);
+// inputs marked data-paste-self handle paste themselves (own button + onPaste)
+const imageInputs = (root: ParentNode) => Array.from(root.querySelectorAll<HTMLInputElement>(SELECTOR))
+  .filter(input => !input.hasAttribute('data-paste-self') && acceptsImageInput(input));
 
 function topLayer(): ParentNode {
   const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"],[role="alertdialog"]'))

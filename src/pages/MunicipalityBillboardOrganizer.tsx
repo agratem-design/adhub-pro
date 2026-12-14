@@ -112,6 +112,7 @@ import { STATUS_PRESETS, StatusQuickSelector, DimensionInput, isShortGoogleMapsU
 import { useOrganizerReferenceData } from '@/components/municipality/organizer/useOrganizerReferenceData';
 import { QuickNamingDialog, type QuickNamingChanges } from '@/components/municipality/organizer/QuickNamingDialog';
 import { OrganizerItemList } from '@/components/municipality/organizer/OrganizerItemList';
+import { ItemImageCell } from '@/components/municipality/organizer/ItemImageCell';
 
 export default function MunicipalityBillboardOrganizer() {
   const [currentCollection, setCurrentCollection] = useState<Collection>({ name: '', municipality_name: '', items: [] });
@@ -4584,6 +4585,16 @@ export default function MunicipalityBillboardOrganizer() {
                 onRemove={removeItem}
                 drag={{ onDragStart: handleDragStart, onDragEnter: handleDragEnter, onDragEnd: handleDragEnd, onDrop: handleDrop, isDragging: () => dragItem.current !== null }}
                 municipalityColor={colorByMunicipality ? municipalityColor : undefined}
+                renderImage={item => (
+                  <ItemImageCell
+                    size="thumb"
+                    value={item.image_url}
+                    onChange={url => updateItem(item.sequence_number, { image_url: url })}
+                    onView={url => setZoomImageModalUrl(url)}
+                    imageName={`mb-${item.sequence_number}-${(item.billboard_name || item.location_text || 'lwh').replace(/\s+/g, '-').slice(0, 30)}`}
+                    folder={`municipality-billboards/${(municipalityName || 'general').replace(/[^\w\u0600-\u06FF-]/g, '_')}/${(collectionName || 'untitled').replace(/[^\w\u0600-\u06FF-]/g, '_')}`}
+                  />
+                )}
               />
             )}
           </div>
@@ -5038,39 +5049,15 @@ export default function MunicipalityBillboardOrganizer() {
                           />
                         </td>
                         <td className="p-2.5" onClick={(e) => e.stopPropagation()}>
-                          <div className="w-28 mx-auto">
-                            {item.image_url ? (
-                              <div className="relative group overflow-hidden rounded-lg border border-border/15 shadow-sm cursor-pointer" onClick={() => setZoomImageModalUrl(item.image_url || null)}>
-                                <img
-                                  src={item.image_url}
-                                  alt="صورة اللوحة"
-                                  className="w-full h-14 object-cover transition-transform duration-300 group-hover:scale-105"
-                                  onError={(e) => { (e.target as HTMLImageElement).src = '/placeholder.svg'; }}
-                                />
-                                <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">
-                                  <Maximize2 className="h-4 w-4 text-white drop-shadow" />
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={(e) => { e.stopPropagation(); updateItem(item.sequence_number, { image_url: null }); }}
-                                  className="absolute top-1 right-1 bg-destructive/90 hover:bg-destructive text-destructive-foreground rounded-full h-5 w-5 flex items-center justify-center shadow transition-all scale-90 opacity-0 group-hover:opacity-100 group-hover:scale-100"
-                                  title="حذف الصورة"
-                                >
-                                  <XIcon className="h-3 w-3" />
-                                </button>
-                              </div>
-                            ) : (
-                              <ImageUploadZone
-                                value={item.image_url || ''}
-                                onChange={(url) => updateItem(item.sequence_number, { image_url: url })}
-                                imageName={`mb-${item.sequence_number}-${(item.billboard_name || item.location_text || 'lwh').replace(/\s+/g, '-').slice(0, 30)}`}
-                                folder={`municipality-billboards/${(municipalityName || 'general').replace(/[^\w\u0600-\u06FF-]/g, '_')}/${(collectionName || 'untitled').replace(/[^\w\u0600-\u06FF-]/g, '_')}`}
-                                showUrlInput={false}
-                                showPreview={false}
-                                label=""
-                                dropZoneHeight="h-12.5"
-                              />
-                            )}
+                          <div className="flex justify-center">
+                            <ItemImageCell
+                              size="table"
+                              value={item.image_url}
+                              onChange={url => updateItem(item.sequence_number, { image_url: url })}
+                              onView={url => setZoomImageModalUrl(url)}
+                              imageName={`mb-${item.sequence_number}-${(item.billboard_name || item.location_text || 'lwh').replace(/\s+/g, '-').slice(0, 30)}`}
+                              folder={`municipality-billboards/${(municipalityName || 'general').replace(/[^\w\u0600-\u06FF-]/g, '_')}/${(collectionName || 'untitled').replace(/[^\w\u0600-\u06FF-]/g, '_')}`}
+                            />
                           </div>
                         </td>
                         <td className="p-3" onClick={(e) => e.stopPropagation()}>
@@ -5165,40 +5152,16 @@ export default function MunicipalityBillboardOrganizer() {
 
                       {/* Image Preview / Placeholder */}
                       <div className="relative rounded-xl overflow-hidden aspect-[16/10] bg-muted/40 border border-border/10 mb-3.5 group-hover:border-primary/10 transition-colors" onClick={(e) => e.stopPropagation()}>
-                        {item.image_url ? (
-                          <div className="relative w-full h-full cursor-pointer" onClick={() => setZoomImageModalUrl(item.image_url || null)}>
-                            <img
-                              src={item.image_url}
-                              alt="صورة اللوحة"
-                              className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                              onError={(e) => { (e.target as HTMLImageElement).src = '/placeholder.svg'; }}
-                            />
-                            <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">
-                              <Maximize2 className="h-5 w-5 text-white drop-shadow" />
-                            </div>
-                            <button
-                              type="button"
-                              onClick={(e) => { e.stopPropagation(); updateItem(item.sequence_number, { image_url: null }); }}
-                              className="absolute top-1.5 right-1.5 bg-destructive/95 hover:bg-destructive text-white rounded-full h-6 w-6 flex items-center justify-center shadow transition-all scale-90 opacity-0 group-hover:opacity-100 group-hover:scale-100 z-10"
-                              title="حذف الصورة"
-                            >
-                              <XIcon className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="absolute inset-0 flex flex-col items-center justify-center p-3 text-center">
-                            <ImageUploadZone
-                              value={item.image_url || ''}
-                              onChange={(url) => updateItem(item.sequence_number, { image_url: url })}
+                        <div className="absolute inset-0">
+                            <ItemImageCell
+                              size="fill"
+                              value={item.image_url}
+                              onChange={url => updateItem(item.sequence_number, { image_url: url })}
+                              onView={url => setZoomImageModalUrl(url)}
                               imageName={`mb-${item.sequence_number}-${(item.billboard_name || item.location_text || 'lwh').replace(/\s+/g, '-').slice(0, 30)}`}
                               folder={`municipality-billboards/${(municipalityName || 'general').replace(/[^\w\u0600-\u06FF-]/g, '_')}/${(collectionName || 'untitled').replace(/[^\w\u0600-\u06FF-]/g, '_')}`}
-                              showUrlInput={false}
-                              showPreview={false}
-                              label="اضغط أو اسحب صورة"
-                              dropZoneHeight="h-full w-full"
                             />
-                          </div>
-                        )}
+                        </div>
                       </div>
 
                       {/* Info body */}
